@@ -684,6 +684,13 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
                 velocityX: Double(velocity.x),
                 velocityY: Double(velocity.y)
             )
+            #if DEBUG
+            // 记下系统在「开始滑动」那一刻报的数，自动测试的日志里能看到（t：系统报的位移，d：按下点算的位移，v：速度）
+            lastPanBegan = String(
+                format: "t%.1f,%.1f d%.1f,%.1f v%.0f,%.0f",
+                translation.x, translation.y, location.x - start.x, location.y - start.y, velocity.x, velocity.y
+            )
+            #endif
             switch axis {
             case .horizontal:
                 if isReady, duration > 0 {
@@ -911,6 +918,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     #if DEBUG
     private let testProbe = UILabel()
     private var testProbeTimer: Timer?
+    private var lastPanBegan = "-"
 
     /// 一个看不见的小标签，每 0.1 秒把播放位置、横竖屏、控制栏状态写进无障碍文字里，测试程序读它。
     private func installTestProbe() {
@@ -936,6 +944,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             "orient=" + (landscape ? "landscape" : "portrait"),
             "controls=" + (controlsVisible ? "visible" : "hidden"),
             "pan=\(panMode)",
+            "bright=" + String(format: "%.0f", brightness.total),
+            "began=" + lastPanBegan,
         ]
         testProbe.accessibilityLabel = parts.joined(separator: ";")
     }

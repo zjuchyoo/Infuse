@@ -15,12 +15,16 @@
 |---|---|---|---|
 | `逻辑测试`（`.github/workflows/core-tests.yml`） | ubuntu-24.04（自带 Swift 6.x） | 推送 `Core/` 下的改动时自动跑 | `swift test --package-path Core` |
 | `iOS 安装包`（`.github/workflows/ios.yml`） | `runner` 输入：macos-26（苹果芯片，默认）或 macos-26-intel；都是 Xcode 26.6 / iOS 26.5 SDK | 只手动触发 | XcodeGen 生成工程 → 编译不签名的 IPA → 上传；`publish=true` 时发 Release |
+| `界面自动测试`（`.github/workflows/ui-tests.yml`） | macos-26-intel（默认） | 只手动触发；改了手势、横竖屏、控制栏后、出版本前跑 | 生成两段测试视频放进模拟器相册 → 在 iPhone 模拟器上跑 `UITests/`；截图和日志在产物 `ui-test-results` 里 |
 
 手动出包（在装了 gh 的电脑上）：
 
 ```
-gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true
+gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true -f runner=macos-26-intel
+gh workflow run ui-tests.yml --ref <分支>
 ```
+
+- 手动触发的工作流文件必须先存在于 `main` 上，才能用 `gh workflow run` 触发（之后跑哪个分支的代码由 `--ref` 决定）。
 
 - 版本号来自输入的 `version`，编译号（CFBundleVersion）= 该工作流的运行序号，保证每次递增。
 - `publish=true` 会创建 tag `v<版本号>` 的 Release，说明取自 `release-notes/v<版本号>.md`（要先写好并推上去）。
@@ -41,8 +45,10 @@ gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true
 | `App/Player/ScrubDriver.swift` | 拖动跳转：CADisplayLink（最高 120Hz）每帧问 Core 的 `ScrubCore` 要不要跳；跳转没完成时只追最新目标（QA1820） |
 | `App/Player/BrightnessController.swift`、`BoostRenderer.swift` | 亮度 0～200%：屏幕亮度 + 画面增亮（`AVVideoComposition` + `CIColorCubeWithColorSpace`，颜色表由 Core 生成） |
 | `App/Player/Views/` | 进度条（`SeekBar`，含精调）、拖动提示（`ScrubHUDView`）、亮度条、双击提示、控制栏、小胶囊 |
-| `App/Resources/Assets.xcassets` | 图标（由安卓 `ic_launcher_foreground.png` 放大到 1024，白底）、强调色、启动背景色 |
-| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Formatting` |
+| `App/Resources/Assets.xcassets` | 图标（1.1 起由 `tools/draw-icon.ps1` 画：三笔圆头橙色渐变，上下对称、尖角在正中线上）、强调色、启动背景色 |
+| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting` |
+| `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
+| `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`draw-icon.ps1`（画图标，Windows PowerShell 运行） |
 | `release-notes/` | 每个版本的中文更新说明（发布 Release 时用） |
 
 ## 版本记录

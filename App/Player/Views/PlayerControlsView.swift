@@ -38,6 +38,7 @@ final class PlayerControlsView: PassthroughView {
         rotateButton.accessibilityIdentifier = "player.rotate"
         playButton.accessibilityIdentifier = "player.playPause"
         currentLabel.accessibilityIdentifier = "player.currentTime"
+        seekBar.accessibilityIdentifier = "player.seekBar"
 
         titleLabel.text = title
         titleLabel.textColor = .white

@@ -23,11 +23,25 @@ final class PlayerUITests: XCTestCase {
         ui.setControls(visible: false)
         let start = ui.position()
         ui.swipe(fromX: 0.2, toX: 0.8)
+        print("快滑之后的探针：\(ui.probe())")
         let end = ui.waitForPosition("控制栏隐藏时往右滑，应该快进约 35 秒（起点 \(start) 秒）") { $0 >= start + 25 }
         XCTAssertLessThan(end, start + 45, "快进得太多了")
         ui.swipe(fromX: 0.8, toX: 0.3)
         ui.waitForPosition("往左滑应该快退") { $0 <= end - 20 }
         XCTAssertEqual(ui.probe()["controls"], "hidden", "左右滑不应该把控制栏叫出来")
+    }
+
+    /// 真手指在手机上滑得比自动测试慢、每次移动的距离很小。慢慢滑也必须被认成左右滑。
+    @MainActor
+    func testSlowSwipeStillSeeks() throws {
+        let ui = AppDriver(test: self)
+        ui.openVideo(AppDriver.portraitVideo)
+        ui.pause()
+        ui.setControls(visible: false)
+        let start = ui.position()
+        ui.swipe(fromX: 0.25, toX: 0.6, velocity: 60)
+        print("慢滑之后的探针：\(ui.probe())")
+        ui.waitForPosition("慢慢往右滑，应该快进约 20 秒（起点 \(start) 秒）") { $0 >= start + 14 }
     }
 
     @MainActor
@@ -62,6 +76,63 @@ final class PlayerUITests: XCTestCase {
         let start = ui.position()
         ui.app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.62)).doubleTap()
         ui.waitForPosition("双击右边应该前进 10 秒（起点 \(start) 秒）") { abs($0 - (start + 10)) < 1.5 }
+    }
+
+    // MARK: - 上下滑（亮度）不能被当成左右滑
+
+    @MainActor
+    func testLeftHalfVerticalSwipeChangesBrightnessOnly() throws {
+        let ui = AppDriver(test: self)
+        ui.openVideo(AppDriver.portraitVideo)
+        ui.pause()
+        ui.setControls(visible: false)
+        let position = ui.position()
+        ui.verticalSwipe(x: 0.25, fromY: 0.45, toY: 0.75) // 往下：调暗
+        Thread.sleep(forTimeInterval: 0.4)
+        let darker = ui.probe()
+        ui.verticalSwipe(x: 0.25, fromY: 0.75, toY: 0.45) // 往上：调亮
+        Thread.sleep(forTimeInterval: 0.4)
+        let brighter = ui.probe()
+        let before = Double(darker["bright"] ?? "") ?? -1
+        let after = Double(brighter["bright"] ?? "") ?? -1
+        XCTAssertGreaterThanOrEqual(after - before, 20, "左半屏往上滑，亮度应该变高（\(before) → \(after)）")
+        XCTAssertEqual(ui.position(), position, accuracy: 0.5, "上下滑不应该快进")
+    }
+
+    @MainActor
+    func testRightHalfVerticalSwipeDoesNothing() throws {
+        let ui = AppDriver(test: self)
+        ui.openVideo(AppDriver.portraitVideo)
+        ui.pause()
+        ui.setControls(visible: false)
+        let before = ui.probe()
+        ui.verticalSwipe(x: 0.75, fromY: 0.75, toY: 0.45)
+        Thread.sleep(forTimeInterval: 1)
+        let after = ui.probe()
+        XCTAssertEqual(after["bright"], before["bright"], "右半屏上下滑不应该改亮度")
+        XCTAssertEqual(ui.position(), Double(before["pos"] ?? "") ?? -1, accuracy: 0.5, "右半屏上下滑不应该快进")
+    }
+
+    // MARK: - 进度条
+
+    /// 手势挂在根视图上以后，拖进度条不能同时触发左右滑快进。
+    @MainActor
+    func testSeekBarDragDoesNotAlsoSwipe() throws {
+        let ui = AppDriver(test: self)
+        ui.openVideo(AppDriver.portraitVideo)
+        ui.pause()
+        ui.setControls(visible: true)
+        let bar = ui.app.descendants(matching: .any)["player.seekBar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 3), "找不到进度条")
+        // 按在 10% 处（约 6 秒），往右拖半条（约 +42 秒）：应该停在 48 秒左右
+        let start = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+        let end = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: XCUIGestureVelocity(500), thenHoldForDuration: 0.3)
+        ui.waitForPosition("拖进度条到一半多，应该停在 48 秒左右") { $0 > 42 && $0 < 55 }
+        Thread.sleep(forTimeInterval: 0.5)
+        let settled = ui.position()
+        XCTAssertGreaterThan(settled, 42, "松手后位置不对（\(settled) 秒）")
+        XCTAssertLessThan(settled, 55, "松手后位置不对（\(settled) 秒）")
     }
 
     // MARK: - 横竖屏
@@ -163,11 +234,23 @@ final class AppDriver {
 
     // MARK: 播放控制
 
+    /// 点控制栏中间的暂停键。控制栏播放 4 秒后会自动隐藏，模拟器又慢，所以找不到按钮时重新叫出控制栏再试。
     func pause() {
         waitForProbe("视频一直没开始播放", timeout: 15) { $0["playing"] == "1" }
-        setControls(visible: true)
-        app.buttons["player.playPause"].tap()
-        waitForProbe("点暂停后应该停下") { $0["playing"] == "0" }
+        for _ in 0..<4 {
+            setControls(visible: true)
+            let button = app.buttons["player.playPause"]
+            if button.waitForExistence(timeout: 2), button.isHittable {
+                button.tap()
+                let deadline = Date().addingTimeInterval(3)
+                while Date() < deadline {
+                    if probe()["playing"] == "0" { return }
+                    Thread.sleep(forTimeInterval: 0.15)
+                }
+            }
+        }
+        screenshot("暂停失败")
+        XCTFail("点不到暂停键（探针：\(probe())）")
     }
 
     /// 单击画面上方的空白处来显示/隐藏控制栏。
@@ -180,9 +263,15 @@ final class AppDriver {
     }
 
     /// 在画面中下部（避开中间的按钮和底部进度条）水平滑动。
-    func swipe(fromX: CGFloat, toX: CGFloat, y: CGFloat = 0.62) {
+    func swipe(fromX: CGFloat, toX: CGFloat, y: CGFloat = 0.62, velocity: CGFloat = 600) {
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: fromX, dy: y))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: toX, dy: y))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(velocity), thenHoldForDuration: 0.2)
+    }
+
+    func verticalSwipe(x: CGFloat, fromY: CGFloat, toY: CGFloat) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: fromY))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: toY))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.2)
     }
 

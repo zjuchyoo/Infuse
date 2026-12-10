@@ -61,13 +61,13 @@ jobs:
       - name: 生成测试视频
         run: swift tools/make-test-videos.swift "$MEDIA"
 
-      - name: 选一台 iPhone 模拟器并启动
+      # 模拟器第一次启动要好几分钟：先在后台启动，同时编译，编完再等它启动好
+      - name: 选一台 iPhone 模拟器，开始启动
         run: |
           set -euo pipefail
           UDID=$(xcrun simctl list devices available -j | python3 tools/pick-simulator.py)
           echo "UDID=$UDID" >> "$GITHUB_ENV"
-          xcrun simctl boot "$UDID" || true
-          xcrun simctl bootstatus "$UDID" -b
+          nohup xcrun simctl boot "$UDID" > "$RUNNER_TEMP/simctl-boot.log" 2>&1 &
 
       - name: 编译（模拟器、Debug）
         run: |
@@ -76,6 +76,12 @@ jobs:
             -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build \
             | xcbeautify --renderer github-actions
+
+      - name: 等模拟器启动好
+        timeout-minutes: 15
+        run: |
+          xcrun simctl bootstatus "$UDID" -b
+          cat "$RUNNER_TEMP/simctl-boot.log" || true
 
       - name: 安装 App、授权相册、放进测试视频
         run: |
