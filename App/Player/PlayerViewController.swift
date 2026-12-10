@@ -375,6 +375,14 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         }
         refreshTimeDisplay()
         refineOrientationIfUnknown()
+        #if DEBUG
+        // 界面自动测试：打开后先不播。模拟器很慢，播放中控制栏 4 秒就自动隐藏，测试来不及操作（正式安装包里没有这段）
+        if ProcessInfo.processInfo.arguments.contains("-uiTestingStartPaused") {
+            controls.setPlaying(false)
+            updateSpinner()
+            return
+        }
+        #endif
         startPlayback()
         updateSpinner()
     }
@@ -944,10 +952,14 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             "orient=" + (landscape ? "landscape" : "portrait"),
             "controls=" + (controlsVisible ? "visible" : "hidden"),
             "pan=\(panMode)",
-            "bright=" + String(format: "%.0f", brightness.total),
+            "bright=\(brightness.total)", // 整数：不能用 %f 格式化（会读出 0）
             "began=" + lastPanBegan,
         ]
-        testProbe.accessibilityLabel = parts.joined(separator: ";")
+        let text = parts.joined(separator: ";")
+        // 内容没变就不重设
+        if testProbe.accessibilityLabel != text {
+            testProbe.accessibilityLabel = text
+        }
     }
     #endif
 }

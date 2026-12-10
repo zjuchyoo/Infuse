@@ -7,6 +7,9 @@ import XCTest
 ///
 /// Debug 编译的播放界面里有一个看不见的「探针」（player.probe），写着播放位置、横竖屏、控制栏状态，
 /// 测试读它来判断结果。正式安装包（Release 编译）里没有这个探针。
+///
+/// 除了专门测「边播边滑」的那个，测试打开视频后都先不播（启动参数 -uiTestingStartPaused）：
+/// 模拟器很慢，读一次界面要好几秒，播放中控制栏 4 秒就自动隐藏，测试来不及点按钮。暂停时控制栏一直显示。
 final class PlayerUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -19,7 +22,6 @@ final class PlayerUITests: XCTestCase {
     func testSwipeSeeksWhileControlsHidden() throws {
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.portraitVideo)
-        ui.pause()
         ui.setControls(visible: false)
         let start = ui.position()
         ui.swipe(fromX: 0.2, toX: 0.8)
@@ -36,7 +38,6 @@ final class PlayerUITests: XCTestCase {
     func testSlowSwipeStillSeeks() throws {
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.portraitVideo)
-        ui.pause()
         ui.setControls(visible: false)
         let start = ui.position()
         ui.swipe(fromX: 0.25, toX: 0.6, velocity: 60)
@@ -48,7 +49,6 @@ final class PlayerUITests: XCTestCase {
     func testSwipeSeeksWhileControlsVisible() throws {
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.portraitVideo)
-        ui.pause()
         ui.setControls(visible: true)
         let start = ui.position()
         ui.swipe(fromX: 0.2, toX: 0.8)
@@ -58,7 +58,7 @@ final class PlayerUITests: XCTestCase {
     /// 最常见的用法：边播边滑，控制栏已经自动隐藏。
     @MainActor
     func testSwipeWhilePlayingAfterControlsAutoHide() throws {
-        let ui = AppDriver(test: self)
+        let ui = AppDriver(test: self, startPaused: false)
         ui.openVideo(AppDriver.portraitVideo)
         ui.waitForProbe("播放 4 秒后控制栏应该自动隐藏", timeout: 12) { $0["controls"] == "hidden" }
         let start = ui.position()
@@ -71,7 +71,6 @@ final class PlayerUITests: XCTestCase {
     func testDoubleTapRightJumpsForwardTenSeconds() throws {
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.portraitVideo)
-        ui.pause()
         ui.setControls(visible: false)
         let start = ui.position()
         ui.app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.62)).doubleTap()
@@ -84,7 +83,6 @@ final class PlayerUITests: XCTestCase {
     func testLeftHalfVerticalSwipeChangesBrightnessOnly() throws {
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.portraitVideo)
-        ui.pause()
         ui.setControls(visible: false)
         let position = ui.position()
         ui.verticalSwipe(x: 0.25, fromY: 0.45, toY: 0.75) // 往下：调暗
@@ -103,7 +101,6 @@ final class PlayerUITests: XCTestCase {
     func testRightHalfVerticalSwipeDoesNothing() throws {
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.portraitVideo)
-        ui.pause()
         ui.setControls(visible: false)
         let before = ui.probe()
         ui.verticalSwipe(x: 0.75, fromY: 0.75, toY: 0.45)
@@ -120,7 +117,6 @@ final class PlayerUITests: XCTestCase {
     func testSeekBarDragDoesNotAlsoSwipe() throws {
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.portraitVideo)
-        ui.pause()
         ui.setControls(visible: true)
         let bar = ui.app.descendants(matching: .any)["player.seekBar"]
         XCTAssertTrue(bar.waitForExistence(timeout: 3), "找不到进度条")
@@ -159,7 +155,6 @@ final class PlayerUITests: XCTestCase {
     func testRotateButtonSwitchesOrientation() throws {
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.portraitVideo)
-        ui.pause()
         ui.setControls(visible: true)
         ui.tapRotateButton()
         ui.waitForProbe("点「横屏」按钮应该转成横屏", timeout: 8) { $0["orient"] == "landscape" }
@@ -173,7 +168,6 @@ final class PlayerUITests: XCTestCase {
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.landscapeVideo)
         ui.waitForProbe("横屏视频打开后应该自动转成横屏", timeout: 8) { $0["orient"] == "landscape" }
-        ui.pause()
         ui.setControls(visible: true)
         ui.app.buttons["player.close"].tap()
         ui.waitForHome("关掉横屏播放后，首页应该回到竖屏") { $0 == "orient=portrait" }
@@ -188,11 +182,19 @@ final class AppDriver {
 
     let app = XCUIApplication()
     private let test: XCTestCase
+    private let startPaused: Bool
 
-    init(test: XCTestCase) {
+    /// - Parameter startPaused: 打开视频后先不播（默认）。只有测「边播边滑」时传 false。
+    init(test: XCTestCase, startPaused: Bool = true) {
         self.test = test
+        self.startPaused = startPaused
+        // 上一个测试可能停在横屏：先把模拟器摆回竖着
+        XCUIDevice.shared.orientation = .portrait
         // 每个测试都从「没看过」开始，不受上一个测试记住的播放位置影响（只在 Debug 编译里生效）
         app.launchArguments += ["-uiTestingResetPlayback"]
+        if startPaused {
+            app.launchArguments += ["-uiTestingStartPaused"]
+        }
         app.launch()
         allowPhotoAccessIfAsked()
     }
@@ -213,7 +215,10 @@ final class AppDriver {
             screenshot("点了视频之后")
             XCTFail("点了视频，播放界面没有打开")
         }
-        waitForProbe("视频一直没开始播放", timeout: 20) { $0["ready"] == "1" }
+        waitForProbe("视频一直没准备好", timeout: 20) { $0["ready"] == "1" }
+        if startPaused {
+            waitForProbe("测试时打开视频应该先不播") { $0["playing"] == "0" && $0["controls"] == "visible" }
+        }
     }
 
     /// 相册权限：云端流程已经预先授权；万一还是弹窗了，就点「允许完全访问」。
@@ -233,25 +238,6 @@ final class AppDriver {
     }
 
     // MARK: 播放控制
-
-    /// 点控制栏中间的暂停键。控制栏播放 4 秒后会自动隐藏，模拟器又慢，所以找不到按钮时重新叫出控制栏再试。
-    func pause() {
-        waitForProbe("视频一直没开始播放", timeout: 15) { $0["playing"] == "1" }
-        for _ in 0..<4 {
-            setControls(visible: true)
-            let button = app.buttons["player.playPause"]
-            if button.waitForExistence(timeout: 2), button.isHittable {
-                button.tap()
-                let deadline = Date().addingTimeInterval(3)
-                while Date() < deadline {
-                    if probe()["playing"] == "0" { return }
-                    Thread.sleep(forTimeInterval: 0.15)
-                }
-            }
-        }
-        screenshot("暂停失败")
-        XCTFail("点不到暂停键（探针：\(probe())）")
-    }
 
     /// 单击画面上方的空白处来显示/隐藏控制栏。
     func setControls(visible: Bool) {
