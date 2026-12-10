@@ -15,12 +15,16 @@
 |---|---|---|---|
 | `逻辑测试`（`.github/workflows/core-tests.yml`） | ubuntu-24.04（自带 Swift 6.x） | 推送 `Core/` 下的改动时自动跑 | `swift test --package-path Core` |
 | `iOS 安装包`（`.github/workflows/ios.yml`） | `runner` 输入：macos-26（苹果芯片，默认）或 macos-26-intel；都是 Xcode 26.6 / iOS 26.5 SDK | 只手动触发 | XcodeGen 生成工程 → 编译不签名的 IPA → 上传；`publish=true` 时发 Release |
+| `界面自动测试`（`.github/workflows/ui-tests.yml`） | macos-26-intel（默认） | 只手动触发；改了手势、横竖屏、控制栏后、出版本前跑 | 生成两段测试视频放进模拟器相册 → 在 iPhone 模拟器上跑 `UITests/`；截图和日志在产物 `ui-test-results` 里 |
 
 手动出包（在装了 gh 的电脑上）：
 
 ```
-gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true
+gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true -f runner=macos-26-intel
+gh workflow run ui-tests.yml --ref <分支>
 ```
+
+- 手动触发的工作流文件必须先存在于 `main` 上，才能用 `gh workflow run` 触发（之后跑哪个分支的代码由 `--ref` 决定）。
 
 - 版本号来自输入的 `version`，编译号（CFBundleVersion）= 该工作流的运行序号，保证每次递增。
 - `publish=true` 会创建 tag `v<版本号>` 的 Release，说明取自 `release-notes/v<版本号>.md`（要先写好并推上去）。
@@ -41,8 +45,10 @@ gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true
 | `App/Player/ScrubDriver.swift` | 拖动跳转：CADisplayLink（最高 120Hz）每帧问 Core 的 `ScrubCore` 要不要跳；跳转没完成时只追最新目标（QA1820） |
 | `App/Player/BrightnessController.swift`、`BoostRenderer.swift` | 亮度 0～200%：屏幕亮度 + 画面增亮（`AVVideoComposition` + `CIColorCubeWithColorSpace`，颜色表由 Core 生成） |
 | `App/Player/Views/` | 进度条（`SeekBar`，含精调）、拖动提示（`ScrubHUDView`）、亮度条、双击提示、控制栏、小胶囊 |
-| `App/Resources/Assets.xcassets` | 图标（由安卓 `ic_launcher_foreground.png` 放大到 1024，白底）、强调色、启动背景色 |
-| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Formatting` |
+| `App/Resources/Assets.xcassets` | 图标（1.1 起由 `tools/draw-icon.ps1` 画：三笔圆头橙色渐变，上下对称、尖角在正中线上）、强调色、启动背景色 |
+| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting` |
+| `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
+| `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`draw-icon.ps1`（画图标，Windows PowerShell 运行） |
 | `release-notes/` | 每个版本的中文更新说明（发布 Release 时用） |
 
 ## 版本记录
@@ -51,10 +57,15 @@ gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true
 - 1.0（播放器）：自己的播放界面和全部手势（左右滑快进、进度条精调、左半屏亮度 0～200%、双击 ±10 秒、长按 2 倍速）、
   续播、首页「没看过」小圆点和进度条、iPhone 横竖屏跟随视频。分支 `ios-1.0`，合并到 `main`。
 
+- 1.1（修 1.0 的反馈）：控制栏隐藏时左右滑没反应 → 手势挂根视图 + 按按下点判断方向；横屏视频不自动横屏 → 主动请求转屏；
+  右上角「横屏 / 竖屏」文字按钮；图标三角形摆正（`tools/draw-icon.ps1`）；加界面自动测试（`UITests/`）。分支 `ios-1.1`。
+  界面测试第三轮 12 个全部通过（run 48584805661，提交 b7ed0e2，Intel Mac 约 22 分钟：编译 11 分钟、测试 6 分钟）。
+  苹果芯片的 `macos-26` 两次都排不上队（3 分钟、15 分钟都没开始），一律用 `macos-26-intel`。
+
 ### 接下来
 
-- 1.1 首页：智能缩略图（打分挑帧）、实况/短片过滤、排序、长按菜单（多选/不再显示/详细信息/删除）、添加文件夹、从别的 App 分享进来。
-- 1.2：音轨和字幕选择、章节刻度、双指缩放、iPad 多列。
+- 1.2 首页：智能缩略图（打分挑帧）、实况/短片过滤、排序、长按菜单（多选/不再显示/详细信息/删除）、添加文件夹、从别的 App 分享进来。
+- 1.3：音轨和字幕选择、章节刻度、双指缩放、iPad 多列。
 
 ## 注意事项 / 踩过的坑
 
@@ -76,5 +87,19 @@ gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true
 - 屏幕亮度只在用户调过之后才改，离开播放界面 / 进后台时恢复原值，回到前台再设回去。
 - 系统边缘手势：`preferredScreenEdgesDeferringSystemGestures = .all`，同时上下边缘（安全区，至少 20pt）开始的滑动不当成播放手势，
   这样边缘第一次滑只出小横条、第二次才触发系统，调亮度不会误退出。
-- 控制栏是不接收空白处触摸的透明层（`PassthroughView`），手势识别器挂在它下面的兄弟视图上，不挂在根视图上：
-  否则拖进度条时根视图上的滑动手势也会触发。
+- 1.1 起，播放界面的手势识别器全部挂在根视图上（1.0 挂在一层透明的兄弟视图上）。控制栏是不接收空白处触摸的透明层
+  （`PassthroughView`），淡出后整个 `isHidden`。为了拖进度条、点按钮时不同时触发滑动 / 单击手势，
+  `gestureRecognizer(_:shouldReceive:)` 里凡是落在 `UIControl` 上的触摸一律不收（界面测试 `testSeekBarDragDoesNotAlsoSwipe` 盯着）。
+- 判断左右滑还是上下滑：用「手指按下的位置（在 shouldReceive 里记下）→ 开始滑动那一刻的位置」，不要用 `.began` 时的
+  `translation`；都拿不到时用速度（`Core/Gestures.swift`）。1.0 用的是 `.began` 时的 translation，用户在真机上
+  「不点出控制栏，左右滑没反应」。
+- 横竖屏：iOS 16 以后系统不会因为弹出的播放界面只支持横屏就自动转过去，要在 viewWillAppear / viewDidAppear 里
+  `setNeedsUpdateOfSupportedInterfaceOrientations()` + `requestGeometryUpdate`；关掉前转回打开前首页的方向。
+  注意：模拟器（iOS 26.5）上 1.0 的写法其实能自动转，用户的 iPhone（iOS 27.2）上不转，所以两种都要做。
+- 界面测试在模拟器里跑，读 Debug 编译里的探针（`player.probe`：位置、是否在播、横竖屏、控制栏、亮度、
+  开始滑动那一刻的位移和速度）。控制栏播放中 4 秒自动隐藏，而云端模拟器读一次界面要好几秒，播放中的测试根本来不及点按钮
+  （第二轮 12 个测试挂了 9 个都是这个原因）。所以测试默认带启动参数 `-uiTestingStartPaused`（只在 Debug 编译生效）：
+  打开视频后先不播，暂停时控制栏一直显示。只有「边播边滑」那个测试真的播放。
+- 探针里的整数（亮度）不能用 `String(format: "%.0f", 整数)`，读出来永远是 0，要用 `"\(整数)"`。
+- 云端 Intel Mac 的模拟器第一次启动要 6~7 分钟，模拟器 Debug 编译约 7 分钟；工作流里两件事同时做。
+  这台电脑下载 GitHub 产物很慢（约 40KB/s），测试截图压缩包十几 MB 要几分钟。

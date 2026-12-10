@@ -9,6 +9,9 @@ import UIKit
 /// - 左半屏上下滑：亮度 0～200%（BrightnessController）；右半屏上下滑什么也不做（音量只用实体按键）；
 /// - 单击：显示/隐藏控制栏；双击左/右半边：后退/前进 10 秒（连续双击累加）；长按：2 倍速，松手恢复。
 /// 从屏幕最上、最下边缘开始的滑动留给系统（通知中心、回主屏幕），不当成手势。
+///
+/// 所有手势都挂在最底层的根视图上：不管上面盖着什么提示层、控制栏是显示还是隐藏，空白处的触摸都会送到手势。
+/// 只有控制栏显示时按在按钮、进度条上的触摸，交给按钮和进度条自己处理。
 @MainActor
 final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate {
     private enum PanMode {
@@ -25,7 +28,6 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private let store = PlaybackStore.shared
 
     private let playerView = PlayerLayerView()
-    private let gestureView = UIView()
     private let doubleTapView = DoubleTapIndicatorView()
     private let scrubHUD = ScrubHUDView()
     private let brightnessHUD = BrightnessHUDView()
@@ -45,9 +47,17 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     /// 用户想不想播放（拖动时播放器会临时暂停，但这个不变）
     private var wantsToPlay = false
     private var controlsVisible = true
-    private var orientationOverride: UIInterfaceOrientationMask?
+
+    /// iPhone 播放界面现在要的方向：打开时按视频决定，点横竖屏按钮后换成另一种。
+    private var orientation: PlayerOrientation
+    /// 用户点过横竖屏按钮：之后不再自动改方向。
+    private var userChoseOrientation = false
+    /// 打开播放界面之前首页的方向，关掉时转回去。
+    private var homeOrientation: PlayerOrientation?
 
     private var panMode = PanMode.none
+    /// 这次滑动手指按下的位置（用来判断是左右滑还是上下滑）
+    private var panTouchStart: CGPoint?
     private var swipeStart: Double = 0
     private var swipeTarget: Double = 0
     private var brightnessStart = BrightnessLevel.screenMax
@@ -71,6 +81,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         scrubber = ScrubDriver(player: player)
         brightness = BrightnessController(playerItem: playerItem)
         controls = PlayerControlsView(title: video.title)
+        orientation = PlayerOrientation.initial(for: VideoShape(width: video.pixelWidth, height: video.pixelHeight))
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
     }
@@ -93,10 +104,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         spinner.color = .white
         spinner.hidesWhenStopped = true
         spinner.isUserInteractionEnabled = false
-        gestureView.backgroundColor = .clear
 
         let layers: [UIView] = [
-            playerView, gestureView, doubleTapView, scrubHUD, brightnessHUD, speedPill, toastPill, spinner, controls,
+            playerView, doubleTapView, scrubHUD, brightnessHUD, speedPill, toastPill, spinner, controls,
         ]
         for layer in layers {
             layer.translatesAutoresizingMaskIntoConstraints = false
@@ -104,7 +114,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         }
         let safe = view.safeAreaLayoutGuide
         var constraints: [NSLayoutConstraint] = []
-        for fullScreen in [playerView, gestureView, doubleTapView, scrubHUD, controls] as [UIView] {
+        for fullScreen in [playerView, doubleTapView, scrubHUD, controls] as [UIView] {
             constraints += [
                 fullScreen.leadingAnchor.constraint(equalTo: view.leadingAnchor),
                 fullScreen.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -132,13 +142,17 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         setUpGestures()
         setUpControls()
         setUpObservers()
-        controls.rotateButton.isHidden = UIDevice.current.userInterfaceIdiom == .pad
+        controls.rotateButton.isHidden = isPad
+        controls.setRotateTitle(orientation.buttonTitle)
         controls.setPlaying(false)
         controls.setTime(current: 0, duration: video.duration)
         scrubHUD.topOffset = 60
 
         try? AVAudioSession.sharedInstance().setActive(true)
         updateSpinner()
+        #if DEBUG
+        installTestProbe()
+        #endif
     }
 
     override var prefersStatusBarHidden: Bool { true }
@@ -148,38 +162,86 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     /// 从屏幕边缘滑进来时，先给 App 一次机会（第一次滑只会出现小横条），避免调亮度时误触回到主屏幕。
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
 
-    // MARK: - 横竖屏（iPhone 跟随视频方向，可以手动切换；iPad 跟随设备方向）
+    // MARK: - 横竖屏（iPhone：跟随视频方向，可以用「横屏/竖屏」按钮切换；iPad：跟随设备方向）
 
     private var isPad: Bool {
         UIDevice.current.userInterfaceIdiom == .pad
     }
 
-    private var videoShape: VideoShape {
-        VideoShape(width: video.pixelWidth, height: video.pixelHeight)
+    private var orientationMask: UIInterfaceOrientationMask {
+        orientation == .landscape ? .landscape : .portrait
+    }
+
+    /// 现在屏幕实际是横的还是竖的（转动中按目标尺寸算）。
+    private var currentOrientation: PlayerOrientation {
+        view.bounds.width > view.bounds.height ? .landscape : .portrait
     }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        if isPad { return .all }
-        if let orientationOverride { return orientationOverride }
-        switch videoShape {
-        case .landscape: return .landscape
-        case .portrait: return .portrait
-        case .square: return .allButUpsideDown
-        }
+        isPad ? .all : orientationMask
     }
 
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
-        if !isPad, videoShape == .landscape { return .landscapeRight }
-        return .portrait
+        !isPad && orientation == .landscape ? .landscapeRight : .portrait
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if homeOrientation == nil, let scene = windowScene {
+            homeOrientation = scene.interfaceOrientation.isLandscape ? .landscape : .portrait
+        }
+        applyOrientation()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // 有的系统版本在弹出动画期间不转：出现后再请求一次（已经是这个方向就什么也不做）
+        applyOrientation()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        controls.setRotateTitle(currentOrientation.buttonTitle)
+    }
+
+    /// 把屏幕转到 `orientation`。iOS 16 以后，播放界面只支持横屏时系统不会自己转过去，要主动请求。
+    private func applyOrientation() {
+        guard !isPad else { return }
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+        guard let scene = windowScene else { return }
+        let wanted = orientation == .landscape ? "横屏" : "竖屏"
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientationMask)) { error in
+            NSLog("Infuse：转到%@失败：%@", wanted, error.localizedDescription)
+        }
+    }
+
+    private var windowScene: UIWindowScene? {
+        view.window?.windowScene
+            ?? presentingViewController?.view.window?.windowScene
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
     }
 
     @objc private func rotateTapped() {
-        let isLandscape = view.bounds.width > view.bounds.height
-        let mask: UIInterfaceOrientationMask = isLandscape ? .portrait : .landscape
-        orientationOverride = mask
-        setNeedsUpdateOfSupportedInterfaceOrientations()
-        view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+        guard !isPad else { return }
+        orientation = currentOrientation.toggled
+        userChoseOrientation = true
+        applyOrientation()
         scheduleAutoHide()
+    }
+
+    /// 视频文件里没写尺寸时，等能播放了按实际画面再决定一次横竖屏（用户点过按钮就不改）。
+    private func refineOrientationIfUnknown() {
+        guard !isPad, !userChoseOrientation,
+              VideoShape(width: video.pixelWidth, height: video.pixelHeight) == .square
+        else { return }
+        let size = playerItem.presentationSize
+        let shape = VideoShape(width: Int(size.width.rounded()), height: Int(size.height.rounded()))
+        guard shape != .square else { return }
+        let wanted = PlayerOrientation.initial(for: shape)
+        if wanted != orientation {
+            orientation = wanted
+            applyOrientation()
+        }
     }
 
     // MARK: - 初始化各部分
@@ -195,7 +257,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         longPress.addTarget(self, action: #selector(handleLongPress(_:)))
         longPress.minimumPressDuration = 0.5
         for recognizer in [pan, doubleTap, singleTap, longPress] as [UIGestureRecognizer] {
-            gestureView.addGestureRecognizer(recognizer)
+            recognizer.delegate = self
+            view.addGestureRecognizer(recognizer)
         }
     }
 
@@ -311,6 +374,15 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             showToast("从 \(TimeFormat.clock(resume)) 继续播放")
         }
         refreshTimeDisplay()
+        refineOrientationIfUnknown()
+        #if DEBUG
+        // 界面自动测试：打开后先不播。模拟器很慢，播放中控制栏 4 秒就自动隐藏，测试来不及操作（正式安装包里没有这段）
+        if ProcessInfo.processInfo.arguments.contains("-uiTestingStartPaused") {
+            controls.setPlaying(false)
+            updateSpinner()
+            return
+        }
+        #endif
         startPlayback()
         updateSpinner()
     }
@@ -414,6 +486,11 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         player.pause()
         brightness.restoreScreen(currentScreen)
         tearDown()
+        // iPhone：转回打开前首页的方向再退出（横屏看完回到竖着的首页）
+        if !isPad, let homeOrientation, homeOrientation != currentOrientation {
+            orientation = homeOrientation
+            applyOrientation()
+        }
         dismiss(animated: true) {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
@@ -429,6 +506,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         for task in [hideControlsTask, spinnerTask, doubleTapResetTask, brightnessHideTask, toastTask] {
             task?.cancel()
         }
+        #if DEBUG
+        testProbeTimer?.invalidate()
+        testProbeTimer = nil
+        #endif
     }
 
     private var currentScreen: UIScreen? {
@@ -502,9 +583,15 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         controlsVisible = visible
         if visible {
             refreshTimeDisplay()
+            controls.isHidden = false
         }
         UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.controls.alpha = visible ? 1 : 0
+        } completion: { _ in
+            // 淡出后整个拿掉：隐藏的按钮不会再挡住任何触摸
+            if !self.controlsVisible {
+                self.controls.isHidden = true
+            }
         }
         scrubHUD.topOffset = visible ? 60 : 12
         setNeedsUpdateOfHomeIndicatorAutoHidden()
@@ -567,38 +654,71 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     // MARK: - 手势
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        // 控制栏显示时，按在按钮、进度条上的触摸交给它们自己
+        if isOnControl(touch.view) { return false }
         guard gestureRecognizer === pan else { return true }
-        // 最上、最下边缘留给系统手势
-        let point = touch.location(in: gestureView)
+        // 最上、最下边缘留给系统手势（通知中心、回主屏幕）
+        let point = touch.location(in: view)
         let insets = view.safeAreaInsets
         let top = max(insets.top, 20)
         let bottom = max(insets.bottom, 20)
-        return point.y > top && point.y < gestureView.bounds.height - bottom
+        guard point.y > top, point.y < view.bounds.height - bottom else { return false }
+        if pan.numberOfTouches == 0 {
+            panTouchStart = point
+        }
+        return true
+    }
+
+    private func isOnControl(_ touched: UIView?) -> Bool {
+        var current = touched
+        while let candidate = current, candidate !== view {
+            if candidate is UIControl { return true }
+            current = candidate.superview
+        }
+        return false
     }
 
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
         switch recognizer.state {
         case .began:
-            let translation = recognizer.translation(in: gestureView)
-            let location = recognizer.location(in: gestureView)
-            let startX = location.x - translation.x
-            if abs(translation.x) > abs(translation.y) {
+            // 按「手指按下的位置 → 现在的位置」判断方向；拿不到按下的位置时用速度判断
+            let location = recognizer.location(in: view)
+            let translation = recognizer.translation(in: view)
+            let start = panTouchStart ?? CGPoint(x: location.x - translation.x, y: location.y - translation.y)
+            let velocity = recognizer.velocity(in: view)
+            let axis = PanAxis.decide(
+                dx: Double(location.x - start.x),
+                dy: Double(location.y - start.y),
+                velocityX: Double(velocity.x),
+                velocityY: Double(velocity.y)
+            )
+            #if DEBUG
+            // 记下系统在「开始滑动」那一刻报的数，自动测试的日志里能看到（t：系统报的位移，d：按下点算的位移，v：速度）
+            lastPanBegan = String(
+                format: "t%.1f,%.1f d%.1f,%.1f v%.0f,%.0f",
+                translation.x, translation.y, location.x - start.x, location.y - start.y, velocity.x, velocity.y
+            )
+            #endif
+            switch axis {
+            case .horizontal:
                 if isReady, duration > 0 {
                     panMode = .seek
                     beginSwipeSeek()
                 } else {
                     panMode = .none
                 }
-            } else if startX < gestureView.bounds.width / 2 {
-                panMode = .brightness
-                beginBrightness()
-            } else {
-                panMode = .none
+            case .vertical:
+                if start.x < view.bounds.width / 2 {
+                    panMode = .brightness
+                    beginBrightness()
+                } else {
+                    panMode = .none
+                }
             }
             // 从「手指确认开始滑动」的那一点开始计算，和安卓版一样
-            recognizer.setTranslation(.zero, in: gestureView)
+            recognizer.setTranslation(.zero, in: view)
         case .changed:
-            let translation = recognizer.translation(in: gestureView)
+            let translation = recognizer.translation(in: view)
             switch panMode {
             case .seek:
                 updateSwipeSeek(dx: Double(translation.x))
@@ -617,6 +737,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
                 break
             }
             panMode = .none
+            panTouchStart = nil
         default:
             break
         }
@@ -637,7 +758,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         swipeTarget = SwipeSeek.target(
             start: swipeStart,
             dx: dx,
-            width: Double(gestureView.bounds.width),
+            width: Double(view.bounds.width),
             duration: duration
         )
         scrubber.scrub(to: swipeTarget)
@@ -742,7 +863,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
 
     @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
         guard isReady, duration > 0 else { return }
-        let forward = recognizer.location(in: gestureView).x >= gestureView.bounds.width / 2
+        let forward = recognizer.location(in: view).x >= view.bounds.width / 2
         let total = doubleTaps.register(forward: forward)
         jump(by: forward ? Double(DoubleTapAccumulator.step) : -Double(DoubleTapAccumulator.step))
         doubleTapView.show(forward: forward, seconds: abs(total))
@@ -799,4 +920,46 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             }
         }
     }
+
+    // MARK: - 界面自动测试用的探针（只在 Debug 编译里有，正式安装包里没有）
+
+    #if DEBUG
+    private let testProbe = UILabel()
+    private var testProbeTimer: Timer?
+    private var lastPanBegan = "-"
+
+    /// 一个看不见的小标签，每 0.1 秒把播放位置、横竖屏、控制栏状态写进无障碍文字里，测试程序读它。
+    private func installTestProbe() {
+        testProbe.isAccessibilityElement = true
+        testProbe.accessibilityIdentifier = "player.probe"
+        testProbe.isUserInteractionEnabled = false
+        testProbe.frame = CGRect(x: 0, y: 0, width: 4, height: 4)
+        view.addSubview(testProbe)
+        updateTestProbe()
+        testProbeTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateTestProbe()
+            }
+        }
+    }
+
+    private func updateTestProbe() {
+        let landscape = view.bounds.width > view.bounds.height
+        let parts = [
+            "pos=" + String(format: "%.2f", scrubber.currentTime),
+            "ready=" + (isReady ? "1" : "0"),
+            "playing=" + (player.rate > 0 ? "1" : "0"),
+            "orient=" + (landscape ? "landscape" : "portrait"),
+            "controls=" + (controlsVisible ? "visible" : "hidden"),
+            "pan=\(panMode)",
+            "bright=\(brightness.total)", // 整数：不能用 %f 格式化（会读出 0）
+            "began=" + lastPanBegan,
+        ]
+        let text = parts.joined(separator: ";")
+        // 内容没变就不重设
+        if testProbe.accessibilityLabel != text {
+            testProbe.accessibilityLabel = text
+        }
+    }
+    #endif
 }

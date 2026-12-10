@@ -11,7 +11,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "1.0"
+    MARKETING_VERSION: "1.1"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
     SWIFT_STRICT_CONCURRENCY: minimal
@@ -37,7 +37,10 @@ targets:
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
-    scheme: {}
+    scheme:
+      # 界面自动测试（只在云端模拟器上跑，见 .github/workflows/ui-tests.yml）
+      testTargets:
+        - InfuseUITests
     info:
       path: App/Info.plist
       properties:
@@ -71,3 +74,17 @@ targets:
         CADisableMinimumFrameDurationOnPhone: true
         NSPhotoLibraryUsageDescription: Infuse 需要读取相册里的视频，才能在首页列出并播放它们；以后删除视频时也会用到这个权限。
         ITSAppUsesNonExemptEncryption: false
+
+  # 界面自动测试：在 iPhone 模拟器上真的去点、去滑（UITests/）。不会打进安装包。
+  InfuseUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: Infuse
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.infuse.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Infuse
