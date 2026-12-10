@@ -1,0 +1,57 @@
+import Foundation
+
+/// 一个视频的观看记录。
+struct PlaybackRecord: Codable, Equatable {
+    /// 下次接着播的位置（秒）；nil 表示从头开始（没看过进度或已看完）
+    var position: Double?
+    var duration: Double
+    var lastPlayed: Date
+}
+
+/// 记住每个视频看到哪里（存在 App 自己的资料夹里，卸载 App 才会丢）。首页的「没看过」小圆点和进度条也用它。
+@MainActor
+final class PlaybackStore: ObservableObject {
+    static let shared = PlaybackStore()
+
+    @Published private(set) var records: [String: PlaybackRecord] = [:]
+
+    private let fileURL: URL
+
+    init() {
+        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        fileURL = folder.appendingPathComponent("playback.json")
+        if let data = try? Data(contentsOf: fileURL),
+           let saved = try? JSONDecoder().decode([String: PlaybackRecord].self, from: data) {
+            records = saved
+        }
+    }
+
+    func resumePosition(for id: String) -> Double? {
+        records[id]?.position
+    }
+
+    func isUnwatched(_ id: String) -> Bool {
+        records[id] == nil
+    }
+
+    func progress(for id: String) -> Double? {
+        guard let record = records[id] else { return nil }
+        return PlaybackProgress.fraction(position: record.position, duration: record.duration)
+    }
+
+    /// 保存当前位置；离结尾不到 1 秒算看完，下次从头播。
+    func save(id: String, position: Double, duration: Double) {
+        let stored = PlaybackProgress.positionToStore(position: position, duration: duration)
+        if let old = records[id], old.position == stored, old.duration == duration {
+            return
+        }
+        records[id] = PlaybackRecord(position: stored, duration: duration, lastPlayed: Date())
+        persist()
+    }
+
+    private func persist() {
+        guard let data = try? JSONEncoder().encode(records) else { return }
+        try? data.write(to: fileURL, options: .atomic)
+    }
+}
