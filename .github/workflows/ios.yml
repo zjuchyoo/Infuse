@@ -1,5 +1,6 @@
 # 在云端 Mac 上编译不签名的 IPA。只手动触发（Mac 分钟按 10 倍计费，省着用）：
-#   gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true
+#   gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true [-f runner=macos-26-intel]
+# 苹果芯片（arm64）的云端 Mac 有时排不上队（报 "not acquired by Runner"，不扣额度），这时改用 intel。
 # publish=true 时，编译成功后自动发布到 Releases（tag v<版本号>），说明取自 release-notes/v<版本号>.md。
 name: iOS 安装包
 
@@ -13,6 +14,13 @@ on:
         description: 编译成功后发布到 Releases
         type: boolean
         default: false
+      runner:
+        description: 云端 Mac 机型（苹果芯片的机器排不上队时选 intel）
+        type: choice
+        default: macos-26
+        options:
+          - macos-26
+          - macos-26-intel
 
 permissions:
   contents: write
@@ -24,7 +32,7 @@ concurrency:
 jobs:
   build:
     name: 编译不签名 IPA
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 40
     env:
       VERSION: ${{ inputs.version }}
