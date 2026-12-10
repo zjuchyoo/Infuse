@@ -1,0 +1,73 @@
+# Xcode 工程由 XcodeGen 根据这个文件生成（云端编译时执行 `xcodegen generate`）。
+# 不要提交 Infuse.xcodeproj，也不要手改 App/Info.plist：改这里。
+name: Infuse
+
+options:
+  bundleIdPrefix: dev.local
+  developmentLanguage: zh-Hans
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "17.0"
+
+settings:
+  base:
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+
+targets:
+  Infuse:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      # 纯逻辑代码：同时编进 App，也能在 Linux 上单独跑测试（见 Core/Package.swift）
+      - path: Core/Sources/InfuseCore
+        group: Core
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.infuse
+        PRODUCT_NAME: Infuse
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: NO
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+    scheme: {}
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Infuse
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations: [zh-Hans]
+        CFBundleAllowMixedLocalizations: true
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UIRequiredDeviceCapabilities: [arm64]
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UIApplicationSupportsIndirectInputEvents: true
+        UIUserInterfaceStyle: Dark
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # 在「文件」App 里显示 Infuse 文件夹
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        # iPhone 上允许 120Hz 刷新（拖动时用）
+        CADisableMinimumFrameDurationOnPhone: true
+        NSPhotoLibraryUsageDescription: Infuse 需要读取相册里的视频，才能在首页列出并播放它们；以后删除视频时也会用到这个权限。
+        ITSAppUsesNonExemptEncryption: false

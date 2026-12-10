@@ -1,0 +1,20 @@
+# 由 XcodeGen 根据 project.yml 生成，不提交
+*.xcodeproj/
+*.xcworkspace/
+App/Info.plist
+
+# 编译产物
+build/
+dist/
+DerivedData/
+Payload/
+*.ipa
+
+# Swift Package（Linux 测试）
+.build/
+.swiftpm/
+Core/Package.resolved
+
+# 系统 / 编辑器
+xcuserdata/
+.DS_Store

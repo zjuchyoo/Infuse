@@ -1,0 +1,23 @@
+# 纯逻辑测试：在 Linux 机器上跑（按 1 倍计费，几乎不占 Mac 额度）。
+name: 逻辑测试
+
+on:
+  push:
+    paths:
+      - "Core/**"
+      - ".github/workflows/core-tests.yml"
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: swift test（Linux）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Swift 版本
+        run: swift --version
+
+      - name: 运行测试
+        run: swift test --package-path Core

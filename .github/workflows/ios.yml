@@ -1,0 +1,95 @@
+# 在云端 Mac 上编译不签名的 IPA。只手动触发（Mac 分钟按 10 倍计费，省着用）：
+#   gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true
+# publish=true 时，编译成功后自动发布到 Releases（tag v<版本号>），说明取自 release-notes/v<版本号>.md。
+name: iOS 安装包
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 版本号（例如 0.1）
+        required: true
+      publish:
+        description: 编译成功后发布到 Releases
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: 编译不签名 IPA
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      VERSION: ${{ inputs.version }}
+      XCODEGEN_VERSION: "2.49.0"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Xcode 版本
+        run: xcodebuild -version
+
+      - name: 安装 XcodeGen
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+          BIN="$RUNNER_TEMP/xcodegen/xcodegen/bin"
+          if "$BIN/xcodegen" --version; then
+            echo "$BIN" >> "$GITHUB_PATH"
+          else
+            echo "下载的 XcodeGen 跑不起来，改用 Homebrew 安装"
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+
+      - name: 生成 Xcode 工程
+        run: |
+          xcodegen --version
+          xcodegen generate
+
+      - name: 编译
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Infuse.xcodeproj -scheme Infuse -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | xcbeautify --renderer github-actions
+
+      - name: 打包 IPA
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/Infuse.app"
+          test -d "$APP"
+          echo "版本：$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")（编译号 $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")）"
+          echo "包名：$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
+          mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          (cd dist && zip -qry "Infuse-${VERSION}.ipa" Payload)
+          ls -lh "dist/Infuse-${VERSION}.ipa"
+
+      - name: 上传 IPA（Actions 产物）
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/Infuse-${{ inputs.version }}.ipa
+          archive: false
+          retention-days: 30
+
+      - name: 发布到 Releases
+        if: ${{ inputs.publish }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NOTES="release-notes/v${VERSION}.md"
+          test -f "$NOTES"
+          gh release create "v${VERSION}" "dist/Infuse-${VERSION}.ipa" \
+            --target "$GITHUB_SHA" --title "Infuse ${VERSION}" --notes-file "$NOTES"
