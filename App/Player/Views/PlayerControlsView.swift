@@ -1,0 +1,137 @@
+import UIKit
+
+/// 控制栏：整屏 30% 的黑色遮罩；顶部「返回、标题、横竖屏切换」；中间「后退 10 秒、播放/暂停、前进 10 秒」；
+/// 底部「当前时间、总时长、进度条」。空白处不接收触摸，点击、滑动会落到下面的手势层。
+final class PlayerControlsView: PassthroughView {
+    let closeButton = UIButton(type: .system)
+    let rotateButton = UIButton(type: .system)
+    let backwardButton = UIButton(type: .system)
+    let playButton = UIButton(type: .system)
+    let forwardButton = UIButton(type: .system)
+    let seekBar = SeekBar()
+
+    private let scrim = UIView()
+    private let titleLabel = UILabel()
+    private let currentLabel = UILabel()
+    private let durationLabel = UILabel()
+    private let centerStack = PassthroughStackView()
+
+    /// 转圈时把中间的按钮藏起来，免得叠在一起。
+    var centerButtonsHidden = false {
+        didSet { centerStack.alpha = centerButtonsHidden ? 0 : 1 }
+    }
+
+    init(title: String) {
+        super.init(frame: .zero)
+        scrim.backgroundColor = UIColor.black.withAlphaComponent(0.3)
+        scrim.isUserInteractionEnabled = false
+
+        Self.style(closeButton, symbol: "chevron.backward", pointSize: 20, label: "返回")
+        Self.style(rotateButton, symbol: "rotate.right", pointSize: 19, label: "切换横屏或竖屏")
+        Self.style(backwardButton, symbol: "gobackward.10", pointSize: 28, label: "后退 10 秒")
+        Self.style(playButton, symbol: "play.fill", pointSize: 32, label: "播放")
+        Self.style(forwardButton, symbol: "goforward.10", pointSize: 28, label: "前进 10 秒")
+        playButton.backgroundColor = UIColor.black.withAlphaComponent(0.3)
+        playButton.layer.cornerRadius = 36
+
+        titleLabel.text = title
+        titleLabel.textColor = .white
+        titleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
+        titleLabel.lineBreakMode = .byTruncatingTail
+        Self.addShadow(to: titleLabel)
+
+        for label in [currentLabel, durationLabel] {
+            label.textColor = UIColor.white.withAlphaComponent(0.9)
+            label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            label.text = TimeFormat.clock(0)
+            Self.addShadow(to: label)
+        }
+
+        for button in [backwardButton, playButton, forwardButton] {
+            centerStack.addArrangedSubview(button)
+        }
+        centerStack.axis = .horizontal
+        centerStack.alignment = .center
+        centerStack.spacing = 44
+
+        let views: [UIView] = [
+            scrim, closeButton, titleLabel, rotateButton, centerStack, currentLabel, durationLabel, seekBar,
+        ]
+        for view in views {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+
+        let safe = safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            scrim.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrim.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrim.topAnchor.constraint(equalTo: topAnchor),
+            scrim.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            closeButton.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 6),
+            closeButton.topAnchor.constraint(equalTo: safe.topAnchor, constant: 6),
+            closeButton.widthAnchor.constraint(equalToConstant: 44),
+            closeButton.heightAnchor.constraint(equalToConstant: 44),
+
+            rotateButton.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -6),
+            rotateButton.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
+            rotateButton.widthAnchor.constraint(equalToConstant: 44),
+            rotateButton.heightAnchor.constraint(equalToConstant: 44),
+
+            titleLabel.leadingAnchor.constraint(equalTo: closeButton.trailingAnchor, constant: 4),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: rotateButton.leadingAnchor, constant: -8),
+            titleLabel.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
+
+            centerStack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            centerStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            backwardButton.widthAnchor.constraint(equalToConstant: 56),
+            backwardButton.heightAnchor.constraint(equalToConstant: 56),
+            playButton.widthAnchor.constraint(equalToConstant: 72),
+            playButton.heightAnchor.constraint(equalToConstant: 72),
+            forwardButton.widthAnchor.constraint(equalToConstant: 56),
+            forwardButton.heightAnchor.constraint(equalToConstant: 56),
+
+            seekBar.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
+            seekBar.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+            seekBar.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -6),
+            seekBar.heightAnchor.constraint(equalToConstant: 32),
+
+            currentLabel.leadingAnchor.constraint(equalTo: seekBar.leadingAnchor, constant: 10),
+            currentLabel.bottomAnchor.constraint(equalTo: seekBar.topAnchor, constant: 2),
+            durationLabel.trailingAnchor.constraint(equalTo: seekBar.trailingAnchor, constant: -10),
+            durationLabel.centerYAnchor.constraint(equalTo: currentLabel.centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setPlaying(_ playing: Bool) {
+        let config = UIImage.SymbolConfiguration(pointSize: 32, weight: .semibold)
+        playButton.setImage(UIImage(systemName: playing ? "pause.fill" : "play.fill", withConfiguration: config), for: .normal)
+        playButton.accessibilityLabel = playing ? "暂停" : "播放"
+    }
+
+    func setTime(current: Double, duration: Double) {
+        currentLabel.text = TimeFormat.clock(current)
+        durationLabel.text = TimeFormat.clock(duration)
+    }
+
+    private static func style(_ button: UIButton, symbol: String, pointSize: CGFloat, label: String) {
+        let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+        button.setImage(UIImage(systemName: symbol, withConfiguration: config), for: .normal)
+        button.tintColor = .white
+        button.accessibilityLabel = label
+        addShadow(to: button)
+    }
+
+    private static func addShadow(to view: UIView) {
+        view.layer.shadowColor = UIColor.black.cgColor
+        view.layer.shadowOpacity = 0.35
+        view.layer.shadowRadius = 3
+        view.layer.shadowOffset = .zero
+    }
+}

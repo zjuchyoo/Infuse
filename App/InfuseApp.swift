@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct InfuseApp: App {
     @StateObject private var library = VideoLibrary()
+    @StateObject private var playback = PlaybackStore.shared
 
     init() {
         // 和系统 TV App 一样：开着静音模式也有声音。
@@ -14,6 +15,7 @@ struct InfuseApp: App {
         WindowGroup {
             HomeView()
                 .environmentObject(library)
+                .environmentObject(playback)
                 .preferredColorScheme(.dark)
                 .tint(Palette.orange)
         }

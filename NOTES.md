@@ -36,14 +36,25 @@ gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true
 | `App/InfuseApp.swift` | 入口；音频会话设为 `.playback`（静音模式下也有声音） |
 | `App/Home/` | 首页（`HomeView`）和视频卡片（`VideoCard`、`ThumbnailView`） |
 | `App/Library/` | 视频来源：相册（`PhotoSource`）、Infuse 文件夹（`FolderSource`）、缩略图（`ThumbnailLoader`） |
-| `App/Playback/` | 打开视频（`PlayerItemLoader`）；0.1 版用系统播放界面（`SystemPlayer`） |
+| `App/Playback/` | 打开视频（`PlayerItemLoader`）、弹出播放界面（`PlayerLauncher`）、观看进度（`PlaybackStore`，存在 Application Support/playback.json） |
+| `App/Player/PlayerViewController.swift` | 播放界面（纯 UIKit）：手势、控制栏、续播、自动暂停、横竖屏、转圈 |
+| `App/Player/ScrubDriver.swift` | 拖动跳转：CADisplayLink（最高 120Hz）每帧问 Core 的 `ScrubCore` 要不要跳；跳转没完成时只追最新目标（QA1820） |
+| `App/Player/BrightnessController.swift`、`BoostRenderer.swift` | 亮度 0～200%：屏幕亮度 + 画面增亮（`AVVideoComposition` + `CIColorCubeWithColorSpace`，颜色表由 Core 生成） |
+| `App/Player/Views/` | 进度条（`SeekBar`，含精调）、拖动提示（`ScrubHUDView`）、亮度条、双击提示、控制栏、小胶囊 |
 | `App/Resources/Assets.xcassets` | 图标（由安卓 `ic_launcher_foreground.png` 放大到 1024，白底）、强调色、启动背景色 |
-| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试 |
+| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Formatting` |
 | `release-notes/` | 每个版本的中文更新说明（发布 Release 时用） |
 
 ## 版本记录
 
-- 0.1（安装测试版）：编译流程；相册视频 + Infuse 文件夹视频的列表；系统播放器播放。
+- 0.1（安装测试版）：编译流程；相册视频 + Infuse 文件夹视频的列表；系统播放器播放。用户确认能装能播。
+- 1.0（播放器）：自己的播放界面和全部手势（左右滑快进、进度条精调、左半屏亮度 0～200%、双击 ±10 秒、长按 2 倍速）、
+  续播、首页「没看过」小圆点和进度条、iPhone 横竖屏跟随视频。分支 `ios-1.0`，合并到 `main`。
+
+### 接下来
+
+- 1.1 首页：智能缩略图（打分挑帧）、实况/短片过滤、排序、长按菜单（多选/不再显示/详细信息/删除）、添加文件夹、从别的 App 分享进来。
+- 1.2：音轨和字幕选择、章节刻度、双指缩放、iPad 多列。
 
 ## 注意事项 / 踩过的坑
 
@@ -55,3 +66,15 @@ gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true
 - 「文件」App 里的 Infuse 文件夹只有在里面有文件时才显示，所以第一次打开时会放一个「把视频放到这里.txt」（只放一次）。
 - 相册视频的文件大小用的是 `PHAssetResource` 的 `fileSize`（没写进公开文档，读之前先用 `responds(to:)` 确认存在，避免崩溃）。
 - 只存在 iCloud 上的相册视频：播放时 `isNetworkAccessAllowed = true`，由系统照片服务下载（用户选的方案 A）；缩略图不联网。
+- 文件视频的编号（观看进度用它当钥匙）是「相对 Infuse 文件夹的路径」，不能用完整路径：App 每次更新后容器路径会变。
+- 在 Windows 上没法编 iOS 代码，并发相关的写法统一成不会报错的几种：
+  KVO 用 Combine（`publisher(for:)` + `receive(on: .main)` + `sink`）；`addPeriodicTimeObserver` 的回调里用 `MainActor.assumeIsolated`；
+  可能在后台线程发来的通知（音频路由/打断、播放结束）用 `@objc nonisolated` + `Task { @MainActor in }`；延时用 `Task.sleep`。
+- 播放器状态不是 `.readyToPlay` 之前不要 seek（会抛异常）。续播位置在 ready 之后才跳；ready 之前也不要存进度（会把进度存成 0）。
+- 画面增亮只在亮度超过 100% 时才挂 `videoComposition`，回到 100% 以内松手就拿掉（省电，也不影响 HDR 视频的原始效果）。
+  视频自带 `videoComposition`（「照片」里编辑过）时不叠加，亮度上限 100%。暂停时改强度要原地精确 seek 一下画面才会重画。
+- 屏幕亮度只在用户调过之后才改，离开播放界面 / 进后台时恢复原值，回到前台再设回去。
+- 系统边缘手势：`preferredScreenEdgesDeferringSystemGestures = .all`，同时上下边缘（安全区，至少 20pt）开始的滑动不当成播放手势，
+  这样边缘第一次滑只出小横条、第二次才触发系统，调亮度不会误退出。
+- 控制栏是不接收空白处触摸的透明层（`PassthroughView`），手势识别器挂在它下面的兄弟视图上，不挂在根视图上：
+  否则拖进度条时根视图上的滑动手势也会触发。

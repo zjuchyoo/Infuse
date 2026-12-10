@@ -4,6 +4,7 @@ import UIKit
 
 struct HomeView: View {
     @EnvironmentObject private var library: VideoLibrary
+    @EnvironmentObject private var playback: PlaybackStore
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var opening: VideoItem?
@@ -29,7 +30,11 @@ struct HomeView: View {
                                 Button {
                                     open(item)
                                 } label: {
-                                    VideoCard(item: item)
+                                    VideoCard(
+                                        item: item,
+                                        progress: playback.progress(for: item.id),
+                                        unwatched: playback.isUnwatched(item.id)
+                                    )
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -127,7 +132,7 @@ struct HomeView: View {
     }
 
     private var footer: some View {
-        Text("Infuse \(AppInfo.version)（编译号 \(AppInfo.build)）· 安装测试版")
+        Text("Infuse \(AppInfo.version)（编译号 \(AppInfo.build)）")
             .font(.system(size: 11))
             .foregroundStyle(Palette.muted.opacity(0.7))
             .frame(maxWidth: .infinity)
@@ -146,7 +151,7 @@ struct HomeView: View {
                 let playerItem = try await PlayerItemLoader.makePlayerItem(for: item)
                 guard openToken == token else { return }
                 opening = nil
-                SystemPlayer.present(playerItem)
+                PlayerLauncher.present(video: item, playerItem: playerItem)
             } catch {
                 guard openToken == token else { return }
                 opening = nil

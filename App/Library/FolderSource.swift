@@ -22,7 +22,7 @@ enum FolderSource {
         for entry in entries {
             let info = await VideoFileInfo.load(url: entry.url)
             items.append(VideoItem(
-                id: "file:" + entry.url.standardizedFileURL.path,
+                id: itemID(for: entry.url),
                 source: .file(entry.url),
                 title: entry.url.deletingPathExtension().lastPathComponent,
                 duration: info.duration,
@@ -33,6 +33,17 @@ enum FolderSource {
             ))
         }
         return items
+    }
+
+    /// 文件视频的编号：用「相对 Infuse 文件夹的路径」。App 更新后文件夹的完整路径会变，
+    /// 用相对路径，观看进度才不会丢。
+    static func itemID(for url: URL) -> String {
+        let base = documentsURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+        if path.hasPrefix(base + "/") {
+            return "file:" + String(path.dropFirst(base.count + 1))
+        }
+        return "file:" + path
     }
 
     /// 递归列出文件夹里的视频文件。名字以「.」开头的隐藏文件和文件夹会跳过。

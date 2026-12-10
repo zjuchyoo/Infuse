@@ -12,10 +12,14 @@ enum PlaybackProgress {
         return position
     }
 
-    /// 首页缩略图底部进度条的比例；没看过或已看完时为 nil。
+    /// 首页缩略图底部进度条：看到 98% 以上就不画了（和安卓版一样）。
+    static let hideBarFraction = 0.98
+
+    /// 首页缩略图底部进度条的比例；没看过、刚开头或快看完时为 nil。
     static func fraction(position: Double?, duration: Double) -> Double? {
         guard let position, duration > 0, position > 0 else { return nil }
-        return min(position / duration, 1)
+        let value = position / duration
+        return value < hideBarFraction ? value : nil
     }
 }
 

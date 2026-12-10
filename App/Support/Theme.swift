@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 配色沿用安卓版（InfuseColors）。
 enum Palette {
@@ -21,6 +22,26 @@ extension Color {
             green: Double((hex >> 8) & 0xFF) / 255,
             blue: Double(hex & 0xFF) / 255,
             opacity: 1
+        )
+    }
+}
+
+/// 播放界面（UIKit）用的同一套颜色。
+enum UIPalette {
+    static let orange = UIColor(hex: 0xFF7A12)
+    static let orangeDeep = UIColor(hex: 0xFF4D00)
+    static let orangeLight = UIColor(hex: 0xFFA21A)
+    /// 精调小标签上的深色字
+    static let chipText = UIColor(hex: 0x1A0E00)
+}
+
+extension UIColor {
+    convenience init(hex: UInt32) {
+        self.init(
+            red: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            alpha: 1
         )
     }
 }

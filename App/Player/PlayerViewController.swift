@@ -1,0 +1,802 @@
+import AVFoundation
+import Combine
+import UIKit
+
+/// Infuse 自己的播放界面。全部用 UIKit 写：手势直接拿到每一次手指移动，没有中间层。
+///
+/// 手势（照搬安卓版）：
+/// - 左右滑：从最左划到最右 = 60 秒，画面实时跟着手指（ScrubDriver）；
+/// - 左半屏上下滑：亮度 0～200%（BrightnessController）；右半屏上下滑什么也不做（音量只用实体按键）；
+/// - 单击：显示/隐藏控制栏；双击左/右半边：后退/前进 10 秒（连续双击累加）；长按：2 倍速，松手恢复。
+/// 从屏幕最上、最下边缘开始的滑动留给系统（通知中心、回主屏幕），不当成手势。
+@MainActor
+final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate {
+    private enum PanMode {
+        case none
+        case seek
+        case brightness
+    }
+
+    private let video: VideoItem
+    private let playerItem: AVPlayerItem
+    private let player: AVPlayer
+    private let scrubber: ScrubDriver
+    private let brightness: BrightnessController
+    private let store = PlaybackStore.shared
+
+    private let playerView = PlayerLayerView()
+    private let gestureView = UIView()
+    private let doubleTapView = DoubleTapIndicatorView()
+    private let scrubHUD = ScrubHUDView()
+    private let brightnessHUD = BrightnessHUDView()
+    private let speedPill = PillView()
+    private let toastPill = PillView()
+    private let spinner = UIActivityIndicatorView(style: .large)
+    private let controls: PlayerControlsView
+
+    private let pan = UIPanGestureRecognizer(target: nil, action: nil)
+    private let singleTap = UITapGestureRecognizer(target: nil, action: nil)
+    private let doubleTap = UITapGestureRecognizer(target: nil, action: nil)
+    private let longPress = UILongPressGestureRecognizer(target: nil, action: nil)
+
+    private var duration: Double = 0
+    private var isReady = false
+    private var isClosing = false
+    /// 用户想不想播放（拖动时播放器会临时暂停，但这个不变）
+    private var wantsToPlay = false
+    private var controlsVisible = true
+    private var orientationOverride: UIInterfaceOrientationMask?
+
+    private var panMode = PanMode.none
+    private var swipeStart: Double = 0
+    private var swipeTarget: Double = 0
+    private var brightnessStart = BrightnessLevel.screenMax
+    private var doubleTaps = DoubleTapAccumulator()
+    private var isSpeeding = false
+    private var lastSaveTime: CFTimeInterval = 0
+
+    private var timeObserver: Any?
+    private var cancellables = Set<AnyCancellable>()
+    private var hideControlsTask: Task<Void, Never>?
+    private var spinnerTask: Task<Void, Never>?
+    private var doubleTapResetTask: Task<Void, Never>?
+    private var brightnessHideTask: Task<Void, Never>?
+    private var toastTask: Task<Void, Never>?
+
+    init(video: VideoItem, playerItem: AVPlayerItem) {
+        self.video = video
+        self.playerItem = playerItem
+        let player = AVPlayer(playerItem: playerItem)
+        self.player = player
+        scrubber = ScrubDriver(player: player)
+        brightness = BrightnessController(playerItem: playerItem)
+        controls = PlayerControlsView(title: video.title)
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .fullScreen
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    // MARK: - 界面
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        player.actionAtItemEnd = .pause
+        playerView.player = player
+
+        speedPill.alpha = 0
+        toastPill.alpha = 0
+        spinner.color = .white
+        spinner.hidesWhenStopped = true
+        spinner.isUserInteractionEnabled = false
+        gestureView.backgroundColor = .clear
+
+        let layers: [UIView] = [
+            playerView, gestureView, doubleTapView, scrubHUD, brightnessHUD, speedPill, toastPill, spinner, controls,
+        ]
+        for layer in layers {
+            layer.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(layer)
+        }
+        let safe = view.safeAreaLayoutGuide
+        var constraints: [NSLayoutConstraint] = []
+        for fullScreen in [playerView, gestureView, doubleTapView, scrubHUD, controls] as [UIView] {
+            constraints += [
+                fullScreen.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                fullScreen.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                fullScreen.topAnchor.constraint(equalTo: view.topAnchor),
+                fullScreen.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ]
+        }
+        let hudHeight = brightnessHUD.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.45)
+        hudHeight.priority = .defaultHigh
+        constraints += [
+            brightnessHUD.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -24),
+            brightnessHUD.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            brightnessHUD.widthAnchor.constraint(equalToConstant: 44),
+            brightnessHUD.heightAnchor.constraint(lessThanOrEqualToConstant: 210),
+            hudHeight,
+            speedPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            speedPill.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
+            toastPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            toastPill.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -72),
+            spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ]
+        NSLayoutConstraint.activate(constraints)
+
+        setUpGestures()
+        setUpControls()
+        setUpObservers()
+        controls.rotateButton.isHidden = UIDevice.current.userInterfaceIdiom == .pad
+        controls.setPlaying(false)
+        controls.setTime(current: 0, duration: video.duration)
+        scrubHUD.topOffset = 60
+
+        try? AVAudioSession.sharedInstance().setActive(true)
+        updateSpinner()
+    }
+
+    override var prefersStatusBarHidden: Bool { true }
+
+    override var prefersHomeIndicatorAutoHidden: Bool { !controlsVisible }
+
+    /// 从屏幕边缘滑进来时，先给 App 一次机会（第一次滑只会出现小横条），避免调亮度时误触回到主屏幕。
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
+
+    // MARK: - 横竖屏（iPhone 跟随视频方向，可以手动切换；iPad 跟随设备方向）
+
+    private var isPad: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad
+    }
+
+    private var videoShape: VideoShape {
+        VideoShape(width: video.pixelWidth, height: video.pixelHeight)
+    }
+
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        if isPad { return .all }
+        if let orientationOverride { return orientationOverride }
+        switch videoShape {
+        case .landscape: return .landscape
+        case .portrait: return .portrait
+        case .square: return .allButUpsideDown
+        }
+    }
+
+    override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
+        if !isPad, videoShape == .landscape { return .landscapeRight }
+        return .portrait
+    }
+
+    @objc private func rotateTapped() {
+        let isLandscape = view.bounds.width > view.bounds.height
+        let mask: UIInterfaceOrientationMask = isLandscape ? .portrait : .landscape
+        orientationOverride = mask
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+        view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+        scheduleAutoHide()
+    }
+
+    // MARK: - 初始化各部分
+
+    private func setUpGestures() {
+        pan.addTarget(self, action: #selector(handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = self
+        doubleTap.addTarget(self, action: #selector(handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        singleTap.addTarget(self, action: #selector(handleSingleTap(_:)))
+        singleTap.require(toFail: doubleTap)
+        longPress.addTarget(self, action: #selector(handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.5
+        for recognizer in [pan, doubleTap, singleTap, longPress] as [UIGestureRecognizer] {
+            gestureView.addGestureRecognizer(recognizer)
+        }
+    }
+
+    private func setUpControls() {
+        controls.closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        controls.rotateButton.addTarget(self, action: #selector(rotateTapped), for: .touchUpInside)
+        controls.playButton.addTarget(self, action: #selector(playPauseTapped), for: .touchUpInside)
+        controls.backwardButton.addTarget(self, action: #selector(backwardTapped), for: .touchUpInside)
+        controls.forwardButton.addTarget(self, action: #selector(forwardTapped), for: .touchUpInside)
+
+        let seekBar = controls.seekBar
+        seekBar.duration = video.duration
+        seekBar.onScrubBegan = { [weak self] in
+            self?.seekBarBegan()
+        }
+        seekBar.onScrubChanged = { [weak self] value in
+            self?.seekBarChanged(value)
+        }
+        seekBar.onScrubEnded = { [weak self] value in
+            self?.seekBarEnded(value)
+        }
+        seekBar.onFineLevelChanged = { [weak self] level in
+            self?.seekBarFineLevelChanged(level)
+        }
+
+        brightness.onFrameRefreshNeeded = { [weak self] in
+            self?.refreshPausedFrame()
+        }
+    }
+
+    private func setUpObservers() {
+        playerItem.publisher(for: \.status)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in
+                self?.itemStatusChanged(status)
+            }
+            .store(in: &cancellables)
+
+        player.publisher(for: \.timeControlStatus)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateSpinner()
+            }
+            .store(in: &cancellables)
+
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(value: 1, timescale: 30),
+            queue: .main
+        ) { [weak self] _ in
+            // 回调就在主线程（queue: .main）
+            MainActor.assumeIsolated {
+                if let self {
+                    self.tick()
+                }
+            }
+        }
+
+        let center = NotificationCenter.default
+        center.addObserver(
+            self, selector: #selector(itemDidPlayToEnd(_:)),
+            name: .AVPlayerItemDidPlayToEndTime, object: playerItem
+        )
+        center.addObserver(
+            self, selector: #selector(audioRouteChanged(_:)),
+            name: AVAudioSession.routeChangeNotification, object: nil
+        )
+        center.addObserver(
+            self, selector: #selector(audioInterrupted(_:)),
+            name: AVAudioSession.interruptionNotification, object: nil
+        )
+        center.addObserver(
+            self, selector: #selector(didEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification, object: nil
+        )
+        center.addObserver(
+            self, selector: #selector(willEnterForeground),
+            name: UIApplication.willEnterForegroundNotification, object: nil
+        )
+    }
+
+    // MARK: - 播放器状态
+
+    private func itemStatusChanged(_ status: AVPlayerItem.Status) {
+        switch status {
+        case .readyToPlay:
+            itemBecameReady()
+        case .failed:
+            showPlaybackError()
+        default:
+            break
+        }
+    }
+
+    private func itemBecameReady() {
+        guard !isReady, !isClosing else { return }
+        isReady = true
+        let seconds = playerItem.duration.seconds
+        duration = seconds.isFinite && seconds > 0 ? seconds : video.duration
+        controls.seekBar.duration = duration
+
+        let videoTrack = playerItem.tracks.first { $0.assetTrack?.mediaType == .video }?.assetTrack
+        // 视频本身已经带画面处理（比如在「照片」里编辑过）时不能叠加增亮，亮度最高 100%。
+        brightness.boostAvailable = videoTrack != nil && playerItem.videoComposition == nil
+        if let videoTrack {
+            Task { [weak self] in
+                guard let fps = try? await videoTrack.load(.nominalFrameRate), fps > 1 else { return }
+                self?.scrubber.frameDuration = 1 / Double(fps)
+            }
+        }
+
+        if let resume = store.resumePosition(for: video.id), resume > 0, resume < duration - 1 {
+            scrubber.seek(to: resume)
+            showToast("从 \(TimeFormat.clock(resume)) 继续播放")
+        }
+        refreshTimeDisplay()
+        startPlayback()
+        updateSpinner()
+    }
+
+    private func showPlaybackError() {
+        guard !isClosing, presentedViewController == nil else { return }
+        let message = playerItem.error?.localizedDescription ?? "这个视频没法播放。"
+        let alert = UIAlertController(title: "播放出错", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好", style: .default) { [weak self] _ in
+            self?.close()
+        })
+        present(alert, animated: true)
+    }
+
+    /// 每秒 30 次：更新进度条和时间；播放中每 5 秒存一次进度。
+    private func tick() {
+        guard isReady, !isClosing else { return }
+        if controlsVisible, !scrubber.isScrubbing, !controls.seekBar.isDragging {
+            refreshTimeDisplay()
+        }
+        if wantsToPlay, CACurrentMediaTime() - lastSaveTime >= 5 {
+            saveProgress()
+        }
+    }
+
+    private func refreshTimeDisplay() {
+        let now = scrubber.currentTime
+        controls.seekBar.setValue(now)
+        controls.setTime(current: now, duration: duration)
+    }
+
+    private func saveProgress() {
+        guard isReady, duration > 0 else { return }
+        lastSaveTime = CACurrentMediaTime()
+        store.save(id: video.id, position: scrubber.currentTime, duration: duration)
+    }
+
+    // MARK: - 播放 / 暂停
+
+    private func startPlayback() {
+        guard isReady, !isClosing else { return }
+        if duration > 0, scrubber.currentTime >= duration - 0.25 {
+            scrubber.seek(to: 0)
+        }
+        wantsToPlay = true
+        player.play()
+        controls.setPlaying(true)
+        scheduleAutoHide()
+    }
+
+    private func pausePlayback() {
+        wantsToPlay = false
+        player.pause()
+        controls.setPlaying(false)
+        saveProgress()
+        hideControlsTask?.cancel()
+    }
+
+    @objc private func playPauseTapped() {
+        if wantsToPlay {
+            pausePlayback()
+        } else {
+            startPlayback()
+        }
+    }
+
+    @objc private func backwardTapped() {
+        jump(by: -Double(DoubleTapAccumulator.step))
+        scheduleAutoHide()
+    }
+
+    @objc private func forwardTapped() {
+        jump(by: Double(DoubleTapAccumulator.step))
+        scheduleAutoHide()
+    }
+
+    private func jump(by seconds: Double) {
+        guard isReady, duration > 0 else { return }
+        let target = SwipeSeek.clamp(scrubber.currentTime + seconds, duration: duration)
+        scrubber.seek(to: target)
+        refreshTimeDisplay()
+    }
+
+    /// 暂停时改了增亮强度：原地精确跳一下，让当前画面按新的强度重画。
+    private func refreshPausedFrame() {
+        guard isReady, player.timeControlStatus == .paused, !scrubber.isScrubbing else { return }
+        scrubber.seek(to: scrubber.currentTime)
+    }
+
+    // MARK: - 关闭
+
+    @objc private func closeTapped() {
+        close()
+    }
+
+    private func close() {
+        guard !isClosing else { return }
+        scrubber.endScrubbing(at: nil)
+        saveProgress()
+        isClosing = true
+        player.pause()
+        brightness.restoreScreen(currentScreen)
+        tearDown()
+        dismiss(animated: true) {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
+    private func tearDown() {
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+        cancellables.removeAll()
+        NotificationCenter.default.removeObserver(self)
+        for task in [hideControlsTask, spinnerTask, doubleTapResetTask, brightnessHideTask, toastTask] {
+            task?.cancel()
+        }
+    }
+
+    private var currentScreen: UIScreen? {
+        view.window?.windowScene?.screen
+    }
+
+    // MARK: - 系统事件
+
+    @objc nonisolated private func itemDidPlayToEnd(_ note: Notification) {
+        Task { @MainActor in
+            self.playbackEnded()
+        }
+    }
+
+    private func playbackEnded() {
+        guard !isClosing else { return }
+        wantsToPlay = false
+        controls.setPlaying(false)
+        if duration > 0 {
+            // 看完了：下次从头播
+            store.save(id: video.id, position: duration, duration: duration)
+        }
+        setControls(visible: true)
+    }
+
+    /// 拔掉耳机或断开蓝牙耳机：暂停，防止突然外放。
+    @objc nonisolated private func audioRouteChanged(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable
+        else { return }
+        Task { @MainActor in
+            self.pauseFromSystem()
+        }
+    }
+
+    /// 来电、闹钟等打断：系统已经暂停了播放器，这里同步按钮状态。
+    @objc nonisolated private func audioInterrupted(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              AVAudioSession.InterruptionType(rawValue: raw) == .began
+        else { return }
+        Task { @MainActor in
+            self.pauseFromSystem()
+        }
+    }
+
+    private func pauseFromSystem() {
+        guard !isClosing, wantsToPlay else { return }
+        pausePlayback()
+        setControls(visible: true)
+    }
+
+    /// 切到后台：暂停、存进度、恢复原来的屏幕亮度。
+    @objc private func didEnterBackground() {
+        guard !isClosing else { return }
+        if wantsToPlay {
+            pausePlayback()
+        } else {
+            saveProgress()
+        }
+        brightness.restoreScreen(currentScreen)
+    }
+
+    @objc private func willEnterForeground() {
+        guard !isClosing else { return }
+        brightness.reapplyScreen(currentScreen)
+    }
+
+    // MARK: - 控制栏
+
+    private func setControls(visible: Bool) {
+        controlsVisible = visible
+        if visible {
+            refreshTimeDisplay()
+        }
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.controls.alpha = visible ? 1 : 0
+        }
+        scrubHUD.topOffset = visible ? 60 : 12
+        setNeedsUpdateOfHomeIndicatorAutoHidden()
+        if visible {
+            scheduleAutoHide()
+        } else {
+            hideControlsTask?.cancel()
+        }
+    }
+
+    /// 播放中 4 秒没操作就隐藏控制栏；暂停时一直显示。
+    private func scheduleAutoHide() {
+        hideControlsTask?.cancel()
+        guard controlsVisible, wantsToPlay else { return }
+        hideControlsTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            if self.wantsToPlay, !self.isInteracting {
+                self.setControls(visible: false)
+            }
+        }
+    }
+
+    private var isInteracting: Bool {
+        panMode != .none || scrubber.isScrubbing || controls.seekBar.isDragging || isSpeeding
+    }
+
+    // MARK: - 转圈（缓冲超过 0.6 秒才显示，拖动时从不显示）
+
+    private var isBuffering: Bool {
+        !isReady || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+    }
+
+    private var spinnerAllowed: Bool {
+        !isClosing && !scrubber.isScrubbing && !controls.seekBar.isDragging
+    }
+
+    private func updateSpinner() {
+        if isBuffering, spinnerAllowed {
+            guard spinnerTask == nil, !spinner.isAnimating else { return }
+            spinnerTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                guard let self, !Task.isCancelled else { return }
+                self.spinnerTask = nil
+                if self.isBuffering, self.spinnerAllowed {
+                    self.spinner.startAnimating()
+                    self.controls.centerButtonsHidden = true
+                }
+            }
+        } else {
+            spinnerTask?.cancel()
+            spinnerTask = nil
+            if spinner.isAnimating {
+                spinner.stopAnimating()
+                controls.centerButtonsHidden = false
+            }
+        }
+    }
+
+    // MARK: - 手势
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === pan else { return true }
+        // 最上、最下边缘留给系统手势
+        let point = touch.location(in: gestureView)
+        let insets = view.safeAreaInsets
+        let top = max(insets.top, 20)
+        let bottom = max(insets.bottom, 20)
+        return point.y > top && point.y < gestureView.bounds.height - bottom
+    }
+
+    @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            let translation = recognizer.translation(in: gestureView)
+            let location = recognizer.location(in: gestureView)
+            let startX = location.x - translation.x
+            if abs(translation.x) > abs(translation.y) {
+                if isReady, duration > 0 {
+                    panMode = .seek
+                    beginSwipeSeek()
+                } else {
+                    panMode = .none
+                }
+            } else if startX < gestureView.bounds.width / 2 {
+                panMode = .brightness
+                beginBrightness()
+            } else {
+                panMode = .none
+            }
+            // 从「手指确认开始滑动」的那一点开始计算，和安卓版一样
+            recognizer.setTranslation(.zero, in: gestureView)
+        case .changed:
+            let translation = recognizer.translation(in: gestureView)
+            switch panMode {
+            case .seek:
+                updateSwipeSeek(dx: Double(translation.x))
+            case .brightness:
+                updateBrightness(dragUp: Double(-translation.y))
+            case .none:
+                break
+            }
+        case .ended, .cancelled, .failed:
+            switch panMode {
+            case .seek:
+                endSwipeSeek()
+            case .brightness:
+                endBrightness()
+            case .none:
+                break
+            }
+            panMode = .none
+        default:
+            break
+        }
+    }
+
+    // MARK: 左右滑动快进
+
+    private func beginSwipeSeek() {
+        hideControlsTask?.cancel()
+        swipeStart = scrubber.currentTime
+        swipeTarget = swipeStart
+        scrubber.beginScrubbing()
+        updateSpinner()
+        showSwipeHUD()
+    }
+
+    private func updateSwipeSeek(dx: Double) {
+        swipeTarget = SwipeSeek.target(
+            start: swipeStart,
+            dx: dx,
+            width: Double(gestureView.bounds.width),
+            duration: duration
+        )
+        scrubber.scrub(to: swipeTarget)
+        showSwipeHUD()
+        if controlsVisible {
+            controls.seekBar.setValue(swipeTarget)
+            controls.setTime(current: swipeTarget, duration: duration)
+        }
+    }
+
+    private func endSwipeSeek() {
+        scrubber.endScrubbing(at: swipeTarget)
+        scrubHUD.hide()
+        updateSpinner()
+        scheduleAutoHide()
+    }
+
+    private func showSwipeHUD() {
+        scrubHUD.show(
+            target: swipeTarget,
+            duration: duration,
+            delta: swipeTarget - swipeStart,
+            fineLevel: 0,
+            showLine: !controlsVisible
+        )
+    }
+
+    // MARK: 进度条
+
+    private func seekBarBegan() {
+        guard isReady else { return }
+        hideControlsTask?.cancel()
+        scrubber.beginScrubbing()
+        updateSpinner()
+    }
+
+    private func seekBarChanged(_ value: Double) {
+        guard isReady else { return }
+        scrubber.scrub(to: value)
+        controls.setTime(current: value, duration: duration)
+    }
+
+    private func seekBarFineLevelChanged(_ level: Int) {
+        if level > 0 {
+            scrubHUD.show(
+                target: controls.seekBar.value,
+                duration: duration,
+                delta: nil,
+                fineLevel: level,
+                showLine: false
+            )
+        } else {
+            scrubHUD.hide()
+        }
+    }
+
+    private func seekBarEnded(_ value: Double) {
+        guard isReady else { return }
+        scrubber.endScrubbing(at: value)
+        scrubHUD.hide()
+        updateSpinner()
+        scheduleAutoHide()
+    }
+
+    // MARK: 亮度
+
+    private func beginBrightness() {
+        brightnessHideTask?.cancel()
+        brightnessStart = brightness.startTotal(screen: currentScreen)
+        brightnessHUD.update(total: brightnessStart, maxTotal: brightness.maxTotal)
+        UIView.animate(withDuration: 0.15, delay: 0, options: [.beginFromCurrentState]) {
+            self.brightnessHUD.alpha = 1
+        }
+    }
+
+    private func updateBrightness(dragUp: Double) {
+        let total = BrightnessLevel.total(start: brightnessStart, dragUp: dragUp, maxTotal: brightness.maxTotal)
+        brightness.apply(total: total, screen: currentScreen)
+        brightnessHUD.update(total: brightness.total, maxTotal: brightness.maxTotal)
+    }
+
+    private func endBrightness() {
+        brightness.gestureEnded()
+        brightnessHideTask?.cancel()
+        brightnessHideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard let self, !Task.isCancelled else { return }
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState]) {
+                self.brightnessHUD.alpha = 0
+            }
+        }
+        scheduleAutoHide()
+    }
+
+    // MARK: 单击、双击、长按
+
+    @objc private func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
+        // 连续双击快进的 0.75 秒内，单击不切换控制栏（和安卓版一样）
+        guard doubleTaps.total == 0 else { return }
+        setControls(visible: !controlsVisible)
+    }
+
+    @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+        guard isReady, duration > 0 else { return }
+        let forward = recognizer.location(in: gestureView).x >= gestureView.bounds.width / 2
+        let total = doubleTaps.register(forward: forward)
+        jump(by: forward ? Double(DoubleTapAccumulator.step) : -Double(DoubleTapAccumulator.step))
+        doubleTapView.show(forward: forward, seconds: abs(total))
+        doubleTapResetTask?.cancel()
+        doubleTapResetTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 750_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.doubleTaps.reset()
+            self.doubleTapView.hide()
+        }
+        scheduleAutoHide()
+    }
+
+    @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            // 只在播放中才加速
+            guard isReady, wantsToPlay, player.rate > 0 else { return }
+            isSpeeding = true
+            hideControlsTask?.cancel()
+            player.rate = 2
+            speedPill.set(text: "2.0 倍速", symbol: "forward.fill")
+            UIView.animate(withDuration: 0.15, delay: 0, options: [.beginFromCurrentState]) {
+                self.speedPill.alpha = 1
+            }
+        case .ended, .cancelled, .failed:
+            guard isSpeeding else { return }
+            isSpeeding = false
+            if wantsToPlay {
+                player.rate = 1
+            }
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState]) {
+                self.speedPill.alpha = 0
+            }
+            scheduleAutoHide()
+        default:
+            break
+        }
+    }
+
+    // MARK: - 小提示
+
+    private func showToast(_ text: String) {
+        toastPill.set(text: text)
+        toastTask?.cancel()
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState]) {
+            self.toastPill.alpha = 1
+        }
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard let self, !Task.isCancelled else { return }
+            UIView.animate(withDuration: 0.3, delay: 0, options: [.beginFromCurrentState]) {
+                self.toastPill.alpha = 0
+            }
+        }
+    }
+}

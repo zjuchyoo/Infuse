@@ -16,7 +16,9 @@ final class PlaybackTests: XCTestCase {
 
     func testProgressFraction() {
         XCTAssertEqual(PlaybackProgress.fraction(position: 25, duration: 100), 0.25)
-        XCTAssertEqual(PlaybackProgress.fraction(position: 150, duration: 100), 1)
+        XCTAssertEqual(PlaybackProgress.fraction(position: 97, duration: 100), 0.97)
+        XCTAssertNil(PlaybackProgress.fraction(position: 98, duration: 100), "快看完了不画进度条")
+        XCTAssertNil(PlaybackProgress.fraction(position: 150, duration: 100))
         XCTAssertNil(PlaybackProgress.fraction(position: nil, duration: 100))
         XCTAssertNil(PlaybackProgress.fraction(position: 0, duration: 100))
         XCTAssertNil(PlaybackProgress.fraction(position: 10, duration: 0))

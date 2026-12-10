@@ -116,7 +116,10 @@ final class ScrubDriver: NSObject {
         if let next = queued {
             queued = nil
             send(next)
-        } else if !isScrubbing {
+        } else if isScrubbing {
+            // 不等下一次屏幕刷新：上一跳一完成就马上追手指最新的位置
+            step()
+        } else {
             pendingTime = nil
         }
     }
