@@ -37,6 +37,8 @@ struct HomeView: View {
                                     )
                                 }
                                 .buttonStyle(.plain)
+                                // 界面自动测试按画面尺寸找视频（用户看不到）
+                                .accessibilityIdentifier("video:\(item.pixelWidth)x\(item.pixelHeight)")
                             }
                         }
                         .padding(.top, 16)
@@ -70,6 +72,7 @@ struct HomeView: View {
         } message: {
             Text(errorMessage ?? "")
         }
+        .homeTestProbe()
     }
 
     // MARK: - 顶部
@@ -220,5 +223,25 @@ private struct NoticeCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background(Palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+private extension View {
+    /// 只在界面自动测试（Debug 编译）里存在：报告首页现在是横屏还是竖屏。正式安装包里什么也不加。
+    @ViewBuilder
+    func homeTestProbe() -> some View {
+        #if DEBUG
+        background(
+            GeometryReader { proxy in
+                Color.clear
+                    .frame(width: 2, height: 2)
+                    .accessibilityElement()
+                    .accessibilityLabel(proxy.size.width > proxy.size.height ? "orient=landscape" : "orient=portrait")
+                    .accessibilityIdentifier("home.probe")
+            }
+        )
+        #else
+        self
+        #endif
     }
 }

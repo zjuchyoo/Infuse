@@ -33,6 +33,11 @@ final class PlayerControlsView: PassthroughView {
         Self.style(forwardButton, symbol: "goforward.10", pointSize: 28, label: "前进 10 秒")
         playButton.backgroundColor = UIColor.black.withAlphaComponent(0.3)
         playButton.layer.cornerRadius = 36
+        // 界面自动测试用的名字（用户看不到）
+        closeButton.accessibilityIdentifier = "player.close"
+        rotateButton.accessibilityIdentifier = "player.rotate"
+        playButton.accessibilityIdentifier = "player.playPause"
+        currentLabel.accessibilityIdentifier = "player.currentTime"
 
         titleLabel.text = title
         titleLabel.textColor = .white

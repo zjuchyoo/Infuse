@@ -139,6 +139,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
 
         try? AVAudioSession.sharedInstance().setActive(true)
         updateSpinner()
+        #if DEBUG
+        installTestProbe()
+        #endif
     }
 
     override var prefersStatusBarHidden: Bool { true }
@@ -429,6 +432,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         for task in [hideControlsTask, spinnerTask, doubleTapResetTask, brightnessHideTask, toastTask] {
             task?.cancel()
         }
+        #if DEBUG
+        testProbeTimer?.invalidate()
+        testProbeTimer = nil
+        #endif
     }
 
     private var currentScreen: UIScreen? {
@@ -799,4 +806,39 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             }
         }
     }
+
+    // MARK: - 界面自动测试用的探针（只在 Debug 编译里有，正式安装包里没有）
+
+    #if DEBUG
+    private let testProbe = UILabel()
+    private var testProbeTimer: Timer?
+
+    /// 一个看不见的小标签，每 0.1 秒把播放位置、横竖屏、控制栏状态写进无障碍文字里，测试程序读它。
+    private func installTestProbe() {
+        testProbe.isAccessibilityElement = true
+        testProbe.accessibilityIdentifier = "player.probe"
+        testProbe.isUserInteractionEnabled = false
+        testProbe.frame = CGRect(x: 0, y: 0, width: 4, height: 4)
+        view.addSubview(testProbe)
+        updateTestProbe()
+        testProbeTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateTestProbe()
+            }
+        }
+    }
+
+    private func updateTestProbe() {
+        let landscape = view.bounds.width > view.bounds.height
+        let parts = [
+            "pos=" + String(format: "%.2f", scrubber.currentTime),
+            "ready=" + (isReady ? "1" : "0"),
+            "playing=" + (player.rate > 0 ? "1" : "0"),
+            "orient=" + (landscape ? "landscape" : "portrait"),
+            "controls=" + (controlsVisible ? "visible" : "hidden"),
+            "pan=\(panMode)",
+        ]
+        testProbe.accessibilityLabel = parts.joined(separator: ";")
+    }
+    #endif
 }

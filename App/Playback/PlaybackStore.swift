@@ -21,6 +21,12 @@ final class PlaybackStore: ObservableObject {
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         fileURL = folder.appendingPathComponent("playback.json")
+        #if DEBUG
+        // 界面自动测试：每个测试都从「没看过」开始（正式安装包里没有这段）
+        if ProcessInfo.processInfo.arguments.contains("-uiTestingResetPlayback") {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+        #endif
         if let data = try? Data(contentsOf: fileURL),
            let saved = try? JSONDecoder().decode([String: PlaybackRecord].self, from: data) {
             records = saved
