@@ -14,7 +14,7 @@
 | 工作流 | 机器 | 什么时候跑 | 做什么 |
 |---|---|---|---|
 | `逻辑测试`（`.github/workflows/core-tests.yml`） | ubuntu-24.04（自带 Swift 6.x） | 推送 `Core/` 下的改动时自动跑 | `swift test --package-path Core` |
-| `iOS 安装包`（`.github/workflows/ios.yml`） | macos-26（Xcode 26.x） | 只手动触发 | XcodeGen 生成工程 → 编译不签名的 IPA → 上传；`publish=true` 时发 Release |
+| `iOS 安装包`（`.github/workflows/ios.yml`） | `runner` 输入：macos-26（苹果芯片，默认）或 macos-26-intel；都是 Xcode 26.6 / iOS 26.5 SDK | 只手动触发 | XcodeGen 生成工程 → 编译不签名的 IPA → 上传；`publish=true` 时发 Release |
 
 手动出包（在装了 gh 的电脑上）：
 
@@ -47,6 +47,8 @@ gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true
 
 ## 注意事项 / 踩过的坑
 
+- 2026-12-10：苹果芯片（arm64）的云端 Mac 容量紧张，任务排队 15 分钟后报 "The job was not acquired by Runner of type hosted even after multiple attempts"（排队不扣额度）。
+  改用 `-f runner=macos-26-intel` 立刻拿到机器，0.1 版整次编译约 2.5 分钟。
 - 工程文件由 XcodeGen 生成，`*.xcodeproj` 和 `App/Info.plist` 都在 `.gitignore` 里；改 Info.plist 请改 `project.yml`。
 - Swift 用 5 语言模式 + `SWIFT_STRICT_CONCURRENCY: minimal`：在 Windows/Linux 上没法编 iOS 代码，每次编译错误都要花 Mac 额度，先求稳。
 - `Core/` 里的文件同时属于 App 模块和 `InfuseCore` 包：不要 `import UIKit/AVFoundation`，类型保持 internal 即可（测试用 `@testable import`）。
