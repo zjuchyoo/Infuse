@@ -27,7 +27,7 @@ final class PlayerControlsView: PassthroughView {
         scrim.isUserInteractionEnabled = false
 
         Self.style(closeButton, symbol: "chevron.backward", pointSize: 20, label: "返回")
-        Self.style(rotateButton, symbol: "rotate.right", pointSize: 19, label: "切换横屏或竖屏")
+        Self.styleRotateButton(rotateButton)
         Self.style(backwardButton, symbol: "gobackward.10", pointSize: 28, label: "后退 10 秒")
         Self.style(playButton, symbol: "play.fill", pointSize: 32, label: "播放")
         Self.style(forwardButton, symbol: "goforward.10", pointSize: 28, label: "前进 10 秒")
@@ -79,10 +79,9 @@ final class PlayerControlsView: PassthroughView {
             closeButton.widthAnchor.constraint(equalToConstant: 44),
             closeButton.heightAnchor.constraint(equalToConstant: 44),
 
-            rotateButton.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -6),
+            rotateButton.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
             rotateButton.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
-            rotateButton.widthAnchor.constraint(equalToConstant: 44),
-            rotateButton.heightAnchor.constraint(equalToConstant: 44),
+            rotateButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
 
             titleLabel.leadingAnchor.constraint(equalTo: closeButton.trailingAnchor, constant: 4),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: rotateButton.leadingAnchor, constant: -8),
@@ -123,6 +122,35 @@ final class PlayerControlsView: PassthroughView {
     func setTime(current: Double, duration: Double) {
         currentLabel.text = TimeFormat.clock(current)
         durationLabel.text = TimeFormat.clock(duration)
+    }
+
+    /// 横竖屏按钮上的字：「横屏」或「竖屏」（点了会变成什么）。
+    func setRotateTitle(_ title: String) {
+        guard rotateButton.configuration?.title != title else { return }
+        rotateButton.configuration?.title = title
+        rotateButton.accessibilityLabel = "切换到" + title
+    }
+
+    /// 右上角的半透明胶囊按钮：图标 + 文字，一眼能看出是切横竖屏的。
+    private static func styleRotateButton(_ button: UIButton) {
+        var config = UIButton.Configuration.filled()
+        config.cornerStyle = .capsule
+        config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.45)
+        config.baseForegroundColor = .white
+        config.image = UIImage(
+            systemName: "rotate.right",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        )
+        config.imagePadding = 5
+        config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 11, bottom: 7, trailing: 13)
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var outgoing = incoming
+            outgoing.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+            return outgoing
+        }
+        config.title = "横屏"
+        button.configuration = config
+        button.accessibilityLabel = "切换到横屏"
     }
 
     private static func style(_ button: UIButton, symbol: String, pointSize: CGFloat, label: String) {
