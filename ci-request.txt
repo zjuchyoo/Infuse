@@ -1,0 +1,3 @@
+# 云端会话遥控的请求（写法见 tools/remote-ci.sh 开头）。请求编号：1
+ping
+logic
