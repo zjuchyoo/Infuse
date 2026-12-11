@@ -27,87 +27,305 @@ final class ScrubbingTests: XCTestCase {
         return (commands, time, position)
     }
 
-    /// 精确跳转很慢（一次 2 秒）的情况：门槛退回安卓版的下限（往前 8、往后 1.2 秒/秒）。
+    /// 门槛退回安卓版下限（往前 8、往后 1.2 秒/秒）的情况：关键帧很密（0.1 秒一个）时，关键帧跳转画面也换得很勤。
     /// 下面关于关键帧模式、滞后、停手补帧、松手落点的测试都用它，和 1.1 及以前的行为一样。
-    private func slowSeekCore() -> ScrubCore {
+    private func floorLimitCore() -> ScrubCore {
         var core = ScrubCore()
-        core.recordExactSeek(duration: 2.0)
+        core.keyFrameInterval = 0.1
         return core
     }
 
-    // MARK: - 门槛跟着实测的精确跳转速度走（1.1.1）
+    /// 让 core 发一次「往前紧跟精确跳转」的精确跳转，并告诉它这次花了 `cost` 秒。
+    private func measureForward(_ core: inout ScrubCore, cost: Double, at time: Double) {
+        core.start()
+        core.scrub(to: 100, at: time)
+        _ = core.frame(at: time, seekInFlight: false) // 第一跳：不记
+        core.recordExactSeek(duration: 9)
+        core.scrub(to: 100.05, at: time + 0.01) // 每秒 5 秒：低于下限，一定是精确跳转
+        _ = core.frame(at: time + 0.01, seekInFlight: false)
+        core.recordExactSeek(duration: cost)
+        _ = core.finish(at: nil)
+    }
 
-    func testLimitFollowsMeasuredExactSeekCost() {
+    // MARK: - 门槛：关键帧间隔 ÷ 这个方向的实测耗时（1.1.2）
+
+    func testLimitIsKeyFrameIntervalOverDirectionalCost() {
         var policy = ScrubSeekPolicy()
-        // 默认 50 毫秒：关键帧间隔 2 秒 ÷ 0.05 = 每秒 40 秒视频，两个方向一样
-        XCTAssertEqual(policy.exactLimit(forward: true), 40, accuracy: 1e-9)
-        XCTAssertEqual(policy.exactLimit(forward: false), 40, accuracy: 1e-9)
-        policy.exactSeekCost = 0.02 // 100，封顶 60
-        XCTAssertEqual(policy.exactLimit(forward: true), 60, accuracy: 1e-9)
-        policy.exactSeekCost = 0.1 // 20
-        XCTAssertEqual(policy.exactLimit(forward: true), 20, accuracy: 1e-9)
-        XCTAssertEqual(policy.exactLimit(forward: false), 20, accuracy: 1e-9)
-        policy.exactSeekCost = 0.5 // 4：往前不低于安卓版的 8，往后就是 4
-        XCTAssertEqual(policy.exactLimit(forward: true), 8, accuracy: 1e-9)
-        XCTAssertEqual(policy.exactLimit(forward: false), 4, accuracy: 1e-9)
-        policy.exactSeekCost = 2.0 // 1：退回安卓版的 8 / 1.2
+        // 默认：关键帧间隔 5 秒；往前 30 毫秒、往后 100 毫秒
+        XCTAssertEqual(policy.exactLimit(forward: true), 5 / 0.03, accuracy: 1e-9)
+        XCTAssertEqual(policy.exactLimit(forward: false), 50, accuracy: 1e-9)
+        // 实验里的数：关键帧间隔 10 秒，往前 12 毫秒、往后 100 毫秒
+        policy.keyFrameInterval = 10
+        policy.forwardCost = 0.012
+        policy.backwardCost = 0.1
+        XCTAssertEqual(policy.exactLimit(forward: true), 10 / 0.012, accuracy: 1e-9, "左右滑不封顶（1.1.1 封顶 60）")
+        XCTAssertEqual(policy.exactLimit(forward: false), 100, accuracy: 1e-9)
+        // 关键帧很密、精确跳转很慢：不低于安卓版的下限
+        policy.keyFrameInterval = 0.5
+        policy.backwardCost = 2
+        policy.forwardCost = 2
         XCTAssertEqual(policy.exactLimit(forward: true), 8, accuracy: 1e-9)
         XCTAssertEqual(policy.exactLimit(forward: false), 1.2, accuracy: 1e-9)
     }
 
-    /// 1.1 的反馈：左右滑比拖进度条卡很多。左右滑常见的速度是每秒 10～40 秒视频，
-    /// 精确跳转够快的手机上，这个速度要每一步都精确到帧（往前往后都是）。
-    func testTypicalSwipeSpeedIsFrameExactWhenSeeksAreFast() {
-        var core = ScrubCore()
-        core.recordExactSeek(duration: 0.03)
-        core.start()
-        let forward = drag(&core, from: 100, speed: 24, frames: 60)
-        XCTAssertEqual(forward.commands.count, 60, "120Hz 下每帧走 0.2 秒，超过一帧，每帧都发")
-        XCTAssertTrue(forward.commands.allSatisfy(\.exact), "往前每秒 24 秒视频也精确到帧")
-        let backward = drag(&core, from: forward.position, speed: -24, frames: 60, startTime: forward.time)
-        XCTAssertFalse(backward.commands.isEmpty)
-        XCTAssertTrue(backward.commands.allSatisfy(\.exact), "往后同样精确：苹果的播放器往前往后一样费力")
-    }
+    func testSeekBarKeepsTheOldCeiling() {
+        var policy = ScrubSeekPolicy()
+        policy.forwardCost = 0.01
+        policy.ceiling = ScrubSource.seekBar.exactCeiling
+        XCTAssertEqual(policy.exactLimit(forward: true), 60, accuracy: 1e-9, "拖进度条和 1.1.1 一样封顶每秒 60 秒")
+        XCTAssertEqual(policy.exactLimit(forward: false), 50, accuracy: 1e-9, "没到上限时照公式")
+        XCTAssertNil(ScrubSource.swipe.exactCeiling)
 
-    func testFlingStillUsesKeyFrames() {
         var core = ScrubCore()
-        core.recordExactSeek(duration: 0.01) // 再快的手机，门槛也封顶 60
-        core.start()
-        let result = drag(&core, from: 100, speed: 90, frames: 30)
-        XCTAssertTrue(result.commands[0].exact, "第一下还算不出速度，按精确处理")
-        XCTAssertTrue(result.commands.dropFirst().allSatisfy { !$0.exact }, "每秒 90 秒视频是在甩，用关键帧")
-    }
-
-    func testSlowExactSeeksLowerTheLimit() {
-        var core = ScrubCore()
-        core.recordExactSeek(duration: 0.2) // 门槛 = 2 ÷ 0.2 = 10
-        core.start()
-        let result = drag(&core, from: 100, speed: 24, frames: 30)
-        XCTAssertEqual(result.commands.last?.exact, false, "精确跳转一次要 200 毫秒时，每秒 24 秒视频改用关键帧")
-        let slow = drag(&core, from: result.position, speed: 5, frames: 30, startTime: result.time)
-        XCTAssertEqual(slow.commands.last?.exact, true, "降到 10 × 0.6 = 6 以下回到精确帧")
-    }
-
-    func testMeasuredCostIsSmoothedAndSurvivesRestart() {
-        var core = ScrubCore()
-        XCTAssertEqual(core.exactSeekCost, 0.05, accuracy: 1e-9, "还没测过：默认 50 毫秒")
-        core.recordExactSeek(duration: 0.1)
-        XCTAssertEqual(core.exactSeekCost, 0.1, accuracy: 1e-9, "第一次直接采用")
-        core.recordExactSeek(duration: 0.2)
-        XCTAssertEqual(core.exactSeekCost, 0.13, accuracy: 1e-9, "之后按旧 7 成 + 新 3 成平滑")
-        core.start()
+        core.start(source: .seekBar)
+        let bar = drag(&core, from: 100, speed: 90, frames: 30)
+        XCTAssertTrue(bar.commands.dropFirst().allSatisfy { !$0.exact }, "进度条上每秒 90 秒：关键帧，和 1.1.1 一样")
         _ = core.finish(at: nil)
+        core.start(source: .swipe)
+        let swipe = drag(&core, from: 100, speed: 90, frames: 30)
+        XCTAssertTrue(swipe.commands.allSatisfy(\.exact), "左右滑每秒 90 秒：往前精确跳转够快，照样精确")
+    }
+
+    /// 1.1.1 的反馈：「左右滑画面一帧一帧生硬变化」。用实验量到的数（关键帧 10 秒、往前 12 毫秒、往后 100 毫秒），
+    /// 左右滑的常见速度（每秒 10～40 秒）往前往后都要精确到帧。
+    func testTypicalSwipeSpeedsAreFrameExactOnSparseKeyFrames() {
+        var core = ScrubCore()
+        core.keyFrameInterval = 10
+        for speed in [10.0, 24, 40] {
+            core.start()
+            let forward = drag(&core, from: 100, speed: speed, frames: 60)
+            XCTAssertTrue(forward.commands.allSatisfy(\.exact), "往前每秒 \(speed) 秒")
+            let backward = drag(&core, from: forward.position, speed: -speed, frames: 60, startTime: forward.time)
+            XCTAssertFalse(backward.commands.isEmpty)
+            XCTAssertTrue(backward.commands.allSatisfy(\.exact), "往后每秒 \(speed) 秒")
+            _ = core.finish(at: nil)
+        }
+    }
+
+    /// 1.1.1 的毛病：冷启动那次跳转（100～250 毫秒）被当成了精确跳转的耗时，门槛掉到下限。
+    func testColdSeeksAreNotMeasured() {
+        var core = ScrubCore()
+        core.recordExactSeek(duration: 0.25) // 续播、双击这些单次跳转：没在拖，不记
+        XCTAssertEqual(core.forwardSeekCost, ScrubSeekPolicy.defaultForwardCost, accuracy: 1e-9)
+        XCTAssertEqual(core.backwardSeekCost, ScrubSeekPolicy.defaultBackwardCost, accuracy: 1e-9)
+
         core.start()
-        XCTAssertEqual(core.exactSeekCost, 0.13, accuracy: 1e-9, "一次拖动结束不清掉实测值")
+        core.scrub(to: 100, at: 0.01)
+        XCTAssertEqual(core.frame(at: 0.01, seekInFlight: false)?.exact, true)
+        core.recordExactSeek(duration: 0.25) // 每次拖动的第一跳：不记
+        XCTAssertEqual(core.forwardSeekCost, ScrubSeekPolicy.defaultForwardCost, accuracy: 1e-9)
+        XCTAssertEqual(core.backwardSeekCost, ScrubSeekPolicy.defaultBackwardCost, accuracy: 1e-9)
+
+        core.scrub(to: 102, at: 0.02)
+        XCTAssertNotNil(core.finish(at: 102))
+        core.recordExactSeek(duration: 0.25) // 松手的最后一跳：不记
+        XCTAssertEqual(core.forwardSeekCost, ScrubSeekPolicy.defaultForwardCost, accuracy: 1e-9)
+    }
+
+    func testCostsAreMeasuredPerDirection() {
+        var core = ScrubCore()
+        core.start()
+        core.scrub(to: 100, at: 0.01)
+        _ = core.frame(at: 0.01, seekInFlight: false)
+        core.recordExactSeek(duration: 0.2) // 第一跳不记
+
+        core.scrub(to: 100.5, at: 0.02)
+        XCTAssertEqual(core.frame(at: 0.02, seekInFlight: false), SeekCommand(time: 100.5, exact: true))
+        core.recordExactSeek(duration: 0.01)
+        XCTAssertEqual(core.forwardSeekCost, 0.03 * 0.7 + 0.01 * 0.3, accuracy: 1e-9, "往前：旧 7 成 + 新 3 成")
+        XCTAssertEqual(core.backwardSeekCost, 0.1, accuracy: 1e-9, "往后的不受影响")
+
+        core.scrub(to: 100.4, at: 0.03)
+        XCTAssertEqual(core.frame(at: 0.03, seekInFlight: false), SeekCommand(time: 100.4, exact: true))
+        core.recordExactSeek(duration: 0.2)
+        XCTAssertEqual(core.backwardSeekCost, 0.1 * 0.7 + 0.2 * 0.3, accuracy: 1e-9)
+        XCTAssertEqual(core.forwardSeekCost, 0.024, accuracy: 1e-9)
+
+        core.recordExactSeek(duration: 0.5)
+        XCTAssertEqual(core.backwardSeekCost, 0.13, accuracy: 1e-9, "同一跳只记一次")
+
+        core.scrub(to: 100.6, at: 0.04)
+        _ = core.frame(at: 0.04, seekInFlight: false)
         core.recordExactSeek(duration: 50)
-        XCTAssertEqual(core.exactSeekCost, 0.13 * 0.7 + 2.0 * 0.3, accuracy: 1e-9, "单次异常值最多按 2 秒算")
+        XCTAssertEqual(core.forwardSeekCost, 0.024 * 0.7 + 2.0 * 0.3, accuracy: 1e-9, "单次异常值最多按 2 秒算")
+    }
+
+    func testForwardSeekRightAfterKeyFrameSeekIsNotMeasured() {
+        var core = floorLimitCore()
+        core.start()
+        let fast = drag(&core, from: 100, speed: 24, frames: 10)
+        XCTAssertEqual(fast.commands.last?.exact, false)
+        // 停手：补一次精确跳转，紧跟在关键帧跳转后面（要从关键帧重解），不记
+        core.scrub(to: fast.position + 0.5, at: fast.time + 0.01)
+        let settle = core.frame(at: fast.time + 0.2, seekInFlight: false)
+        XCTAssertEqual(settle?.exact, true)
+        core.recordExactSeek(duration: 0.3)
+        XCTAssertEqual(core.forwardSeekCost, ScrubSeekPolicy.defaultForwardCost, accuracy: 1e-9)
+    }
+
+    func testMeasuredCostsSurviveRestartAndMoveTheLimit() {
+        var core = ScrubCore()
+        for i in 0..<30 {
+            measureForward(&core, cost: 0.2, at: Double(i))
+        }
+        XCTAssertEqual(core.forwardSeekCost, 0.2, accuracy: 0.001, "一次拖动结束不清掉实测值")
+        XCTAssertEqual(core.exactLimit(forward: true), 5 / core.forwardSeekCost, accuracy: 1e-9)
+        core.start()
+        let result = drag(&core, from: 100, speed: 40, frames: 30)
+        XCTAssertEqual(result.commands.last?.exact, false, "往前精确跳转一次要 200 毫秒时（门槛 25），每秒 40 秒改用关键帧")
+        let slow = drag(&core, from: result.position, speed: 10, frames: 30, startTime: result.time)
+        XCTAssertEqual(slow.commands.last?.exact, true, "降到 25 × 0.6 = 15 以下回到精确帧")
+    }
+
+    func testKeyFrameIntervalIsValidated() {
+        var core = ScrubCore()
+        XCTAssertEqual(core.keyFrameInterval, 5, "没量出来时按 5 秒估")
+        core.keyFrameInterval = 2
+        XCTAssertEqual(core.keyFrameInterval, 2)
+        core.keyFrameInterval = .nan
+        XCTAssertEqual(core.keyFrameInterval, 2, "无效值不理")
+        core.keyFrameInterval = 0
+        XCTAssertEqual(core.keyFrameInterval, 2)
+        core.keyFrameInterval = 500
+        XCTAssertEqual(core.keyFrameInterval, 60)
+        XCTAssertEqual(core.exactLimit(forward: false), 60 / 0.1, accuracy: 1e-9)
+    }
+
+    func testFlingOnSparseKeyFramesBackwardUsesKeyFrames() {
+        var core = ScrubCore() // 默认：关键帧 5 秒、往后 100 毫秒 → 往后门槛 50
+        core.start()
+        let result = drag(&core, from: 500, speed: -90, frames: 30)
+        XCTAssertTrue(result.commands[0].exact, "第一下还算不出速度，按精确处理")
+        XCTAssertTrue(result.commands.dropFirst().allSatisfy { !$0.exact }, "往后每秒 90 秒是在甩，用关键帧")
+    }
+
+    // MARK: - 模拟：照拖动实验量到的耗时，左右滑每秒能换几张画面
+
+    /// 一台假的播放器，耗时照实验（run 48764938225）：
+    /// - 精确跳转：接着上次解码往前走（同一段关键帧间隔内）12 毫秒；其他（往后、跨太远）要从关键帧重解 100 毫秒；
+    ///   打开视频后的第一次 200 毫秒（冷启动）；
+    /// - 关键帧跳转 5 毫秒，画面落在前一个关键帧上。
+    /// 驱动方式和 App 的 ScrubDriver 一样：120Hz 每帧问一次，跳转完成后马上追最新位置。返回每秒换了几张画面、精确跳转占几成。
+    private func simulateSwipe(
+        _ core: inout ScrubCore,
+        from start: Double,
+        speed: Double,
+        seconds: Double,
+        keyFrameInterval: Double,
+        decoder: inout Double?
+    ) -> (framesPerSecond: Double, exactShare: Double) {
+        var shown: Double?
+        var changes = 0
+        var exactCount = 0
+        var total = 0
+        var inFlight: (done: Double, command: SeekCommand, cost: Double)?
+        let tick = 1.0 / 120
+
+        func send(_ command: SeekCommand, at now: Double) {
+            let cost: Double
+            if !command.exact {
+                cost = 0.005
+            } else if let at = decoder {
+                cost = command.time >= at && command.time - at < keyFrameInterval ? 0.012 : 0.1
+            } else {
+                cost = 0.2
+            }
+            inFlight = (now + cost, command, cost)
+            total += 1
+            if command.exact { exactCount += 1 }
+        }
+
+        core.start()
+        var now = 0.0
+        while now < seconds {
+            now += tick
+            core.scrub(to: start + speed * now, at: now)
+            if let seek = inFlight, now >= seek.done {
+                inFlight = nil
+                let picture = seek.command.exact
+                    ? seek.command.time
+                    : (seek.command.time / keyFrameInterval).rounded(.down) * keyFrameInterval
+                decoder = picture
+                if seek.command.exact { core.recordExactSeek(duration: seek.cost) }
+                if picture != shown {
+                    shown = picture
+                    changes += 1
+                }
+            }
+            if let command = core.frame(at: now, seekInFlight: inFlight != nil) {
+                send(command, at: now)
+            }
+        }
+        _ = core.finish(at: nil)
+        return (Double(changes) / seconds, total > 0 ? Double(exactCount) / Double(total) : 0)
+    }
+
+    /// 1.1.1 的反馈：「左右滑画面一帧一帧生硬变化」。关键帧 10 秒一个（像下载的片子）、每秒拖过 24 秒视频：
+    /// 1.1.1 在这里全走关键帧，每秒只换 2～3 张画面（24 ÷ 10）；现在往前、往后都应该远多于它。
+    func testSimulatedSwipeOnSparseKeyFramesChangesPicturesOften() {
+        var core = ScrubCore()
+        core.keyFrameInterval = 10
+        var decoder: Double?
+        let forward = simulateSwipe(&core, from: 100, speed: 24, seconds: 3, keyFrameInterval: 10, decoder: &decoder)
+        print("模拟左右滑：往前每秒 \(forward.framesPerSecond) 张，精确 \(forward.exactShare)")
+        XCTAssertEqual(forward.exactShare, 1, accuracy: 1e-9, "往前全部精确到帧")
+        XCTAssertGreaterThan(forward.framesPerSecond, 40, "往前每秒换的画面（1.1.1 约 2～3 张）")
+        XCTAssertLessThan(core.forwardSeekCost, 0.02, "冷启动那次 200 毫秒没带偏往前的耗时")
+
+        let backward = simulateSwipe(&core, from: 172, speed: -24, seconds: 3, keyFrameInterval: 10, decoder: &decoder)
+        print("模拟左右滑：往后每秒 \(backward.framesPerSecond) 张，精确 \(backward.exactShare)")
+        XCTAssertEqual(backward.exactShare, 1, accuracy: 1e-9, "往后也精确到帧（门槛 10 ÷ 0.1 = 100）")
+        XCTAssertGreaterThan(backward.framesPerSecond, 7, "往后每秒换的画面（1.1.1 约 2～3 张）")
+        XCTAssertEqual(core.backwardSeekCost, 0.1, accuracy: 0.001)
+    }
+
+    /// 往后甩得很快（每秒 150 秒）：精确跳转每秒只能换 10 张，关键帧每秒能换 15 张，这时用关键帧。
+    func testSimulatedBackwardFlingSwitchesToKeyFrames() {
+        var core = ScrubCore()
+        core.keyFrameInterval = 10
+        var decoder: Double?
+        let fling = simulateSwipe(&core, from: 1000, speed: -150, seconds: 1, keyFrameInterval: 10, decoder: &decoder)
+        print("模拟往后甩：每秒 \(fling.framesPerSecond) 张，精确 \(fling.exactShare)")
+        XCTAssertLessThan(fling.exactShare, 0.2)
+        XCTAssertGreaterThan(fling.framesPerSecond, 10)
+    }
+
+    // MARK: - 关键帧间隔怎么估
+
+    func testKeyFrameIntervalEstimate() {
+        // 规整的：每 2 秒一个，读了 60 秒
+        let regular = stride(from: 0.0, to: 60, by: 2).map { $0 }
+        XCTAssertEqual(KeyFrameInterval.estimate(syncTimes: regular, readEnd: 60)!, 2, accuracy: 1e-9)
+        // 每 10 秒一个，读到 59.9 秒
+        XCTAssertEqual(KeyFrameInterval.estimate(syncTimes: [0, 10, 20, 30, 40, 50], readEnd: 59.9)!, 10, accuracy: 1e-9)
+        // 顺序乱的也行
+        XCTAssertEqual(KeyFrameInterval.estimate(syncTimes: [20, 0, 10], readEnd: 25)!, 10, accuracy: 1e-9)
+        // 前面密、后面很久没有：按密度（3 个关键帧 60 秒）
+        XCTAssertEqual(KeyFrameInterval.estimate(syncTimes: [0, 2, 4], readEnd: 60)!, 20, accuracy: 1e-9)
+        // 只有开头一个关键帧：至少是读过的长度
+        XCTAssertEqual(KeyFrameInterval.estimate(syncTimes: [0], readEnd: 60)!, 60, accuracy: 1e-9)
+        XCTAssertEqual(KeyFrameInterval.estimate(syncTimes: [0], readEnd: 12)!, 12, accuracy: 1e-9, "短视频")
+        // 读到足够多的关键帧就提前停下：读到的位置刚过最后一个关键帧
+        let early = stride(from: 0.0, through: 16, by: 2).map { $0 }
+        XCTAssertEqual(early.count, KeyFrameInterval.enoughKeyFrames)
+        XCTAssertEqual(KeyFrameInterval.estimate(syncTimes: early, readEnd: 16.5)!, 2, accuracy: 1e-9)
+        // 每一帧都是关键帧
+        let intra = (0..<300).map { Double($0) / 30 }
+        XCTAssertEqual(KeyFrameInterval.estimate(syncTimes: intra, readEnd: 10)!, 1.0 / 30, accuracy: 1e-3)
+    }
+
+    func testKeyFrameIntervalEstimateWithoutData() {
+        XCTAssertNil(KeyFrameInterval.estimate(syncTimes: [], readEnd: 60), "一个关键帧都没读到：按默认值估")
+        XCTAssertNil(KeyFrameInterval.estimate(syncTimes: [.nan, -1], readEnd: 60))
+        XCTAssertNil(KeyFrameInterval.estimate(syncTimes: [5], readEnd: 5), "读到的长度为 0")
+        XCTAssertNil(KeyFrameInterval.estimate(syncTimes: [70], readEnd: 60), "读的范围以外的不算")
     }
 
     // MARK: - 策略（带滞后；精确跳转很慢时的安卓版门槛）
 
     func testForwardPolicyWithHysteresis() {
         var policy = ScrubSeekPolicy()
-        policy.exactSeekCost = 2.0
+        policy.keyFrameInterval = 0.1
         XCTAssertTrue(policy.shouldSeekExactly(speed: 6, forward: true))
         XCTAssertFalse(policy.shouldSeekExactly(speed: 9, forward: true))
         // 已经在关键帧模式：要降到 8 × 0.6 = 4.8 以下才回到精确模式。
@@ -118,7 +336,7 @@ final class ScrubbingTests: XCTestCase {
 
     func testBackwardPolicyWithHysteresis() {
         var policy = ScrubSeekPolicy()
-        policy.exactSeekCost = 2.0
+        policy.keyFrameInterval = 0.1
         XCTAssertTrue(policy.shouldSeekExactly(speed: 1.0, forward: false))
         XCTAssertFalse(policy.shouldSeekExactly(speed: 1.3, forward: false))
         XCTAssertFalse(policy.shouldSeekExactly(speed: 0.8, forward: false)) // 0.8 > 1.2 × 0.6
@@ -127,7 +345,7 @@ final class ScrubbingTests: XCTestCase {
 
     func testPolicyResetLeavesKeyFrameMode() {
         var policy = ScrubSeekPolicy()
-        policy.exactSeekCost = 2.0
+        policy.keyFrameInterval = 0.1
         XCTAssertFalse(policy.shouldSeekExactly(speed: 20, forward: true))
         policy.reset()
         XCTAssertTrue(policy.shouldSeekExactly(speed: 6, forward: true))
@@ -170,7 +388,7 @@ final class ScrubbingTests: XCTestCase {
     }
 
     func testFastForwardDragUsesKeyFrames() {
-        var core = slowSeekCore()
+        var core = floorLimitCore()
         core.start()
         let result = drag(&core, from: 100, speed: 24, frames: 30)
         XCTAssertEqual(result.commands.count, 30, "关键帧模式每帧都发")
@@ -179,7 +397,7 @@ final class ScrubbingTests: XCTestCase {
     }
 
     func testSlowingDownReturnsToExactOnlyBelowHysteresis() {
-        var core = slowSeekCore()
+        var core = floorLimitCore()
         core.start()
         let fast = drag(&core, from: 100, speed: 24, frames: 20)
         let medium = drag(&core, from: fast.position, speed: 6, frames: 30, startTime: fast.time)
@@ -197,7 +415,7 @@ final class ScrubbingTests: XCTestCase {
     }
 
     func testFasterBackwardDragUsesKeyFrames() {
-        var core = slowSeekCore()
+        var core = floorLimitCore()
         core.start()
         let result = drag(&core, from: 100, speed: -3, frames: 30)
         XCTAssertEqual(result.commands.last?.exact, false, "往后超过 1.2 秒/秒就用关键帧")
@@ -239,7 +457,7 @@ final class ScrubbingTests: XCTestCase {
     }
 
     func testRestingFingerSettlesOnExactFrame() {
-        var core = slowSeekCore()
+        var core = floorLimitCore()
         core.start()
         let result = drag(&core, from: 100, speed: 24, frames: 10)
         XCTAssertEqual(result.commands.last?.exact, false)
@@ -263,7 +481,7 @@ final class ScrubbingTests: XCTestCase {
     }
 
     func testSettleWaitsForSeekInFlight() {
-        var core = slowSeekCore()
+        var core = floorLimitCore()
         core.start()
         let result = drag(&core, from: 100, speed: 24, frames: 10)
         XCTAssertNil(core.frame(at: result.time + 0.1, seekInFlight: true))
@@ -271,7 +489,7 @@ final class ScrubbingTests: XCTestCase {
     }
 
     func testAfterSettleNextMoveStartsInExactMode() {
-        var core = slowSeekCore()
+        var core = floorLimitCore()
         core.start()
         let fast = drag(&core, from: 100, speed: 24, frames: 10)
         _ = core.frame(at: fast.time + 0.1, seekInFlight: false)
@@ -283,7 +501,7 @@ final class ScrubbingTests: XCTestCase {
     // MARK: - 松手
 
     func testFinishAfterKeyFrameSeekLandsExactly() {
-        var core = slowSeekCore()
+        var core = floorLimitCore()
         core.start()
         let result = drag(&core, from: 100, speed: 24, frames: 10)
         XCTAssertEqual(core.finish(at: result.position), SeekCommand(time: result.position, exact: true))

@@ -15,7 +15,8 @@ final class ScrubDriver: NSObject {
     private var generation = 0
     private var queued: SeekCommand?
     private var resumeAfterScrub = false
-    /// 正在进行的跳转是什么时候发的、是不是精确跳转：完成时算出精确跳转实际要多久，交给 ScrubCore 调门槛。
+    /// 正在进行的跳转是什么时候发的、是不是精确跳转：完成时算出精确跳转实际要多久，交给 ScrubCore 调门槛
+    /// （ScrubCore 自己知道这一跳该记到往前还是往后、还是不记）。
     private var sentAt: CFTimeInterval = 0
     private var sentExact = false
 
@@ -23,8 +24,15 @@ final class ScrubDriver: NSObject {
     private(set) var exactSeekCount = 0
     private(set) var keyFrameSeekCount = 0
 
-    /// 精确跳转一次实测要多久（秒）。
-    var exactSeekCost: Double { core.exactSeekCost }
+    /// 往前 / 往后精确跳转一次实测要多久（秒）。
+    var forwardSeekCost: Double { core.forwardSeekCost }
+    var backwardSeekCost: Double { core.backwardSeekCost }
+
+    /// 这个视频的关键帧间隔（秒）：打开视频后在后台量出来再设置（`KeyFrameProbe`），量不出来时按 5 秒估。
+    var keyFrameInterval: Double {
+        get { core.keyFrameInterval }
+        set { core.keyFrameInterval = newValue }
+    }
 
     /// 还没完成的跳转目标。完成前界面用它代替播放器的当前时间，不会跳回旧位置。
     private(set) var pendingTime: Double?
@@ -49,13 +57,14 @@ final class ScrubDriver: NSObject {
 
     // MARK: - 拖动（左右滑动、拖进度条）
 
-    func beginScrubbing() {
+    /// 开始拖动。`source`：左右滑还是拖进度条（拖进度条保留 1.1.1 的门槛上限）。
+    func beginScrubbing(source: ScrubSource) {
         guard !isScrubbing else { return }
         isScrubbing = true
         resumeAfterScrub = player.rate != 0
         if resumeAfterScrub { player.pause() }
         queued = nil
-        core.start()
+        core.start(source: source)
         let link = CADisplayLink(target: self, selector: #selector(step))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
@@ -130,7 +139,7 @@ final class ScrubDriver: NSObject {
         // 被更新的跳转取代的旧跳转：不管它。
         guard id == generation else { return }
         seekInFlight = false
-        // 精确跳转真正完成了：记下花了多久（含回到主线程），门槛按这台手机、这个视频的实际速度调
+        // 精确跳转真正完成了：记下花了多久（含回到主线程），门槛按这台手机、这个视频、这个方向的实际速度调
         if sentExact, finished {
             core.recordExactSeek(duration: CACurrentMediaTime() - sentAt)
         }

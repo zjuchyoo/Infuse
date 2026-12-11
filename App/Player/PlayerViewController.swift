@@ -367,6 +367,18 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
                 guard let fps = try? await videoTrack.load(.nominalFrameRate), fps > 1 else { return }
                 self?.scrubber.frameDuration = 1 / Double(fps)
             }
+            // 在后台量这个视频的关键帧间隔，左右滑时用它定「精确帧 / 关键帧」的门槛（读不了就按 5 秒估）
+            let asset = playerItem.asset
+            Task { [weak self] in
+                let interval = await KeyFrameProbe.interval(of: asset)
+                guard let self else { return }
+                if let interval {
+                    self.scrubber.keyFrameInterval = interval
+                }
+                #if DEBUG
+                self.keyFrameProbeResult = interval.map { String(format: "%.2f", $0) } ?? "none"
+                #endif
+            }
         }
 
         if let resume = store.resumePosition(for: video.id), resume > 0, resume < duration - 1 {
@@ -749,7 +761,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         hideControlsTask?.cancel()
         swipeStart = scrubber.currentTime
         swipeTarget = swipeStart
-        scrubber.beginScrubbing()
+        scrubber.beginScrubbing(source: .swipe)
         updateSpinner()
         showSwipeHUD()
     }
@@ -791,7 +803,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private func seekBarBegan() {
         guard isReady else { return }
         hideControlsTask?.cancel()
-        scrubber.beginScrubbing()
+        scrubber.beginScrubbing(source: .seekBar)
         updateSpinner()
     }
 
@@ -927,6 +939,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private let testProbe = UILabel()
     private var testProbeTimer: Timer?
     private var lastPanBegan = "-"
+    /// 量出来的关键帧间隔（秒）；还没量完是「-」，读不了是「none」
+    private var keyFrameProbeResult = "-"
 
     /// 一个看不见的小标签，每 0.1 秒把播放位置、横竖屏、控制栏状态写进无障碍文字里，测试程序读它。
     private func installTestProbe() {
@@ -954,9 +968,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             "pan=\(panMode)",
             "bright=\(brightness.total)", // 整数：不能用 %f 格式化（会读出 0）
             "began=" + lastPanBegan,
-            // 发过的精确 / 关键帧跳转次数，和精确跳转一次实测要多少毫秒
+            // 发过的精确 / 关键帧跳转次数，精确跳转一次实测要多少毫秒（往前/往后），关键帧间隔（秒）
             "seeks=\(scrubber.exactSeekCount)/\(scrubber.keyFrameSeekCount)",
-            "cost=" + String(format: "%.0f", scrubber.exactSeekCost * 1000),
+            "cost=" + String(format: "%.0f/%.0f", scrubber.forwardSeekCost * 1000, scrubber.backwardSeekCost * 1000),
+            "gop=" + keyFrameProbeResult,
         ]
         let text = parts.joined(separator: ";")
         // 内容没变就不重设

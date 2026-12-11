@@ -12,41 +12,74 @@ struct SeekCommand: Equatable {
     let exact: Bool
 }
 
+/// 拖动方向（精确跳转的耗时分方向量：往前、往后费力程度差很多）。
+enum ScrubDirection: Equatable {
+    case forward
+    case backward
+}
+
+/// 拖动的来源：左右滑（全屏宽 = 60 秒）和拖进度条（整条 = 整部片子）的速度范围差很多。
+enum ScrubSource: Equatable {
+    case swipe
+    case seekBar
+
+    /// 精确帧门槛的上限。拖进度条保留 1.1.1 的每秒 60 秒（用户说拖进度条丝滑，不能变差）；左右滑不封顶，交给公式。
+    var exactCeiling: Double? {
+        switch self {
+        case .swipe: return nil
+        case .seekBar: return ScrubSeekPolicy.seekBarCeiling
+        }
+    }
+}
+
 /// 按拖动方向和速度决定这次跳转用精确帧还是关键帧，带滞后，避免速度在门槛附近时来回切换导致抖动。
 ///
-/// 门槛怎么定（1.1.1 起；1.1 及以前照搬安卓版的固定门槛：往前 8 秒/秒、往后 1.2 秒/秒）：
-/// - 精确跳转：每次都要从前一个关键帧解码到目标帧，实测一次要 `exactSeekCost` 秒，所以每秒能换 1 ÷ cost 张画面；
+/// 门槛怎么定：
+/// - 精确跳转：这个方向上实测一次要 `cost` 秒，所以每秒能换 1 ÷ cost 张画面；
 /// - 关键帧跳转：很快，但只有越过新的关键帧，画面才会变，每秒只换「速度 ÷ 关键帧间隔」张；
 /// - 两者相等的速度 = 关键帧间隔 ÷ cost。低于它用精确帧（画面换得更勤，而且准），高于它用关键帧。
 ///
-/// 1.1 的反馈：左右滑（全屏宽 = 60 秒）比拖进度条卡很多。左右滑的常见速度是每秒 10～40 秒视频，
-/// 刚好高于旧门槛又越不过几个关键帧，每秒只换几张画面；拖进度条（整条 = 整部片子）速度高得多，几乎每次都换关键帧。
+/// 1.1.2 起（拖动实验 run 48764938225 的结论）：
+/// - 往前、往后分开量：连续往前的小步精确跳转，播放器接着上次的解码往下走，只要 9～13 毫秒；
+///   往后每次都要从关键帧重新解码，要 85～125 毫秒（Intel 虚拟机软件解码，真机更快，规律一样）。
+/// - 关键帧间隔按这个视频实测（App 打开视频时在后台读，见 `KeyFrameInterval`），读不了按 5 秒估。
+///   1.1.1 按 2 秒估、又用了冷启动那次特别慢的跳转（100～250 毫秒）当耗时，门槛掉到下限每秒 8 秒，
+///   左右滑的常见速度（每秒 10～40 秒）全走了关键帧，下载的片子关键帧稀疏，每秒只换 1～4 张画面。
+/// - 左右滑不封顶（往前的门槛通常每秒几百秒，等于一直精确）；拖进度条仍封顶每秒 60 秒。
 ///
-/// 苹果的播放器往前、往后精确跳转一样费力（安卓的 ExoPlayer 往前跳省力，所以安卓版往后的门槛低很多），
-/// 所以两个方向用同一个门槛；安卓版的 8 / 1.2 只作为下限：精确跳转再慢，这个速度以下也一律精确。
+/// 安卓版的 8 / 1.2 只作为下限：精确跳转再慢，这个速度以下也一律精确。
 struct ScrubSeekPolicy {
     /// 往前拖的门槛下限（安卓版调好的值）。
     static let forwardExactFloor = 8.0
     /// 往后拖的门槛下限（安卓版调好的值）。
     static let backwardExactFloor = 1.2
-    /// 门槛上限：每秒拖过 60 秒以上是手指在甩，用关键帧。
-    static let exactCeiling = 60.0
-    /// 估计的关键帧间隔（秒）。常见的 MP4 是 1～2 秒，下载的片子常更长；更长时精确跳转更划算，按 2 秒估偏保守。
-    static let assumedKeyFrameInterval = 2.0
-    /// 还没实测时，假设精确跳转一次要 50 毫秒。
-    static let defaultExactSeekCost = 0.05
+    /// 拖进度条的门槛上限（1.1.1 的值）：每秒拖过 60 秒以上用关键帧。
+    static let seekBarCeiling = 60.0
+    /// 还没量出来、或者读不了（比如 iCloud 上还没下载的相册视频）时，假设关键帧间隔 5 秒（下载的片子常见 2～10 秒）。
+    static let defaultKeyFrameInterval = 5.0
+    /// 还没实测时：往前一小步精确跳转假设 30 毫秒，往后假设 100 毫秒（实验里分别是 9～13、85～125 毫秒）。
+    static let defaultForwardCost = 0.03
+    static let defaultBackwardCost = 0.1
     /// 进入关键帧模式后，速度要降到门槛的 0.6 倍以下才回到精确模式。
     static let hysteresis = 0.6
 
     private(set) var keyFrameMode = false
-    /// 精确跳转一次实际要多久（秒），App 每次精确跳转完成后更新（见 `ScrubCore.recordExactSeek`）。
-    var exactSeekCost = ScrubSeekPolicy.defaultExactSeekCost
+    /// 这个视频的关键帧间隔（秒）。
+    var keyFrameInterval = ScrubSeekPolicy.defaultKeyFrameInterval
+    /// 往前 / 往后精确跳转一次实际要多久（秒），由 `ScrubCore.recordExactSeek` 按实测更新。
+    var forwardCost = ScrubSeekPolicy.defaultForwardCost
+    var backwardCost = ScrubSeekPolicy.defaultBackwardCost
+    /// 门槛上限（拖进度条时是每秒 60 秒，左右滑没有）。
+    var ceiling: Double?
 
     /// 这个方向上，每秒拖过多少秒视频以内用精确帧。
     func exactLimit(forward: Bool) -> Double {
-        let crossover = Self.assumedKeyFrameInterval / max(exactSeekCost, 0.001)
+        let cost = forward ? forwardCost : backwardCost
+        let crossover = keyFrameInterval / max(cost, 0.001)
         let floor = forward ? Self.forwardExactFloor : Self.backwardExactFloor
-        return min(max(crossover, floor), Self.exactCeiling)
+        let limit = max(crossover, floor)
+        if let ceiling { return min(limit, max(ceiling, floor)) }
+        return limit
     }
 
     /// `speed`：每秒拖过多少秒视频。
@@ -62,6 +95,32 @@ struct ScrubSeekPolicy {
 
     mutating func reset() {
         keyFrameMode = false
+    }
+}
+
+/// 视频的关键帧间隔：App 打开视频时在后台读前 60 秒的样本（不解码，只看哪些是关键帧），把关键帧的时间交给这里估。
+enum KeyFrameInterval {
+    /// 最多读多长（秒）。
+    static let probeDuration = 60.0
+    /// 读到这么多个关键帧就够了，提前停下（关键帧密的视频不用读满 60 秒）。
+    static let enoughKeyFrames = 9
+    /// 估出来的间隔限制在这个范围内（秒）。
+    static let range = 0.01...60.0
+
+    /// `syncTimes`：读到的关键帧时间（秒）；`readEnd`：读到了哪里（秒）。一个关键帧都没读到返回 nil（按默认值估）。
+    ///
+    /// 取两种算法里大的那个：
+    /// - 相邻关键帧的平均间隔：(最后一个 − 第一个) ÷ (个数 − 1)；
+    /// - 按密度：(读到的位置 − 第一个) ÷ 个数。前面密、后面很久没有关键帧时（或者只有一个关键帧），这个更准。
+    static func estimate(syncTimes: [Double], readEnd: Double) -> Double? {
+        let times = syncTimes.filter { $0.isFinite && $0 >= 0 && $0 <= readEnd }.sorted()
+        guard let first = times.first, let last = times.last else { return nil }
+        var interval = (readEnd - first) / Double(times.count)
+        if times.count >= 2 {
+            interval = max(interval, (last - first) / Double(times.count - 1))
+        }
+        guard interval > 0 else { return nil }
+        return min(max(interval, range.lowerBound), range.upperBound)
     }
 }
 
@@ -122,31 +181,53 @@ struct ScrubCore {
     private var lastMoveTime: Double?
     private var policy = ScrubSeekPolicy()
     private var velocity = ScrubVelocityTracker()
-    private var measuredExactSeeks = 0
+    /// 刚发出的精确跳转，完成后耗时记到哪个方向；nil：不记。
+    private var measuring: ScrubDirection?
 
-    /// 精确跳转一次要多久（秒）：实测值（还没测过时是默认的 50 毫秒）。
-    var exactSeekCost: Double { policy.exactSeekCost }
+    /// 精确跳转一次要多久（秒）：往前 / 往后的实测值（还没测过时是默认的 30 / 100 毫秒）。
+    var forwardSeekCost: Double { policy.forwardCost }
+    var backwardSeekCost: Double { policy.backwardCost }
+
+    /// 这个视频的关键帧间隔（秒），App 在后台量出来后设置；没量出来时按 5 秒估。
+    var keyFrameInterval: Double {
+        get { policy.keyFrameInterval }
+        set {
+            guard newValue.isFinite, newValue > 0 else { return }
+            policy.keyFrameInterval = min(max(newValue, KeyFrameInterval.range.lowerBound), KeyFrameInterval.range.upperBound)
+        }
+    }
 
     /// 现在的门槛：每秒拖过多少秒视频以内用精确帧。
     func exactLimit(forward: Bool) -> Double {
         policy.exactLimit(forward: forward)
     }
 
-    /// App 每次精确跳转完成后，告诉这里实际花了多久。第一次直接采用，之后按「旧 7 成 + 新 3 成」平滑。
-    /// 每个视频一个新的 ScrubCore，所以换视频会重新测；一次拖动结束（reset）不会清掉。
+    /// 平滑：旧值 7 成 + 新值 3 成。
+    static let costSmoothing = 0.3
+
+    /// App 每次精确跳转完成后，告诉这里实际花了多久。只记拖动中途、能代表这个方向的跳转：
+    /// - 往后：每次都从关键帧重新解码，都记；
+    /// - 往前：只记紧跟在精确跳转后面的（播放器接着上次的解码往下走）；跟在关键帧跳转后面的要从关键帧重解，不记；
+    /// - 不记：每次拖动的第一跳、松手的最后一跳、双击 / 续播这些单次跳转（冷启动，比拖动中慢得多，1.1.1 就是被它带偏的）。
+    /// 每个视频一个新的 ScrubCore，所以换视频会重新测；一次拖动结束不会清掉实测值。
     mutating func recordExactSeek(duration: Double) {
+        guard let direction = measuring else { return }
+        measuring = nil
         let value = min(max(duration, 0.001), 2.0)
-        if measuredExactSeeks == 0 {
-            policy.exactSeekCost = value
-        } else {
-            policy.exactSeekCost = policy.exactSeekCost * 0.7 + value * 0.3
+        let k = Self.costSmoothing
+        switch direction {
+        case .forward:
+            policy.forwardCost = policy.forwardCost * (1 - k) + value * k
+        case .backward:
+            policy.backwardCost = policy.backwardCost * (1 - k) + value * k
         }
-        measuredExactSeeks += 1
     }
 
-    mutating func start() {
+    /// 开始拖动。`source` 决定门槛有没有上限（拖进度条有，左右滑没有）。
+    mutating func start(source: ScrubSource = .swipe) {
         guard !isActive else { return }
         reset()
+        policy.ceiling = source.exactCeiling
         isActive = true
     }
 
@@ -178,11 +259,19 @@ struct ScrubCore {
         }
         let forward = lastSent.map { position >= $0 } ?? true
         let exact = forceExact || policy.shouldSeekExactly(speed: velocity.speed(at: now), forward: forward)
+        measuring = Self.measuredDirection(exact: exact, position: position, lastSent: lastSent, lastSentExact: lastSentExact)
         pending = nil
         forceExact = false
         lastSent = position
         lastSentExact = exact
         return SeekCommand(time: position, exact: exact)
+    }
+
+    /// 这一跳完成后，耗时记到哪个方向（规则见 `recordExactSeek`）。
+    private static func measuredDirection(exact: Bool, position: Double, lastSent: Double?, lastSentExact: Bool) -> ScrubDirection? {
+        guard exact, let last = lastSent else { return nil }
+        if position < last { return .backward }
+        return lastSentExact ? .forward : nil
     }
 
     /// 结束拖动，返回最后要做的精确跳转（不需要就返回 nil）。`finalPosition` 为 nil 表示放弃、不跳。
@@ -205,6 +294,7 @@ struct ScrubCore {
         lastSent = nil
         lastSentExact = true
         lastMoveTime = nil
+        measuring = nil
         policy.reset()
         velocity.reset()
     }
