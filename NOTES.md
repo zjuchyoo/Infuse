@@ -75,6 +75,9 @@ gh workflow run ui-tests.yml --ref <分支>
 
 - 2026-12-10：苹果芯片（arm64）的云端 Mac 容量紧张，任务排队 15 分钟后报 "The job was not acquired by Runner of type hosted even after multiple attempts"（排队不扣额度）。
   改用 `-f runner=macos-26-intel` 立刻拿到机器，0.1 版整次编译约 2.5 分钟。
+- 2026-12-11：Intel 云端 Mac 的镜像从 20260824 换成 20261208（Xcode 26.6、iOS 26.5 模拟器都没变）后，
+  `simctl privacy grant photos` 不报错，但 App 显示「没有相册权限」，界面测试 12 个全卡在「首页没有测试视频」（run 48743357386）。
+  现在测试视频同时放进相册和 App 的 Documents（Infuse 文件夹），测试点第一张卡片；流程里会打出 TCC 里的相册权限记录。
 - 工程文件由 XcodeGen 生成，`*.xcodeproj` 和 `App/Info.plist` 都在 `.gitignore` 里；改 Info.plist 请改 `project.yml`。
 - Swift 用 5 语言模式 + `SWIFT_STRICT_CONCURRENCY: minimal`：在 Windows/Linux 上没法编 iOS 代码，每次编译错误都要花 Mac 额度，先求稳。
 - `Core/` 里的文件同时属于 App 模块和 `InfuseCore` 包：不要 `import UIKit/AVFoundation`，类型保持 internal 即可（测试用 `@testable import`）。

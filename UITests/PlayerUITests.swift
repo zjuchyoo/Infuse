@@ -202,7 +202,8 @@ final class AppDriver {
     // MARK: 打开视频
 
     func openVideo(_ identifier: String) {
-        let card = app.buttons[identifier]
+        // 测试视频同时放在相册和 Infuse 文件夹里，首页可能有两张一样的卡片：点第一张
+        let card = app.buttons.matching(identifier: identifier).firstMatch
         if !card.waitForExistence(timeout: 15) {
             app.swipeDown() // 下拉刷新
             if !card.waitForExistence(timeout: 15) {
