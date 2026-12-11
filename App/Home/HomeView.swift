@@ -127,24 +127,38 @@ struct HomeView: View {
 
     // MARK: - 视频卡片
 
+    /// 多选时换成另一种卡片（只管勾选，没有长按菜单）。
+    /// 不和平时共用一个带长按菜单的按钮：长按菜单刚收起时，下一下点击可能还会落到刚才长按的那张卡片上，
+    /// 结果点别的卡片反而把刚选中的那张取消了。换成新的视图就没有这个问题。
+    @ViewBuilder
     private func card(for item: VideoItem) -> some View {
-        Button {
-            if isSelecting {
-                toggle(item)
-            } else {
-                open(item)
-            }
-        } label: {
+        if isSelecting {
+            let chosen = selection.contains(item.id)
             VideoCard(
                 item: item,
                 progress: playback.progress(for: item.id),
                 unwatched: playback.isUnwatched(item.id),
-                selected: isSelecting ? selection.contains(item.id) : nil
+                selected: chosen
             )
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            if !isSelecting {
+            .onTapGesture { toggle(item) }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { toggle(item) }
+            // 界面自动测试按画面尺寸找视频（用户看不到）
+            .accessibilityIdentifier("video:\(item.pixelWidth)x\(item.pixelHeight)")
+            .id("select:" + item.id)
+        } else {
+            Button {
+                open(item)
+            } label: {
+                VideoCard(
+                    item: item,
+                    progress: playback.progress(for: item.id),
+                    unwatched: playback.isUnwatched(item.id)
+                )
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
                 Button("多选", systemImage: "checkmark.circle") {
                     startSelecting(with: item)
                 }
@@ -159,9 +173,9 @@ struct HomeView: View {
                     askDelete([item])
                 }
             }
+            // 界面自动测试按画面尺寸找视频（用户看不到）
+            .accessibilityIdentifier("video:\(item.pixelWidth)x\(item.pixelHeight)")
         }
-        // 界面自动测试按画面尺寸找视频（用户看不到）
-        .accessibilityIdentifier("video:\(item.pixelWidth)x\(item.pixelHeight)")
     }
 
     // MARK: - 顶部

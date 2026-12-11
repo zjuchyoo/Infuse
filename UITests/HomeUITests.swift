@@ -152,7 +152,10 @@ extension AppDriver {
         while !(label.exists && label.label == "已选 \(expected) 个") {
             if Date() > deadline {
                 screenshot("失败：已选 \(expected) 个")
-                XCTFail("应该显示「已选 \(expected) 个」（现在：\(label.exists ? label.label : "没有")）")
+                let cards = allCards().allElementsBoundByIndex
+                    .map { "\($0.identifier)\($0.isSelected ? "✓" : "")" }
+                    .joined(separator: " ")
+                XCTFail("应该显示「已选 \(expected) 个」（现在：\(label.exists ? label.label : "没有")；卡片：\(cards)）")
                 return
             }
             Thread.sleep(forTimeInterval: 0.2)
