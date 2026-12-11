@@ -111,6 +111,11 @@ gh workflow run ui-tests.yml --ref <分支>
   5. 还没做（等用户反馈）：如果往回拖还嫌卡，做第二步：往回拖时用 AVAssetReader 把当前位置之前那一段解码成小图缓存，盖一层图层显示
      （需求说明 104 行：往回拖时保留最近 60 秒的已解码内容）。
   逻辑测试这次在云端会话里用 Docker 的 `swift:6.1-noble` 镜像本地跑（`dockerd` 要先手动起来），不花 Actions 额度。
+  云端会话里 `gh api` 能用（`gh auth status` 会误报 token 无效，别管它）：直接
+  `gh api -X POST repos/zjuchyoo/Infuse/actions/workflows/ios.yml/dispatches -f ref=<分支> -f 'inputs[version]=1.1.2' -f 'inputs[publish]=true' -f 'inputs[runner]=macos-26-intel'`
+  触发，不用遥控。但 Actions 产物（IPA、截图）存在 blob.core.windows.net 上，云端会话下载不了；发布后从 Releases 下载可以。
+  编译：run 48771478648（编译号 6，不发布，约 2 分钟，没有警告）；发布：run 48771896872（编译号 7，提交 25ca51f）。
+  因为额度只剩约 38 分钟、界面测试一轮要 30 多分钟，这次**先发布、后跑界面测试**（run 48772297658），保证用户先拿到安装包。
 
 ### 接下来
 
