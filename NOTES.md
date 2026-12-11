@@ -1,4 +1,10 @@
-# Infuse iOS / iPadOS 交接说明
+# Nyx（原名 Infuse）iOS / iPadOS 交接说明
+
+> 接手先读 `HANDOFF.md`（现在到哪了、接下来做什么），再读这里。
+
+1.1.3 起 App 对外的名字叫 **Nyx**（原名 Infuse 是 Firecore 公司收费播放器的商标，旧图标也像它的，仓库公开前改掉）。
+用户看得到的（桌面名字、「文件」App 里的文件夹名、首页文字、发布页标题、`Nyx-<版本>.ipa`）都叫 Nyx；
+程序内部的仓库名、工程名、target、`PRODUCT_NAME`（所以 IPA 里是 `Payload/Infuse.app`）、Swift 类型名、`InfuseCore` 还叫 Infuse，用户看不到，不用改。
 
 个人自用的本地视频播放器（不上架、不分发），照安卓版 1.4 的功能做：本地播放 + 手势 + 亮度增强 + 删除 + 智能缩略图。
 不做磁力下载、不做 AI 字幕。需求以《Infuse-iOS-需求说明.md》为准（用户手里有），安卓源码只作参考。
@@ -51,10 +57,10 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/Player/KeyFrameProbe.swift` | 1.1.2：打开视频后在后台用 AVAssetReader（`outputSettings: nil`，不解码）读前 60 秒的样本，量关键帧间隔，交给 `ScrubDriver` |
 | `App/Player/BrightnessController.swift`、`BoostRenderer.swift` | 亮度 0～200%：屏幕亮度 + 画面增亮（`AVVideoComposition` + `CIColorCubeWithColorSpace`，颜色表由 Core 生成） |
 | `App/Player/Views/` | 进度条（`SeekBar`，含精调）、拖动提示（`ScrubHUDView`）、亮度条、双击提示、控制栏、小胶囊 |
-| `App/Resources/Assets.xcassets` | 图标（1.1 起由 `tools/draw-icon.ps1` 画：三笔圆头橙色渐变，上下对称、尖角在正中线上）、强调色、启动背景色 |
+| `App/Resources/Assets.xcassets` | 图标（1.1.3 起是「Nyx」斜体字标，源文件 `tools/icon/nyx-icon.svg`，做法写在文件开头；用户签名时会换成自己的图）、强调色、启动背景色 |
 | `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting` |
 | `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
-| `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`draw-icon.ps1`（画图标，Windows PowerShell 运行）、`remote-ci.sh`（云端会话遥控的执行脚本）；拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上 |
+| `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上 |
 | `release-notes/` | 每个版本的中文更新说明（发布 Release 时用） |
 
 ## 版本记录
@@ -119,6 +125,13 @@ gh workflow run ui-tests.yml --ref <分支>
   界面测试 run 48772297658：**12/12 通过**（约 32 分钟：编译 16 分钟、测试 10 分钟），包括新加的「gop= 要量出 0.05～2.6 秒」，
   说明 KeyFrameProbe 在模拟器上能读。探针的打印值在产物里，云端会话下载不了，没看到具体数字。
 
+- 1.1.3（改名 Nyx）：只改用户看得到的名字和图标，播放功能和 1.1.2 一样。
+  1. `project.yml`：`CFBundleDisplayName: Nyx`（「文件」App 里的文件夹名跟着它变成 Nyx，里面的东西不变）、相册权限说明、版本 1.1.3。
+  2. 首页、文件夹空白提示里的「Infuse」都改成「Nyx」；`ios.yml` 出的包叫 `Nyx-<版本>.ipa`，发布页标题「Nyx <版本>」。
+  3. 新图标：深夜蓝底（#232248→#07070E 径向渐变）+ 白到淡银紫的 Playfair Display Bold Italic「Nyx」，字宽占 62%，按笔画做了视觉居中，
+     加了 ±1.5 色阶颗粒防色阶。旧图标的 `tools/draw-icon.ps1` 删了。用户觉得自带图标一般般，签名时会换成自己的图，不用再打磨。
+  4. 还没编译发布：本月私有仓库额度用完了，等用户把仓库改成公开（公开仓库 Actions 免费）再发。改名不动播放代码，不用跑界面测试。
+
 ### 接下来
 
 - 1.2 首页：智能缩略图（打分挑帧）、实况/短片过滤、排序、长按菜单（多选/不再显示/详细信息/删除）、添加文件夹、从别的 App 分享进来。
@@ -133,6 +146,8 @@ gh workflow run ui-tests.yml --ref <分支>
   现在测试视频同时放进相册和 App 的 Documents（Infuse 文件夹），测试点第一张卡片；流程里会打出 TCC 里的相册权限记录。
   下一轮 TCC 里是 `kTCCServicePhotos|dev.local.infuse|2|4`（允许），第一次打开 App 却照样弹了相册权限框，测试点了「Allow Full Access」。
   推测上一轮是弹框出现在测试 8 秒的等待之后，被 XCUITest 自带的弹框处理点成了「不允许」。放一份到 Infuse 文件夹后就不怕了。
+- 仓库公开以后 GitHub Actions 不限时、免费，下面两条额度记录只对私有仓库有用。2026-12-11 时仓库还是私有，用户打算改成公开
+  （云端会话改不了仓库设置，代理会拒绝，只能用户自己在网页上改）。
 - 云端 Mac 额度：2026-12-11 做完 1.1.2 后，本月大约用了 198 分钟（编译 2 + 发布 3 + 界面测试 33），**本月基本用完**，
   1 月 1 日重置之前不要再跑 Mac 任务（逻辑测试在 Linux 上，不受影响）。
 - 云端 Mac 额度（更早的记录）：2026-12-11 按每个 Mac 任务的时长（分钟向上取整）加起来是 156 分钟，加上拖动实验约 160 分钟（免费约 200 分钟/月，

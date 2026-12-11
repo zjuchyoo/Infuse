@@ -1,0 +1,18 @@
+<!-- Nyx 的图标（1.1.3 起）。字体：Google Fonts 的 Playfair Display Bold Italic（SIL OFL 许可，没放进仓库，用之前下载到这个文件夹，
+     命名为 PlayfairDisplay-BoldItalic.ttf）。做法：用浏览器（Playwright）把这个 SVG 截成 1024×1024 的 PNG，
+     再给整张图加 ±1.5 个色阶的随机颗粒（防止深色渐变出现色阶），存成 App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png。
+     字的位置是按实际笔画量过的：宽度占 62%，视觉中心在 (512, 506)。 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+  <style>@font-face{font-family:'PF';src:url('PlayfairDisplay-BoldItalic.ttf');font-style:italic;font-weight:700;}</style>
+  <radialGradient id="bg" cx="0.5" cy="0.18" r="0.95">
+    <stop offset="0" stop-color="#232248"/><stop offset="0.55" stop-color="#121228"/><stop offset="1" stop-color="#07070E"/>
+  </radialGradient>
+  <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#D5D2EC"/>
+  </linearGradient>
+</defs>
+<rect width="1024" height="1024" fill="url(#bg)"/>
+<text x="523.9" y="619.0" text-anchor="middle" font-family="PF" font-style="italic" font-weight="700"
+      font-size="340.4" fill="url(#ink)">Nyx</text>
+</svg>

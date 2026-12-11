@@ -26,7 +26,7 @@ enum PlayerItemLoader {
                 throw LoadError.notFound
             }
             let options = PHVideoRequestOptions()
-            // 只存在 iCloud 上的视频：由系统的照片服务下载（和在「照片」App 里点开一样），Infuse 自己不联网。
+            // 只存在 iCloud 上的视频：由系统的照片服务下载（和在「照片」App 里点开一样），Nyx 自己不联网。
             options.isNetworkAccessAllowed = true
             options.deliveryMode = .automatic
             return try await withCheckedThrowingContinuation { continuation in

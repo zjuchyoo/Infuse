@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 import UniformTypeIdentifiers
 
-/// Infuse 自己的文件夹：「文件」App →「我的 iPhone / 我的 iPad」→「Infuse」。
+/// App 自己的文件夹：「文件」App →「我的 iPhone / 我的 iPad」→「Nyx」（1.1.3 以前叫 Infuse，文件夹名跟着 App 显示的名字变，里面的东西不变）。
 enum FolderSource {
     static var documentsURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -35,7 +35,7 @@ enum FolderSource {
         return items
     }
 
-    /// 文件视频的编号：用「相对 Infuse 文件夹的路径」。App 更新后文件夹的完整路径会变，
+    /// 文件视频的编号：用「相对 Nyx 文件夹（App 的 Documents）的路径」。App 更新后文件夹的完整路径会变，
     /// 用相对路径，观看进度才不会丢。
     static func itemID(for url: URL) -> String {
         let base = documentsURL.resolvingSymlinksInPath().standardizedFileURL.path
@@ -74,7 +74,7 @@ enum FolderSource {
         return entries
     }
 
-    /// 文件夹里有东西，「文件」App 才会显示 Infuse 文件夹；第一次打开时放一个说明文件。
+    /// 文件夹里有东西，「文件」App 才会显示 Nyx 文件夹；第一次打开时放一个说明文件。
     /// 只放一次：用户删掉后不会再出现。
     private static func ensureWelcomeNote() {
         let defaults = UserDefaults.standard
@@ -83,8 +83,8 @@ enum FolderSource {
         defaults.set(true, forKey: key)
         let url = documentsURL.appendingPathComponent("把视频放到这里.txt")
         let text = """
-        把 MP4 等视频文件放进这个「Infuse」文件夹（放在里面的子文件夹也可以），
-        回到 Infuse 首页往下拉刷新，就能看到它们。
+        把 MP4 等视频文件放进这个「Nyx」文件夹（放在里面的子文件夹也可以），
+        回到 Nyx 首页往下拉刷新，就能看到它们。
 
         这个说明文件可以删掉。
         """
