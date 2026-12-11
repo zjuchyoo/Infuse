@@ -1,0 +1,37 @@
+name: 云端会话遥控
+# 给没有 gh、看不到 Actions 的云端会话用：
+# 在任何非 main 分支上推送一个改了 ci-request.txt 的提交，这里就按文件里的请求启动编译 / 测试，
+# 等它们跑完，把结论（失败时附出错的日志、编译成功时附安装包核对）写进同一分支的 ci-status/latest.md。
+# 请求的写法见 tools/remote-ci.sh 开头。
+on:
+  push:
+    branches-ignore:
+      - main
+    paths:
+      - ci-request.txt
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: write
+
+concurrency:
+  group: remote-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+
+      - name: 执行请求，结果写回分支
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: bash tools/remote-ci.sh
