@@ -159,6 +159,8 @@ jobs:
           # 测试里 print 出来的探针读数（xcbeautify 不显示，从完整日志里捞出来）
           echo "---- 测试打印的探针读数 ----"
           grep -E "探针" "$RESULTS/xcodebuild-test.log" | head -40 || true
+          echo "---- 找不到视频时的界面结构 ----"
+          grep -A 120 "首页界面结构" "$RESULTS/xcodebuild-test.log" | head -160 || true
 
       # 上传偶尔因为 GitHub 网络失败（第三轮就是），不影响测试结果，所以不算这次运行失败
       - name: 上传截图和日志

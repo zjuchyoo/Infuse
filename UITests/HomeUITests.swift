@@ -118,6 +118,8 @@ extension AppDriver {
             app.swipeDown() // 下拉刷新
             if !card.waitForExistence(timeout: 30) {
                 screenshot("首页")
+                // 云端会话拿不到截图，把界面结构打进日志
+                print("首页界面结构（找不到 \(identifier)）：\n\(app.debugDescription)")
                 XCTFail("首页没有出现测试视频 \(identifier)")
             }
         }
