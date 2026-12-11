@@ -1,0 +1,22 @@
+# 拖动实验：量 AVPlayer 在「关键帧间隔很长」的视频（像下载的电影）上拖动时，每秒能换几张画面。
+# 推到 lab/ 开头的分支会自动跑。只在云端 Mac 上跑一个脚本，不编 App、不开模拟器，几分钟就完。
+name: 拖动实验
+
+on:
+  push:
+    branches: ["lab/**"]
+  workflow_dispatch:
+
+jobs:
+  lab:
+    name: 拖动实验
+    runs-on: macos-26-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Xcode 版本
+        run: xcodebuild -version
+
+      - name: 跑实验
+        run: swift tools/scrub-lab.swift "$RUNNER_TEMP/lab"
