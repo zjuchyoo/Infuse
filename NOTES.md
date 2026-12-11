@@ -49,8 +49,8 @@ gh workflow run ui-tests.yml --ref <分支>
 |---|---|
 | `project.yml` | XcodeGen 配置；Info.plist 的内容也在这里（`App/Info.plist` 是生成的，不提交） |
 | `App/InfuseApp.swift` | 入口；音频会话设为 `.playback`（静音模式下也有声音） |
-| `App/Home/` | 首页（`HomeView`）和视频卡片（`VideoCard`、`ThumbnailView`） |
-| `App/Library/` | 视频来源：相册（`PhotoSource`）、Infuse 文件夹（`FolderSource`）、缩略图（`ThumbnailLoader`） |
+| `App/Home/` | 首页（`HomeView`：排序、「…」菜单、长按菜单、多选、添加文件夹、分享进来）、视频卡片（`VideoCard`、`ThumbnailView`）、`HomeSheets`（详细信息、已隐藏的视频、添加的文件夹） |
+| `App/Library/` | 视频来源：相册（`PhotoSource`）、Nyx 文件夹和添加的文件夹（`FolderSource`，书签存在 `AddedFolders`，Application Support/folders.json）、智能缩略图（`ThumbnailLoader`，缓存在 Caches/Thumbnails）、首页设置（`LibrarySettings`：排序、短片过滤、已隐藏）、详细信息（`VideoDetails`）、删除和分享进来（`VideoLibrary`） |
 | `App/Playback/` | 打开视频（`PlayerItemLoader`）、弹出播放界面（`PlayerLauncher`）、观看进度（`PlaybackStore`，存在 Application Support/playback.json） |
 | `App/Player/PlayerViewController.swift` | 播放界面（纯 UIKit）：手势、控制栏、续播、自动暂停、横竖屏、转圈 |
 | `App/Player/ScrubDriver.swift` | 拖动跳转：CADisplayLink（最高 120Hz）每帧问 Core 的 `ScrubCore` 要不要跳；跳转没完成时只追最新目标（QA1820） |
@@ -58,8 +58,8 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/Player/BrightnessController.swift`、`BoostRenderer.swift` | 亮度 0～200%：屏幕亮度 + 画面增亮（`AVVideoComposition` + `CIColorCubeWithColorSpace`，颜色表由 Core 生成） |
 | `App/Player/Views/` | 进度条（`SeekBar`，含精调）、拖动提示（`ScrubHUDView`）、亮度条、双击提示、控制栏、小胶囊 |
 | `App/Resources/Assets.xcassets` | 图标（1.1.3 起是「Nyx」斜体字标，源文件 `tools/icon/nyx-icon.svg`，做法写在文件开头；用户签名时会换成自己的图）、强调色、启动背景色 |
-| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting` |
-| `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
+| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting`、`Library`（排序、短片过滤、重名、缩略图缓存名）、`Thumbnails`（挑封面：候选时间点和打分） |
+| `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条（`PlayerUITests`）；首页长按菜单、隐藏/恢复、排序、多选、短片过滤（`HomeUITests`）。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
 | `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上 |
 | `release-notes/` | 每个版本的中文更新说明（发布 Release 时用） |
 
@@ -132,9 +132,32 @@ gh workflow run ui-tests.yml --ref <分支>
      加了 ±1.5 色阶颗粒防色阶。旧图标的 `tools/draw-icon.ps1` 删了。用户觉得自带图标一般般，签名时会换成自己的图，不用再打磨。
   4. 还没编译发布：用户想让下一个助手（Claude Duet）来发，试试能不能接力。改名不动播放代码，不用跑界面测试。
 
+- 1.2（首页）：播放界面没动（只把 `close()` 改成可带完成回调，好让「分享进来」时先关掉正在放的视频再开新的）。
+  1. 智能封面：`Core/Thumbnails.swift` 的 `ThumbnailPicker`。取 8 个时间点（时长 8%～72%；短于 20 秒取 15%～85%），
+     每帧缩成 64×36 算亮度、对比度、清晰度（相邻像素差）、色彩、黑/白像素占比，黑屏、白屏、淡入淡出、糊的、几乎全黑的不要，
+     剩下的打分挑最高。App 里 `ThumbnailLoader`：先显示缓存，没有就先用相册系统小图/第一帧，再后台挑好换上；同时最多挑 2 个；
+     缓存文件名由 id+大小+时长算（`ThumbnailKey`，改了算法就把前缀 `v2` 加一）。相册里只在 iCloud 的视频不下载（`isNetworkAccessAllowed=false`）。
+  2. 实况/短片过滤：`ShortClipFilter`，默认藏 5 秒以内（用户没给需求说明原文，这是我定的默认），「…」→「实况和短片」可改。
+  3. 排序：最新添加/最早添加/名称（`localizedStandardCompare`，第2集在第10集前）/时长/大小/最近播放；同分按添加时间、再按 id，保证稳定。
+  4. 长按菜单：多选 / 不再显示 / 详细信息 / 删除。已隐藏的 id 存 UserDefaults（`home.hiddenIDs`），「…」→「已隐藏的视频」恢复。
+     删除：文件直接删（先确认）；相册视频交给 `PHAssetChangeRequest.deleteAssets`（系统再确认，进「最近删除」）；同时清进度、隐藏、缩略图缓存。
+  5. 添加文件夹：`.fileImporter([.folder])` → 安全书签（`AddedFolders`）；扫描包括子文件夹，id 是 `folder:<UUID>/<相对路径>`，
+     进度跟着 id 走。不能加 Nyx 文件夹本身或它里面的文件夹。iCloud 没下载的文件不列（和 Nyx 文件夹一样）。
+  6. 分享进来：没做分享扩展（要 App Group、要用户多签一个扩展，太麻烦），用 `CFBundleDocumentTypes`（public.movie，`LSHandlerRank Alternate`）
+     让 Nyx 出现在「分享」/「用其他应用打开」里；`onOpenURL` 把文件拷进 Nyx 文件夹（重名加「 2」，同名同大小直接用已有的），然后自动播放。
+  7. Core 测试 85 个（Docker `swift:6.1-noble` 本地跑）；界面测试加了 `HomeUITests` 5 个。
+  8. 踩的坑：长按菜单里点「多选」后，再点另一张卡片，「已选」变成 0（Debug 记录里明明勾上了第二张）。最后这样修好：
+     多选状态从 HomeView 的 `@State` 挪到一个 `SelectionModel`（`@StateObject`）里；从长按菜单进多选时等 0.35 秒菜单收完；
+     多选时换一种卡片（`onTapGesture` 勾选、没有长按菜单）。Debug 包在「已选 N 个」的 accessibilityValue 里记下多选过程，
+     界面测试失败时会打出来（`start:… tap:… n=…`）。界面测试 `testMultiSelect` 抓到的。
+  9. 界面测试第一轮跑超了 45 分钟被取消，第二轮测试程序没起来（云端模拟器的问题），所以工作流改成：每个测试最多 5 分钟、
+     边跑边打印、整轮最多 75 分钟、测试程序没起来自动重来一次、可以用 `only` 只跑一部分。
+     苹果芯片的 `macos-26` 快一倍，但刚装好后第一次打开首页要等很久（第一个测试 `testHideAndRestore` 两次都等不到视频），而且常排不上队；
+     intel 上同一个测试能过。首页找不到视频时测试会把界面结构打进日志（「首页界面结构」）。
+
 ### 接下来
 
-- 1.2 首页：智能缩略图（打分挑帧）、实况/短片过滤、排序、长按菜单（多选/不再显示/详细信息/删除）、添加文件夹、从别的 App 分享进来。
+- 等用户试 1.2 首页（特别是封面挑得好不好、分享进来、添加文件夹），和 1.1.2 往回滑的手感。
 - 1.3：音轨和字幕选择、章节刻度、双指缩放、iPad 多列。
 
 ## 注意事项 / 踩过的坑

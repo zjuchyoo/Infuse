@@ -7,6 +7,13 @@ enum PlayerLauncher {
     static func present(video: VideoItem, playerItem: AVPlayerItem) {
         guard let presenter = topViewController() else { return }
         let controller = PlayerViewController(video: video, playerItem: playerItem)
+        // 1.2：正在播别的视频时（别的 App 分享进来一个新的），先关掉旧的，再打开新的
+        if let current = presenter as? PlayerViewController, let base = current.presentingViewController {
+            current.close {
+                base.present(controller, animated: true)
+            }
+            return
+        }
         presenter.present(controller, animated: true)
     }
 

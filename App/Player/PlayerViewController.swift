@@ -490,7 +490,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         close()
     }
 
-    private func close() {
+    /// 关掉播放界面。`completion`：完全退出后再做的事（1.2：别的 App 分享进来一个视频时，先关掉正在放的再打开新的）。
+    func close(then completion: (() -> Void)? = nil) {
         guard !isClosing else { return }
         scrubber.endScrubbing(at: nil)
         saveProgress()
@@ -503,8 +504,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             orientation = homeOrientation
             applyOrientation()
         }
-        dismiss(animated: true) {
+        dismiss(animated: completion == nil) {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            completion?()
         }
     }
 

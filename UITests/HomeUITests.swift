@@ -1,0 +1,174 @@
+import XCTest
+
+/// 1.2 首页的界面测试：长按菜单、详细信息、不再显示 / 恢复、排序、多选、隐藏短片。
+///
+/// 测试视频（横屏 640×360 1 分 30 秒、竖屏 360×640 1 分 20 秒）同时放在相册和 Nyx 文件夹里，所以首页每种各有两张卡片。
+/// 每个测试启动时都带 -uiTestingResetPlayback：观看记录和首页设置（排序、隐藏）都回到默认（只在 Debug 编译里生效）。
+final class HomeUITests: XCTestCase {
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    @MainActor
+    func testLongPressMenuAndDetails() throws {
+        let ui = AppDriver(test: self)
+        ui.openLongPressMenu(on: AppDriver.landscapeVideo, expecting: "详细信息")
+        for title in ["多选", "不再显示", "详细信息", "删除"] {
+            if !ui.app.buttons[title].waitForExistence(timeout: 10) {
+                ui.screenshot("长按之后")
+                XCTFail("长按菜单里应该有「\(title)」")
+            }
+        }
+        ui.app.buttons["详细信息"].tap()
+        let resolution = ui.app.descendants(matching: .any)["detail.resolution"]
+        if !resolution.waitForExistence(timeout: 15) {
+            ui.screenshot("点了详细信息之后")
+            XCTFail("详细信息没有打开")
+        }
+        XCTAssertTrue(resolution.label.contains("640 × 360"), "画面尺寸不对：\(resolution.label)")
+        ui.screenshot("详细信息")
+        ui.app.buttons["detail.done"].tap()
+        XCTAssertTrue(resolution.waitForNonExistence(timeout: 10), "点「完成」应该关掉详细信息")
+    }
+
+    @MainActor
+    func testHideAndRestore() throws {
+        let ui = AppDriver(test: self)
+        ui.waitForCard(AppDriver.landscapeVideo)
+        let before = ui.cardCount(AppDriver.landscapeVideo)
+        ui.longPressMenu(on: AppDriver.landscapeVideo, choose: "不再显示")
+        ui.waitForCount(AppDriver.landscapeVideo, before - 1, "「不再显示」之后应该少一张卡片")
+
+        ui.app.buttons["home.moreMenu"].tap()
+        let hiddenEntry = ui.app.buttons.matching(NSPredicate(format: "label BEGINSWITH '已隐藏的视频'")).firstMatch
+        XCTAssertTrue(hiddenEntry.waitForExistence(timeout: 10), "「…」菜单里应该有「已隐藏的视频」")
+        hiddenEntry.tap()
+        let restoreAll = ui.app.buttons["hidden.restoreAll"]
+        XCTAssertTrue(restoreAll.waitForExistence(timeout: 10), "已隐藏的视频页面没有打开")
+        ui.screenshot("已隐藏的视频")
+        restoreAll.tap()
+        ui.waitForCount(AppDriver.landscapeVideo, before, "「全部恢复」之后卡片应该回来")
+    }
+
+    @MainActor
+    func testSortByDurationPutsLongestFirst() throws {
+        let ui = AppDriver(test: self)
+        ui.waitForCard(AppDriver.portraitVideo)
+        ui.app.buttons["home.sortMenu"].tap()
+        let option = ui.app.buttons["时长（长的在前）"]
+        XCTAssertTrue(option.waitForExistence(timeout: 10), "排序菜单里应该有「时长」")
+        option.tap()
+        let first = ui.allCards().element(boundBy: 0)
+        let deadline = Date().addingTimeInterval(5)
+        while first.identifier != AppDriver.landscapeVideo && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTAssertEqual(first.identifier, AppDriver.landscapeVideo, "按时长排，1 分 30 秒的横屏视频应该在最前面")
+    }
+
+    @MainActor
+    func testMultiSelect() throws {
+        let ui = AppDriver(test: self)
+        ui.waitForCard(AppDriver.portraitVideo)
+        let total = ui.allCards().count
+        ui.longPressMenu(on: AppDriver.landscapeVideo, choose: "多选")
+        ui.waitForSelectionCount(1)
+        ui.app.buttons.matching(identifier: AppDriver.portraitVideo).firstMatch.tap()
+        ui.waitForSelectionCount(2)
+        // 多选时点卡片只是选中，不打开播放
+        XCTAssertFalse(ui.app.staticTexts["player.probe"].exists, "多选时点卡片不应该打开视频")
+        ui.app.buttons["home.selectAll"].tap()
+        ui.waitForSelectionCount(total)
+        ui.screenshot("全选")
+        ui.app.buttons["home.selectDone"].tap()
+        XCTAssertTrue(ui.app.staticTexts["home.selectionCount"].waitForNonExistence(timeout: 10), "点「完成」应该退出多选")
+    }
+
+    @MainActor
+    func testShortClipFilterCanHideEverything() throws {
+        let ui = AppDriver(test: self)
+        ui.waitForCard(AppDriver.portraitVideo)
+        ui.app.buttons["home.moreMenu"].tap()
+        let submenu = ui.app.buttons.matching(NSPredicate(format: "label BEGINSWITH '实况和短片'")).firstMatch
+        XCTAssertTrue(submenu.waitForExistence(timeout: 10), "「…」菜单里应该有「实况和短片」")
+        submenu.tap()
+        let threeMinutes = ui.app.buttons["隐藏 3 分钟以内的"]
+        XCTAssertTrue(threeMinutes.waitForExistence(timeout: 10), "应该能选「隐藏 3 分钟以内的」")
+        threeMinutes.tap()
+        // 测试视频都不到 3 分钟：全部藏起来
+        XCTAssertTrue(ui.allCards().firstMatch.waitForNonExistence(timeout: 10), "不到 3 分钟的视频应该都不显示")
+        XCTAssertTrue(ui.app.staticTexts["视频都被隐藏了"].waitForExistence(timeout: 3), "应该提示视频都被隐藏了")
+    }
+}
+
+extension AppDriver {
+    func allCards() -> XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'video:'"))
+    }
+
+    func cardCount(_ identifier: String) -> Int {
+        app.buttons.matching(identifier: identifier).count
+    }
+
+    @discardableResult
+    func waitForCard(_ identifier: String) -> XCUIElement {
+        let card = app.buttons.matching(identifier: identifier).firstMatch
+        // 刚装好后第一次打开，云端模拟器要先处理刚放进相册的视频，首页可能要等半分钟以上
+        if !card.waitForExistence(timeout: 45) {
+            app.swipeDown() // 下拉刷新
+            if !card.waitForExistence(timeout: 30) {
+                screenshot("首页")
+                // 云端会话拿不到截图，把界面结构打进日志
+                print("首页界面结构（找不到 \(identifier)）：\n\(app.debugDescription)")
+                let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                print("首页界面结构（系统弹窗）：\n\(springboard.alerts.debugDescription)")
+                XCTFail("首页没有出现测试视频 \(identifier)")
+            }
+        }
+        return card
+    }
+
+    func longPressMenu(on identifier: String, choose title: String) {
+        openLongPressMenu(on: identifier, expecting: title)
+        app.buttons[title].tap()
+    }
+
+    /// 长按卡片直到菜单出来。云端模拟器有时很慢，一次长按没出菜单就再按一次。
+    func openLongPressMenu(on identifier: String, expecting title: String) {
+        let item = app.buttons[title]
+        for attempt in 1...2 {
+            waitForCard(identifier).press(forDuration: 1.5)
+            if item.waitForExistence(timeout: 12) { return }
+            screenshot("长按之后（第 \(attempt) 次）")
+        }
+        XCTFail("长按菜单里没有「\(title)」")
+    }
+
+    func waitForCount(_ identifier: String, _ expected: Int, _ message: String) {
+        let deadline = Date().addingTimeInterval(12)
+        while cardCount(identifier) != expected {
+            if Date() > deadline {
+                screenshot("失败：\(message)")
+                XCTFail("\(message)（现在 \(cardCount(identifier)) 张，应该 \(expected) 张）")
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+    }
+
+    func waitForSelectionCount(_ expected: Int) {
+        let label = app.staticTexts["home.selectionCount"]
+        let deadline = Date().addingTimeInterval(10)
+        while !(label.exists && label.label == "已选 \(expected) 个") {
+            if Date() > deadline {
+                screenshot("失败：已选 \(expected) 个")
+                let cards = allCards().allElementsBoundByIndex
+                    .map { "\($0.identifier)\($0.isSelected ? "✓" : "")" }
+                    .joined(separator: " ")
+                XCTFail("应该显示「已选 \(expected) 个」（现在：\(label.exists ? label.label : "没有")；卡片：\(cards)；经过：\(label.exists ? (label.value as? String ?? "") : "")）")
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+    }
+}
