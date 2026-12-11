@@ -48,6 +48,7 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/Playback/` | 打开视频（`PlayerItemLoader`）、弹出播放界面（`PlayerLauncher`）、观看进度（`PlaybackStore`，存在 Application Support/playback.json） |
 | `App/Player/PlayerViewController.swift` | 播放界面（纯 UIKit）：手势、控制栏、续播、自动暂停、横竖屏、转圈 |
 | `App/Player/ScrubDriver.swift` | 拖动跳转：CADisplayLink（最高 120Hz）每帧问 Core 的 `ScrubCore` 要不要跳；跳转没完成时只追最新目标（QA1820） |
+| `App/Player/KeyFrameProbe.swift` | 1.1.2：打开视频后在后台用 AVAssetReader（`outputSettings: nil`，不解码）读前 60 秒的样本，量关键帧间隔，交给 `ScrubDriver` |
 | `App/Player/BrightnessController.swift`、`BoostRenderer.swift` | 亮度 0～200%：屏幕亮度 + 画面增亮（`AVVideoComposition` + `CIColorCubeWithColorSpace`，颜色表由 Core 生成） |
 | `App/Player/Views/` | 进度条（`SeekBar`，含精调）、拖动提示（`ScrubHUDView`）、亮度条、双击提示、控制栏、小胶囊 |
 | `App/Resources/Assets.xcassets` | 图标（1.1 起由 `tools/draw-icon.ps1` 画：三笔圆头橙色渐变，上下对称、尖角在正中线上）、强调色、启动背景色 |
@@ -75,7 +76,7 @@ gh workflow run ui-tests.yml --ref <分支>
   测试等待时间已改成 40 / 60 秒。探针：慢滑 `seeks=19/0 cost=120`（全是精确跳转），快滑 `seeks=1/7 cost=95`（甩的时候用关键帧），
   Intel 模拟器上精确跳转一次约 0.1 秒，真机应该快得多。
 
-- 1.1.2（进行中，分支 `ios-1.1.2`）。用户对 1.1.1 的反馈：「还是一卡一卡的，左右滑动的过程中画面都是一帧一帧生硬变化的，
+- 1.1.2（云端会话做的，分支 `claude/cool-einstein-llglgv`，已发布 v1.1.2）。用户对 1.1.1 的反馈：「还是一卡一卡的，左右滑动的过程中画面都是一帧一帧生硬变化的，
   不像拖进度条一样画面帧率很高很丝滑。手机从外部下载的视频，不是拍的。」
   先在云端 Mac 上做了实验（分支 `lab/scrub` 的 `tools/scrub-lab.swift` + `.github/workflows/scrub-lab.yml`，run 48764938225，
   Intel 虚拟机约 4 分钟）。用关键帧间隔 10 秒、带 B 帧的 H.264（模拟下载的片子；360p 和 720p 各一段）量 AVPlayer。
@@ -92,14 +93,31 @@ gh workflow run ui-tests.yml --ref <分支>
   - AVAssetReader 顺序解码约 630 帧/秒，第一帧就是请求的时间点（内部从关键帧解起，96 毫秒后出第一帧）。
   1.1.1 错在哪：门槛 = 关键帧间隔 ÷ 精确 seek 耗时，但耗时用的是冷启动那次（100～250 毫秒），关键帧间隔又按 2 秒估，
   算出来掉到下限 8 秒/秒，左右滑的常见速度（10～40 秒/秒）全走了关键帧。
-  1.1.2 的改法（待做）：
-  1. 精确 seek 耗时分方向测（往前、往后各一个滑动平均），冷启动的第一次不算或权重很低；
-  2. 关键帧间隔按这个视频实测（打开时后台用 AVAssetReader `outputSettings: nil` 读前 60 秒的样本，看 `kCMSampleAttachmentKey_NotSync`，
-     做法同 `tools/scrub-lab.swift` 的 `structure(of:)`；读不了的（比如 iCloud 上还没下载的）按 5 秒估）；
-  3. 门槛 = 实测关键帧间隔 ÷ 这个方向的实测耗时（带滞后），去掉 60 秒/秒的封顶，交给公式；这样往前基本一直走精确帧，往后也是大多数速度走精确帧；
-  4. Core 里补逻辑测试；拖进度条的手感不能变差（用户说拖进度条丝滑）；
-  5. 如果往回拖还嫌卡，再做第二步：往回拖时用 AVAssetReader 把当前位置之前那一段解码成小图缓存，盖一层图层显示
+  1.1.2 的改法（已做）：
+  1. 精确 seek 耗时分方向测（`ScrubSeekPolicy.forwardCost / backwardCost`，旧 7 成 + 新 3 成平滑；默认 30 / 100 毫秒）。
+     只记拖动中途、能代表这个方向的：往后的都记；往前的只记紧跟在精确 seek 后面的（跟在关键帧 seek 后面的要从关键帧重解，不记）；
+     每次拖动的第一跳、松手的最后一跳、双击 / 续播这些单次跳转都不记（冷启动）。哪一跳记到哪里由 `ScrubCore` 自己判断，
+     `ScrubDriver` 照旧只在精确 seek 完成时调 `recordExactSeek(duration:)`。
+  2. 关键帧间隔按视频实测：`App/Player/KeyFrameProbe.swift`（只读本机文件：`AVURLAsset` 且 `isFileURL`；iCloud 流媒体、
+     慢动作这类 `AVComposition` 读不了，按 5 秒估）。读够 9 个关键帧就提前停。估法在 Core 的 `KeyFrameInterval.estimate`：
+     取「相邻关键帧平均间隔」和「(读到的位置 − 第一个关键帧) ÷ 个数」里大的那个（前密后疏、只有一个关键帧时后者更准）。
+  3. 门槛 = 关键帧间隔 ÷ 这个方向的实测耗时（带滞后 0.6），左右滑不封顶；**拖进度条保留 1.1.1 的每秒 60 秒封顶**
+     （`ScrubSource.seekBar`，`beginScrubbing(source:)`）。理由：拖进度条在每秒 60～几百秒时，精确 seek 每步跨好几秒，
+     要从关键帧重解，开头会有一两次慢的 seek 才切到关键帧；用户说拖进度条丝滑，不冒这个险。安卓版的 8 / 1.2 仍是下限。
+  4. Core 测试补了：分方向测耗时、冷启动不记、关键帧 seek 后的往前不记、进度条封顶、关键帧间隔估法，
+     以及一个「假播放器」模拟（耗时照实验）：关键帧 10 秒、每秒 24 秒视频，往前每秒换 56 张画面、往后约 9 张（1.1.1 约 2～3 张）。
+     界面测试 `testSlowSwipeStillSeeks` 加了一条：打开视频后探针的 `gop=` 要量出数来（测试视频最多 2 秒一个关键帧）。
+     探针：`cost=往前/往后毫秒`，`gop=关键帧间隔秒`（还没量完是 `-`，读不了是 `none`）。
+  5. 还没做（等用户反馈）：如果往回拖还嫌卡，做第二步：往回拖时用 AVAssetReader 把当前位置之前那一段解码成小图缓存，盖一层图层显示
      （需求说明 104 行：往回拖时保留最近 60 秒的已解码内容）。
+  逻辑测试这次在云端会话里用 Docker 的 `swift:6.1-noble` 镜像本地跑（`dockerd` 要先手动起来），不花 Actions 额度。
+  云端会话里 `gh api` 能用（`gh auth status` 会误报 token 无效，别管它）：直接
+  `gh api -X POST repos/zjuchyoo/Infuse/actions/workflows/ios.yml/dispatches -f ref=<分支> -f 'inputs[version]=1.1.2' -f 'inputs[publish]=true' -f 'inputs[runner]=macos-26-intel'`
+  触发，不用遥控。但 Actions 产物（IPA、截图）存在 blob.core.windows.net 上，云端会话下载不了；发布后从 Releases 下载可以。
+  编译：run 48771478648（编译号 6，不发布，约 2 分钟，没有警告）；发布：run 48771896872（编译号 7，提交 25ca51f）。
+  因为额度只剩约 38 分钟、界面测试一轮要 30 多分钟，这次**先发布、后跑界面测试**（run 48772297658），保证用户先拿到安装包。
+  界面测试 run 48772297658：**12/12 通过**（约 32 分钟：编译 16 分钟、测试 10 分钟），包括新加的「gop= 要量出 0.05～2.6 秒」，
+  说明 KeyFrameProbe 在模拟器上能读。探针的打印值在产物里，云端会话下载不了，没看到具体数字。
 
 ### 接下来
 
@@ -115,7 +133,9 @@ gh workflow run ui-tests.yml --ref <分支>
   现在测试视频同时放进相册和 App 的 Documents（Infuse 文件夹），测试点第一张卡片；流程里会打出 TCC 里的相册权限记录。
   下一轮 TCC 里是 `kTCCServicePhotos|dev.local.infuse|2|4`（允许），第一次打开 App 却照样弹了相册权限框，测试点了「Allow Full Access」。
   推测上一轮是弹框出现在测试 8 秒的等待之后，被 XCUITest 自带的弹框处理点成了「不允许」。放一份到 Infuse 文件夹后就不怕了。
-- 云端 Mac 额度：2026-12-11 按每个 Mac 任务的时长（分钟向上取整）加起来是 156 分钟，加上拖动实验约 160 分钟（免费约 200 分钟/月，
+- 云端 Mac 额度：2026-12-11 做完 1.1.2 后，本月大约用了 198 分钟（编译 2 + 发布 3 + 界面测试 33），**本月基本用完**，
+  1 月 1 日重置之前不要再跑 Mac 任务（逻辑测试在 Linux 上，不受影响）。
+- 云端 Mac 额度（更早的记录）：2026-12-11 按每个 Mac 任务的时长（分钟向上取整）加起来是 156 分钟，加上拖动实验约 160 分钟（免费约 200 分钟/月，
   每月 1 日重置）。界面测试一轮 25～35 分钟，是大头：每个版本尽量只跑一轮；只改测试流程、不动 App 代码时不重编安装包。
   本月剩下约 40 分钟：够编几次安装包（每次 2～3 分钟），最多再跑一轮界面测试。
 - 工程文件由 XcodeGen 生成，`*.xcodeproj` 和 `App/Info.plist` 都在 `.gitignore` 里；改 Info.plist 请改 `project.yml`。
@@ -132,11 +152,11 @@ gh workflow run ui-tests.yml --ref <分支>
 - 画面增亮只在亮度超过 100% 时才挂 `videoComposition`，回到 100% 以内松手就拿掉（省电，也不影响 HDR 视频的原始效果）。
   视频自带 `videoComposition`（「照片」里编辑过）时不叠加，亮度上限 100%。暂停时改强度要原地精确 seek 一下画面才会重画。
 - 屏幕亮度只在用户调过之后才改，离开播放界面 / 进后台时恢复原值，回到前台再设回去。
-- 快进策略（1.1.1）：手指「每秒拖过多少秒视频」决定用精确帧还是关键帧。左右滑（全宽 60 秒）的常见速度是每秒 10～40 秒视频，
+- 快进策略（1.1.1，1.1.2 改过，见版本记录）：手指「每秒拖过多少秒视频」决定用精确帧还是关键帧。左右滑（全宽 60 秒）的常见速度是每秒 10～40 秒视频，
   比拖进度条（整条 = 整部片子）慢得多；用关键帧时只有越过新的关键帧画面才会变，这个速度下每秒只换几张，看起来「帧率很低」。
   iOS 的 AVPlayer 精确 seek 每次都从前一个关键帧解码，往前往后一样费力（不像 ExoPlayer 往前省力），所以
   门槛 = 关键帧间隔（按 2 秒估）÷ 实测精确 seek 耗时（`ScrubDriver` 每次精确跳转完成时测，交给 `ScrubCore.recordExactSeek`）。
-  界面测试的探针里有 `seeks=精确/关键帧次数` 和 `cost=精确跳转毫秒`。
+  界面测试的探针里有 `seeks=精确/关键帧次数` 和 `cost=精确跳转毫秒`（1.1.2 起是 `cost=往前/往后` 和 `gop=关键帧间隔`）。
   （1.1.2 的实验推翻了「往前往后一样费力」和「用高倍速播放代替跳转」两个想法，见版本记录里的 1.1.2。）
 - 系统边缘手势：`preferredScreenEdgesDeferringSystemGestures = .all`，同时上下边缘（安全区，至少 20pt）开始的滑动不当成播放手势，
   这样边缘第一次滑只出小横条、第二次才触发系统，调亮度不会误退出。

@@ -38,6 +38,11 @@ final class PlayerUITests: XCTestCase {
     func testSlowSwipeStillSeeks() throws {
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.portraitVideo)
+        // 1.1.2：打开视频后在后台量关键帧间隔（探针 gop=秒数；读不了是 none）。
+        // 测试视频最多每 2 秒一个关键帧（编码器在换颜色时可能多插几个）。
+        let measured = ui.waitForProbe("应该量出测试视频的关键帧间隔", timeout: 20) { Double($0["gop"] ?? "") != nil }
+        let gop = Double(measured["gop"] ?? "") ?? -1
+        XCTAssertTrue((0.05...2.6).contains(gop), "关键帧间隔量得不对：\(gop) 秒")
         ui.setControls(visible: false)
         let start = ui.position()
         ui.swipe(fromX: 0.25, toX: 0.6, velocity: 60)
