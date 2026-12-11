@@ -18,6 +18,10 @@ struct HomeView: View {
     // 1.2
     @State private var isSelecting = false
     @State private var selection = Set<String>()
+    #if DEBUG
+    /// 界面测试用：多选时发生了什么（开始、勾了谁、退出），读在「已选 N 个」的 accessibilityValue 里
+    @State private var selectLog: [String] = []
+    #endif
     @State private var detailItem: VideoItem?
     @State private var deleteTargets: [VideoItem] = []
     @State private var showDeleteConfirm = false
@@ -160,7 +164,10 @@ struct HomeView: View {
             .buttonStyle(.plain)
             .contextMenu {
                 Button("多选", systemImage: "checkmark.circle") {
-                    startSelecting(with: item)
+                    // 等长按菜单完全收起再进入多选，免得收起动画里的点击落到别的地方
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        startSelecting(with: item)
+                    }
                 }
                 Button("不再显示", systemImage: "eye.slash") {
                     settings.hide([item.id])
@@ -340,21 +347,42 @@ struct HomeView: View {
     // MARK: - 多选
 
     private func startSelecting(with item: VideoItem?) {
+        debugLog("start:\(item.map(Self.shortName) ?? "-")")
         selection = item.map { [$0.id] } ?? []
         withAnimation(.easeOut(duration: 0.2)) { isSelecting = true }
     }
 
     private func stopSelecting() {
+        debugLog("stop")
         withAnimation(.easeOut(duration: 0.2)) { isSelecting = false }
         selection = []
     }
 
     private func toggle(_ item: VideoItem) {
+        debugLog("tap:\(Self.shortName(item))")
         if selection.contains(item.id) {
             selection.remove(item.id)
         } else {
             selection.insert(item.id)
         }
+    }
+
+    private func debugLog(_ entry: String) {
+        #if DEBUG
+        selectLog.append(entry)
+        #endif
+    }
+
+    private static func shortName(_ item: VideoItem) -> String {
+        "\(item.isPhoto ? "p" : "f")\(item.pixelWidth)x\(item.pixelHeight)"
+    }
+
+    private var selectLogText: String {
+        #if DEBUG
+        return selectLog.joined(separator: " ")
+        #else
+        return ""
+        #endif
     }
 
     private func selectionBar(visible: [VideoItem]) -> some View {
@@ -372,6 +400,7 @@ struct HomeView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Palette.muted)
                 .accessibilityIdentifier("home.selectionCount")
+                .accessibilityValue(selectLogText)
             Spacer()
             Button(role: .destructive) {
                 askDelete(chosen)

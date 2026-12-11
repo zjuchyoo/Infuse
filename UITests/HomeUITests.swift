@@ -155,7 +155,7 @@ extension AppDriver {
                 let cards = allCards().allElementsBoundByIndex
                     .map { "\($0.identifier)\($0.isSelected ? "✓" : "")" }
                     .joined(separator: " ")
-                XCTFail("应该显示「已选 \(expected) 个」（现在：\(label.exists ? label.label : "没有")；卡片：\(cards)）")
+                XCTFail("应该显示「已选 \(expected) 个」（现在：\(label.exists ? label.label : "没有")；卡片：\(cards)；经过：\(label.exists ? (label.value as? String ?? "") : "")）")
                 return
             }
             Thread.sleep(forTimeInterval: 0.2)
