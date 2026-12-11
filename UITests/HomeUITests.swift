@@ -120,6 +120,8 @@ extension AppDriver {
                 screenshot("首页")
                 // 云端会话拿不到截图，把界面结构打进日志
                 print("首页界面结构（找不到 \(identifier)）：\n\(app.debugDescription)")
+                let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                print("首页界面结构（系统弹窗）：\n\(springboard.alerts.debugDescription)")
                 XCTFail("首页没有出现测试视频 \(identifier)")
             }
         }
