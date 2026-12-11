@@ -212,11 +212,11 @@ final class AppDriver {
             }
         }
         card.tap()
-        if !app.staticTexts["player.probe"].waitForExistence(timeout: 20) {
+        if !app.staticTexts["player.probe"].waitForExistence(timeout: 40) {
             screenshot("点了视频之后")
             XCTFail("点了视频，播放界面没有打开")
         }
-        waitForProbe("视频一直没准备好", timeout: 20) { $0["ready"] == "1" }
+        waitForProbe("视频一直没准备好", timeout: 60) { $0["ready"] == "1" }
         if startPaused {
             waitForProbe("测试时打开视频应该先不播") { $0["playing"] == "0" && $0["controls"] == "visible" }
         }

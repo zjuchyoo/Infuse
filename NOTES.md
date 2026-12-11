@@ -65,6 +65,10 @@ gh workflow run ui-tests.yml --ref <分支>
 - 1.1.1（修 1.1 的反馈：「左右滑有反应了，但帧率很低，比拖进度条卡很多」）：精确帧 / 关键帧的门槛改成按实测的
   精确跳转耗时自动调（`ScrubSeekPolicy.exactLimit`），往前往后同一个门槛，安卓版的 8 / 1.2 秒/秒只作下限，封顶 60 秒/秒；
   拖动提示的文字没变就不重排。分支 `ios-1.1.1`。
+  安装包是 run 48743362341 编的（编译号 5，提交 46dd7d3）；之后只改了测试流程，没动 App 代码，所以没重编，直接发布这一份。
+  界面测试 run 48748780921：11/12 通过。没过的「双击」测试是点开视频后模拟器卡了 19 秒、视频 20 秒内没准备好，没走到双击那一步；
+  测试等待时间已改成 40 / 60 秒。探针：慢滑 `seeks=19/0 cost=120`（全是精确跳转），快滑 `seeks=1/7 cost=95`（甩的时候用关键帧），
+  Intel 模拟器上精确跳转一次约 0.1 秒，真机应该快得多。
 
 ### 接下来
 
@@ -78,6 +82,10 @@ gh workflow run ui-tests.yml --ref <分支>
 - 2026-12-11：Intel 云端 Mac 的镜像从 20260824 换成 20261208（Xcode 26.6、iOS 26.5 模拟器都没变）后，
   `simctl privacy grant photos` 不报错，但 App 显示「没有相册权限」，界面测试 12 个全卡在「首页没有测试视频」（run 48743357386）。
   现在测试视频同时放进相册和 App 的 Documents（Infuse 文件夹），测试点第一张卡片；流程里会打出 TCC 里的相册权限记录。
+  下一轮 TCC 里是 `kTCCServicePhotos|dev.local.infuse|2|4`（允许），第一次打开 App 却照样弹了相册权限框，测试点了「Allow Full Access」。
+  推测上一轮是弹框出现在测试 8 秒的等待之后，被 XCUITest 自带的弹框处理点成了「不允许」。放一份到 Infuse 文件夹后就不怕了。
+- 云端 Mac 额度：2026-12 到 11 日估计已用约 160 分钟（免费约 200 分钟/月）。界面测试一轮 25～35 分钟，是大头：
+  每个版本尽量只跑一轮；只改测试流程、不动 App 代码时不重编安装包。
 - 工程文件由 XcodeGen 生成，`*.xcodeproj` 和 `App/Info.plist` 都在 `.gitignore` 里；改 Info.plist 请改 `project.yml`。
 - Swift 用 5 语言模式 + `SWIFT_STRICT_CONCURRENCY: minimal`：在 Windows/Linux 上没法编 iOS 代码，每次编译错误都要花 Mac 额度，先求稳。
 - `Core/` 里的文件同时属于 App 模块和 `InfuseCore` 包：不要 `import UIKit/AVFoundation`，类型保持 internal 即可（测试用 `@testable import`）。
