@@ -20,16 +20,14 @@ Nyx 是用户个人自用的 iOS / iPadOS 本地视频播放器（不上架）�
 
 - **1.1.2 已发布**（左右滑更丝滑：精确跳转耗时分往前/往后量，关键帧间隔按视频实测）。逻辑测试、界面测试 12/12 都过了。
   **还在等用户试手感的反馈。**
-- **1.1.3（改名 Nyx + 新图标）代码已改好、已推送，但还没编译发布**：本月私有仓库的云端 Mac 额度用完了。
-  用户打算把仓库改成公开（公开仓库的 GitHub Actions 免费不限时）。
+- **1.1.3（改名 Nyx + 新图标）代码已改好、已推送、已合并到 main，但还没编译发布**（用户想让下一个助手来发，试试能不能接力）。
+- **仓库 2026-12-11 已改成公开**，GitHub Actions 免费不限时，不用再省额度（界面测试也可以照常跑）。
 - 工作分支 `claude/cool-einstein-llglgv`，已用 `--no-ff` 合并到 `main`。
 
 ## 接下来要做的
 
-1. **确认仓库已公开**（`gh api repos/zjuchyoo/Infuse --jq .visibility` 是 `public`）。没公开就提醒用户：
-   GitHub 网页 → Settings → 最底下 Danger Zone → Change repository visibility → Change to public。
-   1 月 1 日额度重置前，私有仓库最多还能编一次安装包，别冒险。
-2. **编译并发布 1.1.3**：`build 1.1.3 publish`（或直接触发 `ios.yml`，`version=1.1.3`、`publish=true`、`runner=macos-26-intel`）。
+1. 确认仓库还是公开的（`gh api repos/zjuchyoo/Infuse --jq .visibility` 是 `public`）。
+2. **编译并发布 1.1.3**（从 `main` 编）：`build 1.1.3 publish`（或直接触发 `ios.yml`，`version=1.1.3`、`publish=true`、`runner=macos-26-intel`）。
    发布后从 Releases 下载 `Nyx-1.1.3.ipa` 核对（包名 `dev.local.infuse`、版本 1.1.3、显示名 Nyx），发给用户。
    改名只动了文字和图标，不用跑界面测试（要跑也可以，公开后免费）。
 3. **等用户对 1.1.2 手感的反馈**：如果往回滑还卡，做 `NOTES.md`「版本记录 → 1.1.2」第 5 条说的第二步（往回拖时的已解码画面缓存）。
@@ -41,4 +39,4 @@ Nyx 是用户个人自用的 iOS / iPadOS 本地视频播放器（不上架）�
 - 没有 `gh`、只能推送代码时，用「云端会话遥控」：在工作分支（不能是 main）上改 `ci-request.txt`，提交推送，
   几分钟后 `git pull --rebase` 读 `ci-status/latest.md`（写法见 `tools/remote-ci.sh` 开头）。
 - 逻辑测试（`Core/`，纯 Swift）在 Linux 上就能跑：`swift test --package-path Core`；推送 `Core/` 的改动时云端也会自动跑。
-- 仓库还是私有时：Mac 分钟按 10 倍计费，每月约 200 分钟，界面测试一轮 30 多分钟，省着用。公开后不限。
+- 仓库已公开，Actions 不限时。万一以后又改回私有：Mac 分钟按 10 倍计费，每月约 200 分钟，界面测试一轮 30 多分钟，要省着用。
