@@ -14,6 +14,10 @@ on:
         options:
           - macos-26-intel
           - macos-26
+      only:
+        description: 只跑一部分（可不填），比如 InfuseUITests/HomeUITests
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -26,7 +30,7 @@ jobs:
   test:
     name: 模拟器界面测试
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       XCODEGEN_VERSION: "2.49.0"
       BUNDLE_ID: dev.local.infuse
@@ -111,11 +115,20 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$RESULTS"
+          ONLY=()
+          if [ -n "${{ inputs.only }}" ]; then ONLY=(-only-testing:"${{ inputs.only }}"); fi
+          # 每个测试最多 5 分钟，卡住的那个会失败，不会拖垮整轮。
+          # 边跑边打出每个测试的开始、结束和失败原因（xcbeautify 要整组跑完才打印，卡住时什么都看不到）。
           xcodebuild test-without-building \
             -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build \
             -resultBundlePath "$RUNNER_TEMP/UITests.xcresult" \
-            2>&1 | tee "$RESULTS/xcodebuild-test.log" | xcbeautify --renderer github-actions
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 300 \
+            "${ONLY[@]}" \
+            2>&1 | tee "$RESULTS/xcodebuild-test.log" \
+            | grep --line-buffered -E "Test Case|error:|Executed|探针|t = .*(Long press|Tap|Wait|Find|Checking|Requesting)" \
+            | while IFS= read -r line; do echo "$(date +%T) $line"; done
 
       - name: 导出截图和结果
         if: always()
@@ -130,6 +143,9 @@ jobs:
               --path "$RUNNER_TEMP/UITests.xcresult" | tee "$RESULTS/summary.json" || true
           fi
           ls -la "$RESULTS" "$RESULTS/attachments" | head -80
+          # 失败的测试在页面上标出来
+          xcbeautify --renderer github-actions < "$RESULTS/xcodebuild-test.log" || true
+          grep -E "Test Case .*(passed|failed)|Executed" "$RESULTS/xcodebuild-test.log" || true
           # 测试里 print 出来的探针读数（xcbeautify 不显示，从完整日志里捞出来）
           echo "---- 测试打印的探针读数 ----"
           grep -E "探针" "$RESULTS/xcodebuild-test.log" | head -40 || true
