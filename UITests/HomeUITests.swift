@@ -113,9 +113,10 @@ extension AppDriver {
     @discardableResult
     func waitForCard(_ identifier: String) -> XCUIElement {
         let card = app.buttons.matching(identifier: identifier).firstMatch
-        if !card.waitForExistence(timeout: 15) {
+        // 刚装好后第一次打开，云端模拟器要先处理刚放进相册的视频，首页可能要等半分钟以上
+        if !card.waitForExistence(timeout: 45) {
             app.swipeDown() // 下拉刷新
-            if !card.waitForExistence(timeout: 15) {
+            if !card.waitForExistence(timeout: 30) {
                 screenshot("首页")
                 XCTFail("首页没有出现测试视频 \(identifier)")
             }
