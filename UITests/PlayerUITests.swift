@@ -202,7 +202,8 @@ final class AppDriver {
     // MARK: 打开视频
 
     func openVideo(_ identifier: String) {
-        let card = app.buttons[identifier]
+        // 测试视频同时放在相册和 Infuse 文件夹里，首页可能有两张一样的卡片：点第一张
+        let card = app.buttons.matching(identifier: identifier).firstMatch
         if !card.waitForExistence(timeout: 15) {
             app.swipeDown() // 下拉刷新
             if !card.waitForExistence(timeout: 15) {
@@ -211,11 +212,11 @@ final class AppDriver {
             }
         }
         card.tap()
-        if !app.staticTexts["player.probe"].waitForExistence(timeout: 20) {
+        if !app.staticTexts["player.probe"].waitForExistence(timeout: 40) {
             screenshot("点了视频之后")
             XCTFail("点了视频，播放界面没有打开")
         }
-        waitForProbe("视频一直没准备好", timeout: 20) { $0["ready"] == "1" }
+        waitForProbe("视频一直没准备好", timeout: 60) { $0["ready"] == "1" }
         if startPaused {
             waitForProbe("测试时打开视频应该先不播") { $0["playing"] == "0" && $0["controls"] == "visible" }
         }

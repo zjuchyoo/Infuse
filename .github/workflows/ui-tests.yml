@@ -88,9 +88,24 @@ jobs:
           set -euo pipefail
           APP=$(find build/Build/Products -maxdepth 2 -type d -name Infuse.app -path "*iphonesimulator*" | head -1)
           echo "App：$APP"
+          echo "开始安装 $(date +%T)"
           xcrun simctl install "$UDID" "$APP"
+          echo "开始授权相册 $(date +%T)"
           xcrun simctl privacy "$UDID" grant photos "$BUNDLE_ID" || echo "预先授权相册失败，测试里会自动点允许"
+          # 系统记下的权限（auth_value：2 = 允许，3 = 部分，0 = 拒绝）。2026-12-11 换了新镜像后，
+          # 授权命令没报错，App 却显示「没有相册权限」，所以把记录打出来方便查。
+          TCC="$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/TCC/TCC.db"
+          sqlite3 "$TCC" "select service, client, auth_value, auth_reason from access where client = '$BUNDLE_ID';" || echo "读不到权限记录"
+          echo "开始放进相册 $(date +%T)"
           xcrun simctl addmedia "$UDID" "$MEDIA/landscape.mp4" "$MEDIA/portrait.mp4"
+          # 同时放进 App 自己的 Infuse 文件夹：相册权限出问题时，测试照样能在首页找到视频
+          # （两边都在时首页会各有两张，测试点第一张）。
+          echo "开始放进 Infuse 文件夹 $(date +%T)"
+          DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)
+          mkdir -p "$DATA/Documents"
+          cp "$MEDIA/landscape.mp4" "$MEDIA/portrait.mp4" "$DATA/Documents/"
+          ls -l "$DATA/Documents"
+          echo "准备完毕 $(date +%T)"
 
       - name: 运行界面测试
         run: |

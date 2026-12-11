@@ -16,6 +16,8 @@ final class ScrubHUDView: UIView {
     private var pillTop: NSLayoutConstraint?
     private var chipTop: NSLayoutConstraint?
     private var fraction: CGFloat = 0
+    /// 胶囊上现在显示的文字（不带格式）：拖动时每秒更新上百次，文字没变就不重排，主线程留给跳转。
+    private var pillKey: String?
 
     /// 胶囊离屏幕顶部（安全区）的距离：控制栏显示时往下挪，避开标题栏。
     var topOffset: CGFloat = 12 {
@@ -65,7 +67,15 @@ final class ScrubHUDView: UIView {
             chip.alpha = 1
             pill.alpha = 0
         } else {
-            pill.set(attributedText: Self.timeText(target: target, duration: duration, delta: delta))
+            let key = [
+                TimeFormat.clock(target),
+                duration > 0 ? TimeFormat.clock(duration) : "",
+                delta.map { TimeFormat.delta($0) } ?? "",
+            ].joined(separator: "|")
+            if key != pillKey {
+                pillKey = key
+                pill.set(attributedText: Self.timeText(target: target, duration: duration, delta: delta))
+            }
             pill.alpha = 1
             chip.alpha = 0
         }

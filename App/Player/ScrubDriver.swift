@@ -15,6 +15,16 @@ final class ScrubDriver: NSObject {
     private var generation = 0
     private var queued: SeekCommand?
     private var resumeAfterScrub = false
+    /// 正在进行的跳转是什么时候发的、是不是精确跳转：完成时算出精确跳转实际要多久，交给 ScrubCore 调门槛。
+    private var sentAt: CFTimeInterval = 0
+    private var sentExact = false
+
+    /// 发出过多少次精确 / 关键帧跳转（界面测试的探针里显示）。
+    private(set) var exactSeekCount = 0
+    private(set) var keyFrameSeekCount = 0
+
+    /// 精确跳转一次实测要多久（秒）。
+    var exactSeekCost: Double { core.exactSeekCost }
 
     /// 还没完成的跳转目标。完成前界面用它代替播放器的当前时间，不会跳回旧位置。
     private(set) var pendingTime: Double?
@@ -99,20 +109,31 @@ final class ScrubDriver: NSObject {
         generation += 1
         let id = generation
         seekInFlight = true
+        sentAt = CACurrentMediaTime()
+        sentExact = command.exact
+        if command.exact {
+            exactSeekCount += 1
+        } else {
+            keyFrameSeekCount += 1
+        }
         let time = CMTime(seconds: command.time, preferredTimescale: 90_000)
         let tolerance = command.exact ? CMTime.zero : CMTime.positiveInfinity
-        player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
+        player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
             guard let self else { return }
             Task { @MainActor in
-                self.seekFinished(id)
+                self.seekFinished(id, finished: finished)
             }
         }
     }
 
-    private func seekFinished(_ id: Int) {
+    private func seekFinished(_ id: Int, finished: Bool) {
         // 被更新的跳转取代的旧跳转：不管它。
         guard id == generation else { return }
         seekInFlight = false
+        // 精确跳转真正完成了：记下花了多久（含回到主线程），门槛按这台手机、这个视频的实际速度调
+        if sentExact, finished {
+            core.recordExactSeek(duration: CACurrentMediaTime() - sentAt)
+        }
         if let next = queued {
             queued = nil
             send(next)

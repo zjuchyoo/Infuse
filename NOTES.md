@@ -62,6 +62,14 @@ gh workflow run ui-tests.yml --ref <分支>
   界面测试第三轮 12 个全部通过（run 48584805661，提交 b7ed0e2，Intel Mac 约 22 分钟：编译 11 分钟、测试 6 分钟）。
   苹果芯片的 `macos-26` 两次都排不上队（3 分钟、15 分钟都没开始），一律用 `macos-26-intel`。
 
+- 1.1.1（修 1.1 的反馈：「左右滑有反应了，但帧率很低，比拖进度条卡很多」）：精确帧 / 关键帧的门槛改成按实测的
+  精确跳转耗时自动调（`ScrubSeekPolicy.exactLimit`），往前往后同一个门槛，安卓版的 8 / 1.2 秒/秒只作下限，封顶 60 秒/秒；
+  拖动提示的文字没变就不重排。分支 `ios-1.1.1`。
+  安装包是 run 48743362341 编的（编译号 5，提交 46dd7d3）；之后只改了测试流程，没动 App 代码，所以没重编，直接发布这一份。
+  界面测试 run 48748780921：11/12 通过。没过的「双击」测试是点开视频后模拟器卡了 19 秒、视频 20 秒内没准备好，没走到双击那一步；
+  测试等待时间已改成 40 / 60 秒。探针：慢滑 `seeks=19/0 cost=120`（全是精确跳转），快滑 `seeks=1/7 cost=95`（甩的时候用关键帧），
+  Intel 模拟器上精确跳转一次约 0.1 秒，真机应该快得多。
+
 ### 接下来
 
 - 1.2 首页：智能缩略图（打分挑帧）、实况/短片过滤、排序、长按菜单（多选/不再显示/详细信息/删除）、添加文件夹、从别的 App 分享进来。
@@ -71,6 +79,13 @@ gh workflow run ui-tests.yml --ref <分支>
 
 - 2026-12-10：苹果芯片（arm64）的云端 Mac 容量紧张，任务排队 15 分钟后报 "The job was not acquired by Runner of type hosted even after multiple attempts"（排队不扣额度）。
   改用 `-f runner=macos-26-intel` 立刻拿到机器，0.1 版整次编译约 2.5 分钟。
+- 2026-12-11：Intel 云端 Mac 的镜像从 20260824 换成 20261208（Xcode 26.6、iOS 26.5 模拟器都没变）后，
+  `simctl privacy grant photos` 不报错，但 App 显示「没有相册权限」，界面测试 12 个全卡在「首页没有测试视频」（run 48743357386）。
+  现在测试视频同时放进相册和 App 的 Documents（Infuse 文件夹），测试点第一张卡片；流程里会打出 TCC 里的相册权限记录。
+  下一轮 TCC 里是 `kTCCServicePhotos|dev.local.infuse|2|4`（允许），第一次打开 App 却照样弹了相册权限框，测试点了「Allow Full Access」。
+  推测上一轮是弹框出现在测试 8 秒的等待之后，被 XCUITest 自带的弹框处理点成了「不允许」。放一份到 Infuse 文件夹后就不怕了。
+- 云端 Mac 额度：2026-12 到 11 日估计已用约 160 分钟（免费约 200 分钟/月）。界面测试一轮 25～35 分钟，是大头：
+  每个版本尽量只跑一轮；只改测试流程、不动 App 代码时不重编安装包。
 - 工程文件由 XcodeGen 生成，`*.xcodeproj` 和 `App/Info.plist` 都在 `.gitignore` 里；改 Info.plist 请改 `project.yml`。
 - Swift 用 5 语言模式 + `SWIFT_STRICT_CONCURRENCY: minimal`：在 Windows/Linux 上没法编 iOS 代码，每次编译错误都要花 Mac 额度，先求稳。
 - `Core/` 里的文件同时属于 App 模块和 `InfuseCore` 包：不要 `import UIKit/AVFoundation`，类型保持 internal 即可（测试用 `@testable import`）。
@@ -85,6 +100,11 @@ gh workflow run ui-tests.yml --ref <分支>
 - 画面增亮只在亮度超过 100% 时才挂 `videoComposition`，回到 100% 以内松手就拿掉（省电，也不影响 HDR 视频的原始效果）。
   视频自带 `videoComposition`（「照片」里编辑过）时不叠加，亮度上限 100%。暂停时改强度要原地精确 seek 一下画面才会重画。
 - 屏幕亮度只在用户调过之后才改，离开播放界面 / 进后台时恢复原值，回到前台再设回去。
+- 快进策略（1.1.1）：手指「每秒拖过多少秒视频」决定用精确帧还是关键帧。左右滑（全宽 60 秒）的常见速度是每秒 10～40 秒视频，
+  比拖进度条（整条 = 整部片子）慢得多；用关键帧时只有越过新的关键帧画面才会变，这个速度下每秒只换几张，看起来「帧率很低」。
+  iOS 的 AVPlayer 精确 seek 每次都从前一个关键帧解码，往前往后一样费力（不像 ExoPlayer 往前省力），所以
+  门槛 = 关键帧间隔（按 2 秒估）÷ 实测精确 seek 耗时（`ScrubDriver` 每次精确跳转完成时测，交给 `ScrubCore.recordExactSeek`）。
+  界面测试的探针里有 `seeks=精确/关键帧次数` 和 `cost=精确跳转毫秒`。如果还嫌卡，下一步可以考虑往前拖时用高倍速播放代替跳转。
 - 系统边缘手势：`preferredScreenEdgesDeferringSystemGestures = .all`，同时上下边缘（安全区，至少 20pt）开始的滑动不当成播放手势，
   这样边缘第一次滑只出小横条、第二次才触发系统，调亮度不会误退出。
 - 1.1 起，播放界面的手势识别器全部挂在根视图上（1.0 挂在一层透明的兄弟视图上）。控制栏是不接收空白处触摸的透明层

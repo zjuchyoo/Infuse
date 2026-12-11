@@ -954,6 +954,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             "pan=\(panMode)",
             "bright=\(brightness.total)", // 整数：不能用 %f 格式化（会读出 0）
             "began=" + lastPanBegan,
+            // 发过的精确 / 关键帧跳转次数，和精确跳转一次实测要多少毫秒
+            "seeks=\(scrubber.exactSeekCount)/\(scrubber.keyFrameSeekCount)",
+            "cost=" + String(format: "%.0f", scrubber.exactSeekCost * 1000),
         ]
         let text = parts.joined(separator: ";")
         // 内容没变就不重设
