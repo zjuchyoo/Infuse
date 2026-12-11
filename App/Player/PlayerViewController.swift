@@ -211,7 +211,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         guard let scene = windowScene else { return }
         let wanted = orientation == .landscape ? "横屏" : "竖屏"
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientationMask)) { error in
-            NSLog("Infuse：转到%@失败：%@", wanted, error.localizedDescription)
+            NSLog("Nyx：转到%@失败：%@", wanted, error.localizedDescription)
         }
     }
 

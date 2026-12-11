@@ -92,7 +92,7 @@ struct HomeView: View {
 
     private var subtitle: String {
         if library.isLoading && library.items.isEmpty { return "正在读取…" }
-        return "\(library.items.count) 个 · 相册 \(library.photoCount) 个 · Infuse 文件夹 \(library.fileCount) 个"
+        return "\(library.items.count) 个 · 相册 \(library.photoCount) 个 · Nyx 文件夹 \(library.fileCount) 个"
     }
 
     @ViewBuilder
@@ -125,7 +125,7 @@ struct HomeView: View {
             Text("还没有视频")
                 .font(.headline)
                 .foregroundStyle(Palette.text)
-            Text("相册里的视频会自动出现。\n也可以把视频放进「文件」App →「我的 iPhone」→「Infuse」，再回来往下拉刷新。")
+            Text("相册里的视频会自动出现。\n也可以把视频放进「文件」App →「我的 iPhone」→「Nyx」，再回来往下拉刷新。")
                 .font(.footnote)
                 .foregroundStyle(Palette.muted)
                 .multilineTextAlignment(.center)
@@ -135,7 +135,7 @@ struct HomeView: View {
     }
 
     private var footer: some View {
-        Text("Infuse \(AppInfo.version)（编译号 \(AppInfo.build)）")
+        Text("Nyx \(AppInfo.version)（编译号 \(AppInfo.build)）")
             .font(.system(size: 11))
             .foregroundStyle(Palette.muted.opacity(0.7))
             .frame(maxWidth: .infinity)
