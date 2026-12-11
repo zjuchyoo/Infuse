@@ -12,44 +12,65 @@ enum FolderSource {
         let url: URL
         let size: Int64
         let added: Date
+        let modified: Date
     }
 
     static func scanDocuments() async -> [VideoItem] {
         ensureWelcomeNote()
-        let entries = listVideoFiles(in: documentsURL)
+        return await scan(folder: documentsURL, origin: .nyxFolder) { itemID(for: $0) }
+    }
+
+    /// 1.2：扫描用户添加的文件夹。编号是「folder:文件夹编号/相对路径」，文件夹改了名、挪了位置也不变。
+    static func scanAddedFolder(id: UUID, name: String, url: URL) async -> [VideoItem] {
+        await scan(folder: url, origin: .addedFolder(id: id, name: name)) { file in
+            "folder:\(id.uuidString)/" + (relativePath(of: file, in: url) ?? file.lastPathComponent)
+        }
+    }
+
+    private static func scan(folder: URL, origin: VideoOrigin, id: (URL) -> String) async -> [VideoItem] {
+        let entries = listVideoFiles(in: folder)
         var items: [VideoItem] = []
         items.reserveCapacity(entries.count)
         for entry in entries {
-            let info = await VideoFileInfo.load(url: entry.url)
+            let info = await VideoFileInfo.cached(entry)
             items.append(VideoItem(
-                id: itemID(for: entry.url),
+                id: id(entry.url),
                 source: .file(entry.url),
+                origin: origin,
                 title: entry.url.deletingPathExtension().lastPathComponent,
                 duration: info.duration,
                 pixelWidth: info.width,
                 pixelHeight: info.height,
                 fileSize: entry.size,
-                addedDate: entry.added
+                addedDate: entry.added,
+                relativePath: relativePath(of: entry.url, in: folder)
             ))
         }
         return items
     }
 
+    /// 文件相对文件夹的路径，例如「电影/片子.mp4」；不在这个文件夹里时是 nil。
+    static func relativePath(of file: URL, in folder: URL) -> String? {
+        let base = folder.resolvingSymlinksInPath().standardizedFileURL.path
+        let path = file.resolvingSymlinksInPath().standardizedFileURL.path
+        guard path.hasPrefix(base + "/") else { return nil }
+        return String(path.dropFirst(base.count + 1))
+    }
+
     /// 文件视频的编号：用「相对 Nyx 文件夹（App 的 Documents）的路径」。App 更新后文件夹的完整路径会变，
     /// 用相对路径，观看进度才不会丢。
     static func itemID(for url: URL) -> String {
-        let base = documentsURL.resolvingSymlinksInPath().standardizedFileURL.path
-        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
-        if path.hasPrefix(base + "/") {
-            return "file:" + String(path.dropFirst(base.count + 1))
+        if let relative = relativePath(of: url, in: documentsURL) {
+            return "file:" + relative
         }
-        return "file:" + path
+        return "file:" + url.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
     /// 递归列出文件夹里的视频文件。名字以「.」开头的隐藏文件和文件夹会跳过。
     static func listVideoFiles(in folder: URL) -> [Entry] {
         let keys: [URLResourceKey] = [
             .isRegularFileKey, .contentTypeKey, .fileSizeKey, .addedToDirectoryDateKey, .creationDateKey,
+            .contentModificationDateKey,
         ]
         guard let enumerator = FileManager.default.enumerator(
             at: folder,
@@ -68,7 +89,8 @@ enum FolderSource {
             entries.append(Entry(
                 url: url,
                 size: Int64(values.fileSize ?? 0),
-                added: values.addedToDirectoryDate ?? values.creationDate ?? .distantPast
+                added: values.addedToDirectoryDate ?? values.creationDate ?? .distantPast,
+                modified: values.contentModificationDate ?? .distantPast
             ))
         }
         return entries
@@ -100,6 +122,17 @@ enum VideoFileInfo {
         var height = 0
     }
 
+    /// 读过的文件记下来（App 开着时有效）：每次回到首页都会刷新列表，不用每个文件都重新读一遍。
+    private static let memo = InfoMemo()
+
+    static func cached(_ entry: FolderSource.Entry) async -> Info {
+        let key = "\(entry.url.path)|\(entry.size)|\(entry.modified.timeIntervalSince1970)"
+        if let info = await memo.get(key) { return info }
+        let info = await load(url: entry.url)
+        await memo.set(key, info)
+        return info
+    }
+
     static func load(url: URL) async -> Info {
         let asset = AVURLAsset(url: url)
         var info = Info()
@@ -115,4 +148,12 @@ enum VideoFileInfo {
         }
         return info
     }
+}
+
+private actor InfoMemo {
+    private var values: [String: VideoFileInfo.Info] = [:]
+
+    func get(_ key: String) -> VideoFileInfo.Info? { values[key] }
+
+    func set(_ key: String, _ value: VideoFileInfo.Info) { values[key] = value }
 }

@@ -46,6 +46,20 @@ final class PlaybackStore: ObservableObject {
         return PlaybackProgress.fraction(position: record.position, duration: record.duration)
     }
 
+    /// 最后一次播放的时间（首页「最近播放」排序用）
+    func lastPlayed(for id: String) -> Date? {
+        records[id]?.lastPlayed
+    }
+
+    /// 视频删掉了：把它的观看记录也删掉
+    func forget(_ ids: [String]) {
+        var changed = false
+        for id in ids where records.removeValue(forKey: id) != nil {
+            changed = true
+        }
+        if changed { persist() }
+    }
+
     /// 保存当前位置；离结尾不到 1 秒算看完，下次从头播。
     func save(id: String, position: Double, duration: Double) {
         let stored = PlaybackProgress.positionToStore(position: position, duration: duration)

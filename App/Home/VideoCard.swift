@@ -3,14 +3,33 @@ import UIKit
 
 /// 首页的一张视频卡片：16:9 缩略图 + 时长角标，下面是标题和「1080p · 1.2 GB」。
 /// 没看过的视频左上角有个橙色小圆点；看过一部分的，缩略图底部有一条进度条。
+/// 1.2：多选的时候右上角是勾选圈（`selected` 不是 nil）。
 struct VideoCard: View {
     let item: VideoItem
     var progress: Double?
     var unwatched = false
+    var selected: Bool?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ThumbnailView(item: item, progress: progress, unwatched: unwatched)
+                .overlay {
+                    if selected == true {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Palette.orange, lineWidth: 3)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if let selected {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 22, weight: .semibold))
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(selected ? Color.white : Color.white.opacity(0.9), selected ? Palette.orange : Color.black.opacity(0.35))
+                            .shadow(color: .black.opacity(0.4), radius: 2)
+                            .padding(7)
+                            .accessibilityLabel(selected ? "已选中" : "没选中")
+                    }
+                }
             Text(item.title)
                 .font(.system(size: 14))
                 .foregroundStyle(Palette.text)
@@ -75,7 +94,19 @@ struct ThumbnailView: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .task(id: item.id) {
-                image = await ThumbnailLoader.shared.thumbnail(for: item)
+                // 1.2 智能缩略图：挑好的直接用；还没挑的先放系统小图（相册视频），挑好再换上
+                let loader = ThumbnailLoader.shared
+                if let cached = loader.cached(for: item) {
+                    image = cached
+                    return
+                }
+                image = nil
+                if let quick = await loader.placeholder(for: item), !Task.isCancelled {
+                    image = quick
+                }
+                if let picked = await loader.smart(for: item), !Task.isCancelled {
+                    withAnimation(.easeOut(duration: 0.25)) { image = picked }
+                }
             }
     }
 }
