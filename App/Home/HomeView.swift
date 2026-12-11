@@ -16,12 +16,8 @@ struct HomeView: View {
     @State private var errorMessage: String?
 
     // 1.2
-    @State private var isSelecting = false
-    @State private var selection = Set<String>()
-    #if DEBUG
-    /// 界面测试用：多选时发生了什么（开始、勾了谁、退出），读在「已选 N 个」的 accessibilityValue 里
-    @State private var selectLog: [String] = []
-    #endif
+    /// 多选的状态放在一个对象里（不用 @State）：长按菜单、卡片、底栏的点击都改同一份，不会各改各的。
+    @StateObject private var picking = SelectionModel()
     @State private var detailItem: VideoItem?
     @State private var deleteTargets: [VideoItem] = []
     @State private var showDeleteConfirm = false
@@ -67,7 +63,7 @@ struct HomeView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if isSelecting {
+            if picking.isActive {
                 selectionBar(visible: visible)
             }
         }
@@ -136,8 +132,8 @@ struct HomeView: View {
     /// 结果点别的卡片反而把刚选中的那张取消了。换成新的视图就没有这个问题。
     @ViewBuilder
     private func card(for item: VideoItem) -> some View {
-        if isSelecting {
-            let chosen = selection.contains(item.id)
+        if picking.isActive {
+            let chosen = picking.ids.contains(item.id)
             VideoCard(
                 item: item,
                 progress: playback.progress(for: item.id),
@@ -190,7 +186,7 @@ struct HomeView: View {
     private func header(visible: [VideoItem]) -> some View {
         HStack(alignment: .top, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(isSelecting ? "选择视频" : "视频")
+                Text(picking.isActive ? "选择视频" : "视频")
                     .font(.system(size: 30, weight: .bold))
                     .foregroundStyle(Palette.text)
                 Text(subtitle(visible: visible))
@@ -198,9 +194,10 @@ struct HomeView: View {
                     .foregroundStyle(Palette.muted)
             }
             Spacer(minLength: 0)
-            if isSelecting {
-                Button(LibraryArrange.toggleAll(selected: selection, visible: visible.map(\.id)).isEmpty ? "全不选" : "全选") {
-                    selection = LibraryArrange.toggleAll(selected: selection, visible: visible.map(\.id))
+            if picking.isActive {
+                Button(LibraryArrange.toggleAll(selected: picking.ids, visible: visible.map(\.id)).isEmpty ? "全不选" : "全选") {
+                    debugLog("all")
+                    picking.ids = LibraryArrange.toggleAll(selected: picking.ids, visible: visible.map(\.id))
                 }
                 .accessibilityIdentifier("home.selectAll")
                 Button("完成") {
@@ -283,7 +280,7 @@ struct HomeView: View {
 
     private func subtitle(visible: [VideoItem]) -> String {
         if library.isLoading && library.items.isEmpty { return "正在读取…" }
-        if isSelecting { return "已选 \(selection.count) 个" }
+        if picking.isActive { return "已选 \(picking.ids.count) 个" }
         var parts = ["\(visible.count) 个", "相册 \(library.photoCount) 个", "Nyx 文件夹 \(library.fileCount) 个"]
         if !folders.folders.isEmpty { parts.append("添加的文件夹 \(library.folderCount) 个") }
         var text = parts.joined(separator: " · ")
@@ -348,28 +345,29 @@ struct HomeView: View {
 
     private func startSelecting(with item: VideoItem?) {
         debugLog("start:\(item.map(Self.shortName) ?? "-")")
-        selection = item.map { [$0.id] } ?? []
-        withAnimation(.easeOut(duration: 0.2)) { isSelecting = true }
+        picking.ids = item.map { [$0.id] } ?? []
+        withAnimation(.easeOut(duration: 0.2)) { picking.isActive = true }
     }
 
     private func stopSelecting() {
         debugLog("stop")
-        withAnimation(.easeOut(duration: 0.2)) { isSelecting = false }
-        selection = []
+        withAnimation(.easeOut(duration: 0.2)) { picking.isActive = false }
+        picking.ids = []
     }
 
     private func toggle(_ item: VideoItem) {
         debugLog("tap:\(Self.shortName(item))")
-        if selection.contains(item.id) {
-            selection.remove(item.id)
+        if picking.ids.contains(item.id) {
+            picking.ids.remove(item.id)
         } else {
-            selection.insert(item.id)
+            picking.ids.insert(item.id)
         }
+        debugLog("n=\(picking.ids.count)")
     }
 
     private func debugLog(_ entry: String) {
         #if DEBUG
-        selectLog.append(entry)
+        picking.log.append(entry)
         #endif
     }
 
@@ -379,14 +377,14 @@ struct HomeView: View {
 
     private var selectLogText: String {
         #if DEBUG
-        return selectLog.joined(separator: " ")
+        return picking.log.joined(separator: " ")
         #else
         return ""
         #endif
     }
 
     private func selectionBar(visible: [VideoItem]) -> some View {
-        let chosen = visible.filter { selection.contains($0.id) }
+        let chosen = visible.filter { picking.ids.contains($0.id) }
         return HStack {
             Button {
                 settings.hide(chosen.map(\.id))
@@ -450,7 +448,7 @@ struct HomeView: View {
 
     private func delete(_ targets: [VideoItem]) async {
         let outcome = await library.delete(targets)
-        if isSelecting { stopSelecting() }
+        if picking.isActive { stopSelecting() }
         if !outcome.failed.isEmpty {
             notice = Notice(
                 title: "有 \(outcome.failed.count) 个没删掉",
@@ -626,4 +624,15 @@ private extension View {
         self
         #endif
     }
+}
+
+/// 多选：在不在多选、选了哪些。
+@MainActor
+final class SelectionModel: ObservableObject {
+    @Published var isActive = false
+    @Published var ids = Set<String>()
+    #if DEBUG
+    /// 界面测试用：多选时发生了什么（开始、勾了谁、退出），读在「已选 N 个」的 accessibilityValue 里
+    @Published var log: [String] = []
+    #endif
 }
