@@ -146,10 +146,14 @@ gh workflow run ui-tests.yml --ref <分支>
   6. 分享进来：没做分享扩展（要 App Group、要用户多签一个扩展，太麻烦），用 `CFBundleDocumentTypes`（public.movie，`LSHandlerRank Alternate`）
      让 Nyx 出现在「分享」/「用其他应用打开」里；`onOpenURL` 把文件拷进 Nyx 文件夹（重名加「 2」，同名同大小直接用已有的），然后自动播放。
   7. Core 测试 85 个（Docker `swift:6.1-noble` 本地跑）；界面测试加了 `HomeUITests` 5 个。
-  8. 踩的坑：长按菜单里点「多选」后，再点另一张卡片，会把刚选中的那张取消（长按菜单收起后，下一下点击还落在原来的按钮上）。
-     改成多选时换一种卡片（`onTapGesture` 勾选、没有长按菜单，`.id("select:…")` 保证是新视图），界面测试 `testMultiSelect` 抓到的。
+  8. 踩的坑：长按菜单里点「多选」后，再点另一张卡片，「已选」变成 0（Debug 记录里明明勾上了第二张）。最后这样修好：
+     多选状态从 HomeView 的 `@State` 挪到一个 `SelectionModel`（`@StateObject`）里；从长按菜单进多选时等 0.35 秒菜单收完；
+     多选时换一种卡片（`onTapGesture` 勾选、没有长按菜单）。Debug 包在「已选 N 个」的 accessibilityValue 里记下多选过程，
+     界面测试失败时会打出来（`start:… tap:… n=…`）。界面测试 `testMultiSelect` 抓到的。
   9. 界面测试第一轮跑超了 45 分钟被取消，第二轮测试程序没起来（云端模拟器的问题），所以工作流改成：每个测试最多 5 分钟、
      边跑边打印、整轮最多 75 分钟、测试程序没起来自动重来一次、可以用 `only` 只跑一部分。
+     苹果芯片的 `macos-26` 快一倍，但刚装好后第一次打开首页要等很久（第一个测试 `testHideAndRestore` 两次都等不到视频），而且常排不上队；
+     intel 上同一个测试能过。首页找不到视频时测试会把界面结构打进日志（「首页界面结构」）。
 
 ### 接下来
 
