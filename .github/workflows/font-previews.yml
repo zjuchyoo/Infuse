@@ -34,5 +34,5 @@ jobs:
           git config user.email "github-actions@users.noreply.github.com"
           git checkout -q -b screens-fonts
           git add -A
-          git commit -q -m "标题字体预览（来自 $SOURCE，run ${{ github.run_id }}）"
+          git commit -q -m "标题字体预览（来自 ${SOURCE}，run ${{ github.run_id }}）"
           git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" screens-fonts
