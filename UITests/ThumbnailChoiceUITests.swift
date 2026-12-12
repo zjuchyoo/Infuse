@@ -74,12 +74,14 @@ final class ThumbnailChoiceUITests: XCTestCase {
 
     // MARK: - 小工具
 
+    @MainActor
     private func chosenSeconds(_ card: XCUIElement) -> Double {
         let value = card.value as? String ?? ""
         return Double(value.replacingOccurrences(of: "自选封面 ", with: "")) ?? -1
     }
 
     /// 卡片缩略图上半部分的颜色应该是第 `seconds` 秒的底色（看两处，躲开扫过的白条）。
+    @MainActor
     private func checkCardColor(_ card: XCUIElement, seconds: Double, ui: AppDriver, _ step: String, file: StaticString = #filePath, line: UInt = #line) {
         let expected = TestVideoPalette.colorIndex(at: seconds)
         let deadline = Date().addingTimeInterval(8)
@@ -98,6 +100,7 @@ final class ThumbnailChoiceUITests: XCTestCase {
         XCTFail("\(step)：卡片缩略图应该是第 \(seconds) 秒的颜色 \(expected)，看到的是 \(seen)", file: file, line: line)
     }
 
+    @MainActor
     private func waitUntil(_ message: String, timeout: TimeInterval, ui: AppDriver, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
