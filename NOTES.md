@@ -21,7 +21,7 @@
 |---|---|---|---|
 | `逻辑测试`（`.github/workflows/core-tests.yml`） | ubuntu-24.04（自带 Swift 6.x） | 推送 `Core/` 下的改动时自动跑 | `swift test --package-path Core` |
 | `iOS 安装包`（`.github/workflows/ios.yml`） | `runner` 输入：macos-26（苹果芯片，默认）或 macos-26-intel；都是 Xcode 26.6 / iOS 26.5 SDK | 只手动触发 | XcodeGen 生成工程 → 编译不签名的 IPA → 上传；`publish=true` 时发 Release |
-| `界面自动测试`（`.github/workflows/ui-tests.yml`） | macos-26-intel（默认） | 只手动触发；改了手势、横竖屏、控制栏后、出版本前跑 | 生成两段测试视频放进模拟器相册 → 在 iPhone 模拟器上跑 `UITests/`；截图和日志在产物 `ui-test-results` 里 |
+| `界面自动测试`（`.github/workflows/ui-tests.yml`） | macos-26-intel（默认） | 只手动触发；改了手势、横竖屏、控制栏后、出版本前跑 | 生成两段测试视频放进模拟器相册 → 在 iPhone（或 `device=ipad` 时 iPad）模拟器上跑 `UITests/`；截图和日志在产物 `ui-test-results` 里；`demo=true` 时首页截图另推到 `screens-<device>` 分支 |
 
 手动出包（在装了 gh 的电脑上）：
 
@@ -196,6 +196,20 @@ gh workflow run ui-tests.yml --ref <分支>
      原有的 `testBackwardSwipeShowsDecodedFrameCache` 这天在 1.3 分支和 main 上的 1.2.1 原版（run 48970817968）都是 `hits=3`（1.2.1 发布时是 5），
      缓存画面照样盖上、位置也对，是云端模拟器这次报的手指移动少了，门槛从「多于 3」改成「至少 3」。当时是在 1.3 分支上临时给 `ui-tests.yml` 加了选 iPad 的选项跑的，合并前改回了 main 的版本，免得和首页美化分支（`claude/nyx-home-look`，它也加了 `device` 选项）冲突；那个分支合并后用 `-f inputs[device]=ipad` 就能测画中画。
   6. 没做：锁屏和控制中心里的「正在播放」信息、耳机线控（没接 `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`）。
+
+- 1.3.1（首页美化，2026-12-12）：用户说首页「太单调」，只改首页的样子，不加功能（1.2 的智能封面、排序、短片过滤、长按菜单、多选、添加文件夹、分享进来都保留）。
+  1. 「夜空」风格：`Theme.swift` 加了 `NightBackground`（深色背景 + 顶部紫蓝渐变 + 右上角暖橙光 + 46 颗固定位置的星星）、`warmGradient`、`hairline` 等颜色。
+  2. 标题：用户在 6 种系统自带的文艺字体里选了 B「Bodoni 斜体」（`BodoniSvtyTwoITCTT-BookIta`，46pt，iOS 自带不用打包），标题文字「Nyx」；
+     原来标题上方的小月亮 +「NYX」字样按用户说的「原图标删掉」去掉了。多选时标题是「选择视频」（系统粗体 30pt），标题区固定最小高度 56，进出多选不跳。
+     6 种字体的预览图由 `tools/font-previews.swift` + `.github/workflows/font-previews.yml`（推到非 main 分支时自动跑，图推到 `screens-fonts` 分支）生成。
+  3. 卡片（`VideoCard.swift` 重写）：圆角 14、阴影、底部渐暗、「未看」标签、时长胶囊、圆头进度条、来源/清晰度/大小一行；按下缩小（`PressableCardStyle`）。
+  4. 顶部（`HomeView.swift`）：排序胶囊按钮（短名字，完整名字在 accessibilityValue）+「N 个视频」、来源统计一行、圆形「…」菜单；多选时「全选 / 完成」胶囊按钮。
+     iPad（regular 宽度）卡片最小宽 230、间距更大。空白页是弯月插画 + 三行说明。
+  5. 测试：新加 `HomeLookUITests`（只在有演示视频时拍 7 张首页截图，没有就跳过）；`ui-tests.yml` 加了 `device`（iphone / ipad）和 `demo`（放 8 段风景演示视频，
+     `tools/make-demo-videos.swift`）两个选项，`demo` 时截图推到 `screens-iphone` / `screens-ipad` 分支（云端会话下载不了产物，从分支 clone 看图）。
+     `-f inputs[device]=ipad` 现在也能测 1.3 的画中画。合并了 main 上的 1.3。
+     出版本前：iPhone 全部 21 项（首页截图那项没演示视频时跳过、画中画 2 项在 iPhone 上跳过）run 48996550000 + 重跑超时的 1 项 run 48999721686 都过；
+     iPad 上画中画 2 项过（run 48996557689）。那次 iPad 上播放测试的横竖屏几项本来就是按 iPhone 写的（iPad 不强制横竖屏），不算问题。
 
 ### 接下来
 

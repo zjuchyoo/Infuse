@@ -1,21 +1,24 @@
 import SwiftUI
 import UIKit
 
-/// 首页的一张视频卡片：16:9 缩略图 + 时长角标，下面是标题和「1080p · 1.2 GB」。
-/// 没看过的视频左上角有个橙色小圆点；看过一部分的，缩略图底部有一条进度条。
+/// 首页的一张视频卡片：16:9 缩略图（底部压暗，右下角时长，看过一部分的有进度条），下面是标题和「1080p · 1.2 GB」。
+/// 没看过的视频左上角有个「未看」小标签。
 /// 1.2：多选的时候右上角是勾选圈（`selected` 不是 nil）。
+/// 1.3.1：换了更讲究的样式（圆角、细亮边、阴影、毛玻璃时长、分辨率小标签），功能不变。
 struct VideoCard: View {
     let item: VideoItem
     var progress: Double?
     var unwatched = false
     var selected: Bool?
 
+    static let cornerRadius: CGFloat = 14
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ThumbnailView(item: item, progress: progress, unwatched: unwatched)
                 .overlay {
                     if selected == true {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
                             .strokeBorder(Palette.orange, lineWidth: 3)
                     }
                 }
@@ -26,22 +29,52 @@ struct VideoCard: View {
                             .symbolRenderingMode(.palette)
                             .foregroundStyle(selected ? Color.white : Color.white.opacity(0.9), selected ? Palette.orange : Color.black.opacity(0.35))
                             .shadow(color: .black.opacity(0.4), radius: 2)
-                            .padding(7)
+                            .padding(8)
                             .accessibilityLabel(selected ? "已选中" : "没选中")
                     }
                 }
             Text(item.title)
-                .font(.system(size: 14))
+                .font(.system(size: 14.5, weight: .semibold))
                 .foregroundStyle(Palette.text)
                 .lineLimit(1)
-                .padding(.top, 8)
-            Text(item.metaLine.isEmpty ? " " : item.metaLine)
-                .font(.system(size: 11.5))
-                .foregroundStyle(Palette.muted)
-                .lineLimit(1)
-                .padding(.top, 2)
+                .padding(.top, 10)
+            MetaLine(item: item)
+                .padding(.top, 4)
         }
         .contentShape(Rectangle())
+    }
+}
+
+/// 标题下面那一行：来源小图标（相册 / 文件夹）、分辨率小标签、文件大小。
+private struct MetaLine: View {
+    let item: VideoItem
+
+    var body: some View {
+        let resolution = ResolutionLabel.label(width: item.pixelWidth, height: item.pixelHeight)
+        let size = SizeFormat.string(bytes: item.fileSize)
+        HStack(spacing: 6) {
+            Image(systemName: item.isPhoto ? "photo.on.rectangle" : "folder")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Palette.muted.opacity(0.8))
+            if let resolution {
+                Text(resolution)
+                    .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                    .foregroundStyle(resolution == "4K" || resolution == "2K" ? Palette.orangeLight : Palette.text.opacity(0.85))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
+                    )
+            }
+            Text(size ?? " ")
+                .font(.system(size: 11.5).monospacedDigit())
+                .foregroundStyle(Palette.muted)
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.metaLine)
     }
 }
 
@@ -51,9 +84,19 @@ struct ThumbnailView: View {
     var unwatched = false
     @State private var image: UIImage?
 
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: VideoCard.cornerRadius, style: .continuous)
+    }
+
     var body: some View {
         Rectangle()
-            .fill(Palette.surfaceHigh)
+            .fill(
+                LinearGradient(
+                    colors: [Palette.surfaceHigh, Palette.surface],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .overlay {
                 if let image {
@@ -63,16 +106,23 @@ struct ThumbnailView: View {
                 } else {
                     Image(systemName: "film")
                         .font(.system(size: 22))
-                        .foregroundStyle(Palette.muted)
+                        .foregroundStyle(Palette.muted.opacity(0.7))
                 }
+            }
+            // 底部压暗一点，时长和进度条在亮画面上也看得清
+            .overlay(alignment: .bottom) {
+                LinearGradient(
+                    colors: [.black.opacity(0), .black.opacity(0.55)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 46)
+                .allowsHitTesting(false)
             }
             .overlay(alignment: .topLeading) {
                 if unwatched {
-                    Circle()
-                        .fill(Palette.orange)
-                        .frame(width: 8, height: 8)
-                        .padding(8)
-                        .accessibilityLabel("没看过")
+                    UnwatchedTag()
+                        .padding(7)
                 }
             }
             .overlay(alignment: .bottomTrailing) {
@@ -80,19 +130,29 @@ struct ThumbnailView: View {
                     Text(TimeFormat.clock(item.duration))
                         .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        .padding(.trailing, 6)
-                        .padding(.bottom, 7)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5))
+                        .padding(.trailing, 7)
+                        .padding(.bottom, progress == nil ? 7 : 15)
                 }
             }
             .overlay(alignment: .bottom) {
                 if let progress {
                     ProgressLine(fraction: progress)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 7)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Palette.hairline, lineWidth: 1))
+            // 阴影画在后面一块纯色圆角上（比给整张图加阴影省电，滑动更顺）
+            .background(
+                shape
+                    .fill(Color.black)
+                    .shadow(color: .black.opacity(0.5), radius: 9, x: 0, y: 6)
+            )
             .task(id: item.id) {
                 // 1.2 智能缩略图：挑好的直接用；还没挑的先放系统小图（相册视频），挑好再换上
                 let loader = ThumbnailLoader.shared
@@ -111,24 +171,43 @@ struct ThumbnailView: View {
     }
 }
 
-/// 缩略图底部 3pt 的观看进度条（橙色渐变）。
+/// 没看过的视频左上角的「未看」小标签（橙色渐变底、深色字）。
+private struct UnwatchedTag: View {
+    var body: some View {
+        Text("未看")
+            .font(.system(size: 9.5, weight: .heavy))
+            .foregroundStyle(Palette.chipText)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Palette.warmGradient, in: Capsule())
+            .accessibilityLabel("没看过")
+    }
+}
+
+/// 缩略图底部的观看进度条（圆头，橙色渐变）。
 private struct ProgressLine: View {
     let fraction: Double
 
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
-                Rectangle()
-                    .fill(Color.white.opacity(0.22))
-                Rectangle()
-                    .fill(LinearGradient(
-                        colors: [Palette.orangeDeep, Palette.orangeLight],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    ))
-                    .frame(width: proxy.size.width * CGFloat(min(max(fraction, 0), 1)))
+                Capsule()
+                    .fill(Color.white.opacity(0.28))
+                Capsule()
+                    .fill(Palette.warmGradient)
+                    .frame(width: max(proxy.size.width * CGFloat(min(max(fraction, 0), 1)), 3.5))
             }
         }
-        .frame(height: 3)
+        .frame(height: 3.5)
+        .accessibilityHidden(true)
+    }
+}
+
+/// 卡片按下去时轻轻缩一下（松手弹回）。
+struct PressableCardStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.965 : 1)
+            .animation(.spring(response: 0.22, dampingFraction: 0.75), value: configuration.isPressed)
     }
 }
