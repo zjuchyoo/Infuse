@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import Combine
 import UIKit
 
@@ -9,6 +10,9 @@ import UIKit
 /// - 左半屏上下滑：亮度 0～200%（BrightnessController）；右半屏上下滑什么也不做（音量只用实体按键）；
 /// - 单击：显示/隐藏控制栏；双击左/右半边：后退/前进 10 秒（连续双击累加）；长按：2 倍速，松手恢复。
 /// 从屏幕最上、最下边缘开始的滑动留给系统（通知中心、回主屏幕），不当成手势。
+///
+/// 画中画（1.3）：播放中回到桌面或切到别的 App，自动变成系统小窗继续播；点右上角的小窗按钮也能手动打开，
+/// 这时播放界面先收起、回到首页，点小窗上的「还原」再把同一个播放界面弹出来，进度接着走。
 ///
 /// 所有手势都挂在最底层的根视图上：不管上面盖着什么提示层、控制栏是显示还是隐藏，空白处的触摸都会送到手势。
 /// 只有控制栏显示时按在按钮、进度条上的触摸，交给按钮和进度条自己处理。
@@ -75,6 +79,22 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private var doubleTapResetTask: Task<Void, Never>?
     private var brightnessHideTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+
+    // 画中画（1.3）
+    private var pipController: AVPictureInPictureController?
+    /// 小窗正在显示（从「将要开始」到「已经结束」）
+    private var pipActive = false
+    /// 这次小窗是点按钮打开的：打开后收起播放界面
+    private var pipFromButton = false
+    /// 播放界面已经收起，只剩小窗在播
+    private var pipHidden = false
+    /// 收起播放界面之前的方向，还原时转回来
+    private var orientationBeforePipHide: PlayerOrientation?
+    /// 切到后台后等一下自动小窗，没起来再暂停
+    private var backgroundPauseTask: Task<Void, Never>?
+    #if DEBUG
+    private var pipStartCount = 0
+    #endif
 
     init(video: VideoItem, playerItem: AVPlayerItem) {
         self.video = video
@@ -156,6 +176,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         setUpGestures()
         setUpControls()
         setUpObservers()
+        setUpPictureInPicture()
         controls.rotateButton.isHidden = isPad
         controls.setRotateTitle(orientation.buttonTitle)
         controls.setPlaying(false)
@@ -201,6 +222,11 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        // 从小窗还原回来：转回收起之前的方向
+        if let saved = orientationBeforePipHide {
+            orientation = saved
+            orientationBeforePipHide = nil
+        }
         if homeOrientation == nil, let scene = windowScene {
             homeOrientation = scene.interfaceOrientation.isLandscape ? .landscape : .portrait
         }
@@ -279,6 +305,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private func setUpControls() {
         controls.closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         controls.rotateButton.addTarget(self, action: #selector(rotateTapped), for: .touchUpInside)
+        controls.pipButton.addTarget(self, action: #selector(pipTapped), for: .touchUpInside)
         controls.playButton.addTarget(self, action: #selector(playPauseTapped), for: .touchUpInside)
         controls.backwardButton.addTarget(self, action: #selector(backwardTapped), for: .touchUpInside)
         controls.forwardButton.addTarget(self, action: #selector(forwardTapped), for: .touchUpInside)
@@ -351,6 +378,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         center.addObserver(
             self, selector: #selector(willEnterForeground),
             name: UIApplication.willEnterForegroundNotification, object: nil
+        )
+        center.addObserver(
+            self, selector: #selector(didBecomeActive),
+            name: UIApplication.didBecomeActiveNotification, object: nil
         )
     }
 
@@ -517,7 +548,17 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         isClosing = true
         player.pause()
         brightness.restoreScreen(currentScreen)
+        if pipActive {
+            pipController?.stopPictureInPicture()
+        }
         tearDown()
+        // 播放界面已经收起（只剩小窗）：没有界面要退，直接收尾
+        guard presentingViewController != nil else {
+            pipHidden = false
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            completion?()
+            return
+        }
         // iPhone：转回打开前首页的方向再退出（横屏看完回到竖着的首页）
         if !isPad, let homeOrientation, homeOrientation != currentOrientation {
             orientation = homeOrientation
@@ -536,8 +577,13 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         }
         cancellables.removeAll()
         frameCache.shutDown()
+        pipController?.canStartPictureInPictureAutomaticallyFromInline = false
+        pipController?.delegate = nil
+        if PictureInPictureKeeper.hidden === self {
+            PictureInPictureKeeper.hidden = nil
+        }
         NotificationCenter.default.removeObserver(self)
-        for task in [hideControlsTask, spinnerTask, doubleTapResetTask, brightnessHideTask, toastTask] {
+        for task in [hideControlsTask, spinnerTask, doubleTapResetTask, brightnessHideTask, toastTask, backgroundPauseTask] {
             task?.cancel()
         }
         #if DEBUG
@@ -595,23 +641,41 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         setControls(visible: true)
     }
 
-    /// 切到后台：暂停、存进度、恢复原来的屏幕亮度。
+    /// 切到后台：恢复原来的屏幕亮度、存进度。小窗在播（或正要自动变小窗）就接着播，否则暂停。
     @objc private func didEnterBackground() {
         guard !isClosing else { return }
         // 后台占着大块内存容易被系统关掉：往回拖的缓存先扔掉，回来再补
         frameCache.clear()
-        if wantsToPlay {
-            pausePlayback()
-        } else {
-            saveProgress()
-        }
         brightness.restoreScreen(currentScreen)
+        saveProgress()
+        guard wantsToPlay, !pipActive else { return }
+        if let pip = pipController, pip.canStartPictureInPictureAutomaticallyFromInline, pip.isPictureInPicturePossible {
+            // 系统正在把画面变成小窗（有时比这个通知晚一点到）：等一下，小窗没起来再暂停
+            backgroundPauseTask?.cancel()
+            backgroundPauseTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                guard let self, !Task.isCancelled, !self.isClosing else { return }
+                if !self.pipActive, UIApplication.shared.applicationState == .background, self.wantsToPlay {
+                    self.pausePlayback()
+                }
+            }
+            return
+        }
+        pausePlayback()
     }
 
     @objc private func willEnterForeground() {
         guard !isClosing else { return }
+        backgroundPauseTask?.cancel()
+        backgroundPauseTask = nil
         frameCache.anchorMoved(to: scrubber.currentTime)
         brightness.reapplyScreen(currentScreen)
+    }
+
+    /// 1.3：回桌面自动变了小窗，用户又直接点开 Nyx（播放界面还在）：关掉小窗，接着在大画面里播。
+    @objc private func didBecomeActive() {
+        guard !isClosing, pipActive, !pipHidden, presentingViewController != nil else { return }
+        pipController?.stopPictureInPicture()
     }
 
     // MARK: - 控制栏
@@ -958,6 +1022,159 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         }
     }
 
+    // MARK: - 画中画（1.3）
+
+    private func setUpPictureInPicture() {
+        guard AVPictureInPictureController.isPictureInPictureSupported(),
+              let pip = AVPictureInPictureController(playerLayer: playerView.playerLayer)
+        else {
+            controls.pipButton.isHidden = true
+            return
+        }
+        pip.delegate = self
+        // 播放中回到桌面、切到别的 App：自动变小窗
+        pip.canStartPictureInPictureAutomaticallyFromInline = true
+        pipController = pip
+        controls.pipButton.isEnabled = pip.isPictureInPicturePossible
+        pip.publisher(for: \.isPictureInPicturePossible)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] possible in
+                self?.controls.pipButton.isEnabled = possible
+            }
+            .store(in: &cancellables)
+        // 在小窗上点了播放 / 暂停：同步播放界面的按钮和「想不想播」
+        player.publisher(for: \.rate)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] rate in
+                guard let self, self.pipActive, !self.isClosing else { return }
+                self.syncPlayStateFromPlayer(rate: rate)
+            }
+            .store(in: &cancellables)
+    }
+
+    @objc private func pipTapped() {
+        guard let pip = pipController, pip.isPictureInPicturePossible, !pipActive else { return }
+        if !wantsToPlay {
+            startPlayback()
+        }
+        pipFromButton = true
+        pip.startPictureInPicture()
+    }
+
+    private func syncPlayStateFromPlayer(rate: Float) {
+        let playing = rate > 0
+        guard playing != wantsToPlay else { return }
+        wantsToPlay = playing
+        controls.setPlaying(playing)
+        if !playing {
+            saveProgress()
+        }
+    }
+
+    private func pipWillStart() {
+        pipActive = true
+        backgroundPauseTask?.cancel()
+        backgroundPauseTask = nil
+        if scrubber.isScrubbing {
+            scrubber.endScrubbing(at: nil)
+            scrubHUD.hide()
+        }
+        if isSpeeding {
+            isSpeeding = false
+            speedPill.alpha = 0
+            if wantsToPlay { player.rate = 1 }
+        }
+        frameCache.setSuspended(true, at: scrubber.currentTime)
+        #if DEBUG
+        pipStartCount += 1
+        #endif
+    }
+
+    private func pipDidStart() {
+        guard pipFromButton else { return }
+        pipFromButton = false
+        hideForPictureInPicture()
+    }
+
+    private func pipFailedToStart(_ error: Error) {
+        NSLog("Nyx：小窗没打开：%@", error.localizedDescription)
+        pipActive = false
+        pipFromButton = false
+        frameCache.setSuspended(false, at: scrubber.currentTime)
+        if presentingViewController != nil {
+            showToast("小窗没打开")
+        }
+    }
+
+    private func pipDidStop() {
+        pipActive = false
+        pipFromButton = false
+        guard !isClosing else { return }
+        // 小窗上点了关闭（不是还原），播放界面又已经收起：整个关掉，进度已存好
+        if pipHidden {
+            pipHidden = false
+            close()
+            return
+        }
+        frameCache.setSuspended(false, at: scrubber.currentTime)
+        syncPlayStateFromPlayer(rate: player.rate)
+        refreshTimeDisplay()
+        if wantsToPlay {
+            scheduleAutoHide()
+        } else {
+            setControls(visible: true)
+        }
+    }
+
+    /// 点按钮打开小窗后：收起播放界面回到首页，小窗接着播。播放器和这个界面都留着，还原时原样弹回来。
+    private func hideForPictureInPicture() {
+        guard !isClosing, presentingViewController != nil else { return }
+        pipHidden = true
+        PictureInPictureKeeper.hidden = self
+        saveProgress()
+        hideControlsTask?.cancel()
+        brightness.restoreScreen(currentScreen)
+        if !isPad, let homeOrientation, homeOrientation != currentOrientation {
+            orientationBeforePipHide = orientation
+            orientation = homeOrientation
+            applyOrientation()
+        }
+        dismiss(animated: true)
+    }
+
+    /// 把收起的播放界面弹回来（小窗上点「还原」，或在首页又点了同一个视频）。
+    private func presentAgain(completion: @escaping () -> Void) {
+        guard pipHidden, !isClosing else {
+            completion()
+            return
+        }
+        pipHidden = false
+        if PictureInPictureKeeper.hidden === self {
+            PictureInPictureKeeper.hidden = nil
+        }
+        guard let presenter = PlayerLauncher.topViewController() else {
+            completion()
+            return
+        }
+        presenter.present(self, animated: true) { [weak self] in
+            if let self {
+                self.brightness.reapplyScreen(self.currentScreen)
+                self.frameCache.anchorMoved(to: self.scrubber.currentTime)
+            }
+            completion()
+        }
+    }
+
+    /// 在首页又点了正在小窗里播的视频：弹回播放界面，关掉小窗，进度接着走。
+    func restoreFromPictureInPicture() {
+        presentAgain { [weak self] in
+            guard let self, self.pipActive else { return }
+            self.pipController?.stopPictureInPicture()
+        }
+    }
+
+    var videoID: String { video.id }
+
     // MARK: - 界面自动测试用的探针（只在 Debug 编译里有，正式安装包里没有）
 
     #if DEBUG
@@ -1001,6 +1218,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             "cache=\(frameCache.frameCount)",
             "hits=\(scrubber.cachedFrameCount)",
             "overlay=" + (scrubber.lastOverlayTime.map { String(format: "%.2f", $0) } ?? "-"),
+            // 1.3：画中画支不支持（没按钮就是 0）、现在能不能开、开过几次
+            "pip=" + (pipController == nil ? "unsupported" : (pipActive ? "active" : "off")),
+            "pipPossible=" + (pipController?.isPictureInPicturePossible == true ? "1" : "0"),
+            "pipStarts=\(pipStartCount)",
         ]
         let text = parts.joined(separator: ";")
         // 内容没变就不重设
@@ -1009,4 +1230,52 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         }
     }
     #endif
+}
+
+
+// MARK: - 画中画的系统回调（都在主线程上来）
+
+extension PlayerViewController: AVPictureInPictureControllerDelegate {
+    nonisolated func pictureInPictureControllerWillStartPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        MainActor.assumeIsolated { self.pipWillStart() }
+    }
+
+    nonisolated func pictureInPictureControllerDidStartPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        MainActor.assumeIsolated { self.pipDidStart() }
+    }
+
+    nonisolated func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        failedToStartPictureInPictureWithError error: Error
+    ) {
+        MainActor.assumeIsolated { self.pipFailedToStart(error) }
+    }
+
+    nonisolated func pictureInPictureControllerDidStopPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        MainActor.assumeIsolated { self.pipDidStop() }
+    }
+
+    /// 小窗上点了「还原」：播放界面收起了就弹回来，没收起（自动小窗）就直接回去。
+    nonisolated func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+    ) {
+        MainActor.assumeIsolated {
+            self.presentAgain {
+                completionHandler(true)
+            }
+        }
+    }
+}
+
+/// 点按钮开小窗后播放界面收起了，这里留着它（播放器、小窗都挂在它身上），还原时再弹出来。
+@MainActor
+enum PictureInPictureKeeper {
+    static var hidden: PlayerViewController?
 }

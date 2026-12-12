@@ -35,8 +35,10 @@ final class ScrubFrameCache {
     private var supported = false
     /// 画面带处理（增亮、编辑过）时暂停缓存。
     private var compositionAttached = false
-    private var isEnabled: Bool { supported && !compositionAttached && !isShutDown }
+    private var isEnabled: Bool { supported && !compositionAttached && !isShutDown && !isSuspended }
     private var isShutDown = false
+    /// 1.3：画中画小窗播放时不缓存（播放界面看不见，用不上，还占内存）。
+    private var isSuspended = false
 
     private var budgetBytes: Int
     private var frameBytes = 720 * 405 * 3 / 2
@@ -139,6 +141,19 @@ final class ScrubFrameCache {
     func setPlaying(_ playing: Bool) {
         guard playing != isPlaying else { return }
         isPlaying = playing
+        updateCapture()
+        schedulePrefetch()
+    }
+
+    /// 1.3：画中画开始时暂停缓存并清空，结束后从 `position` 重新补。
+    func setSuspended(_ suspended: Bool, at position: Double) {
+        guard suspended != isSuspended else { return }
+        isSuspended = suspended
+        if suspended {
+            clear()
+        } else if position.isFinite {
+            anchor = position
+        }
         updateCapture()
         schedulePrefetch()
     }

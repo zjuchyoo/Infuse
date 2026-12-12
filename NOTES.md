@@ -52,7 +52,7 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/Home/` | 首页（`HomeView`：排序、「…」菜单、长按菜单、多选、添加文件夹、分享进来）、视频卡片（`VideoCard`、`ThumbnailView`）、`HomeSheets`（详细信息、已隐藏的视频、添加的文件夹） |
 | `App/Library/` | 视频来源：相册（`PhotoSource`）、Nyx 文件夹和添加的文件夹（`FolderSource`，书签存在 `AddedFolders`，Application Support/folders.json）、智能缩略图（`ThumbnailLoader`，缓存在 Caches/Thumbnails）、首页设置（`LibrarySettings`：排序、短片过滤、已隐藏）、详细信息（`VideoDetails`）、删除和分享进来（`VideoLibrary`） |
 | `App/Playback/` | 打开视频（`PlayerItemLoader`）、弹出播放界面（`PlayerLauncher`）、观看进度（`PlaybackStore`，存在 Application Support/playback.json） |
-| `App/Player/PlayerViewController.swift` | 播放界面（纯 UIKit）：手势、控制栏、续播、自动暂停、横竖屏、转圈 |
+| `App/Player/PlayerViewController.swift` | 播放界面（纯 UIKit）：手势、控制栏、续播、自动暂停、横竖屏、转圈、画中画（1.3，`PictureInPictureKeeper` 也在这个文件里） |
 | `App/Player/ScrubDriver.swift` | 拖动跳转：CADisplayLink（最高 120Hz）每帧问 Core 的 `ScrubCore` 要不要跳；跳转没完成时只追最新目标（QA1820） |
 | `App/Player/ScrubFrameCache.swift` | 1.2.1：往回拖用的已解码画面缓存（播放时用 `AVPlayerItemVideoOutput` 顺手存、暂停/拖动时 AVAssetReader 后台补齐当前位置之前的一段，`VTPixelTransferSession` 缩成长边 720 的 YUV 小图）；规则在 Core 的 `FrameCache.swift` |
 | `App/Player/Views/ScrubOverlayView.swift` | 1.2.1：往回拖时盖在视频上显示缓存小图的一层（`AVSampleBufferDisplayLayer`，按视频方向转） |
@@ -61,7 +61,7 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/Player/Views/` | 进度条（`SeekBar`，含精调）、拖动提示（`ScrubHUDView`）、亮度条、双击提示、控制栏、小胶囊 |
 | `App/Resources/Assets.xcassets` | 图标（1.1.3 起是「Nyx」斜体字标，源文件 `tools/icon/nyx-icon.svg`，做法写在文件开头；用户签名时会换成自己的图）、强调色、启动背景色 |
 | `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`FrameCache`（往回拖缓存的目录、先解哪段、内存满了扔哪些）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting`、`Library`（排序、短片过滤、重名、缩略图缓存名）、`Thumbnails`（挑封面：候选时间点和打分） |
-| `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条（`PlayerUITests`）；首页长按菜单、隐藏/恢复、排序、多选、短片过滤（`HomeUITests`）。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
+| `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条（`PlayerUITests`）；画中画（`PipUITests`，只能在 iPad 模拟器上跑，iPhone 上跳过）；首页长按菜单、隐藏/恢复、排序、多选、短片过滤（`HomeUITests`）。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
 | `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上 |
 | `release-notes/` | 每个版本的中文更新说明（发布 Release 时用） |
 
@@ -178,10 +178,27 @@ gh workflow run ui-tests.yml --ref <分支>
      藏起播放器画面，截图取色和测试视频那一秒的底色比（防黑屏、错位）。探针新加 `cache=张数;hits=换过几次缓存画面;overlay=最后盖上的时间`。
   5. 没做：增亮时也缓存（要用 `AVAssetReaderVideoCompositionOutput` 带上同一个 composition，强度一变就要重解）；双击 -10 秒用缓存。
 
+- 1.3（画中画，2026-12-12）：用户在「双指缩放 / 倍速选择 / 画中画」里只要画中画（另外两个觉得不实用）。
+  1. 做法：`AVPictureInPictureController(playerLayer:)` 挂在播放界面的 `AVPlayerLayer` 上（不换播放器，手势、增亮、往回拖缓存都不动），
+     `canStartPictureInPictureAutomaticallyFromInline = true`：播放中回桌面 / 切 App 自动变小窗。`project.yml` 加 `UIBackgroundModes: [audio]`（画中画必须）。
+  2. 小窗按钮（控制栏右上，横竖屏按钮左边，`player.pip`；设备不支持就藏起来，不能开时变灰）：点了先开始播放、开小窗，
+     小窗起来后收起播放界面回首页（`hideForPictureInPicture`，iPhone 转回首页方向，记下原方向）。收起后播放界面由 `PictureInPictureKeeper.hidden` 留着。
+  3. 还原：小窗上点「还原」（`restoreUserInterfaceForPictureInPictureStop`）或在首页再点同一个视频（`PlayerLauncher` → `restoreFromPictureInPicture`）
+     都把同一个播放界面弹回来，进度接着走；点别的视频先 `close()` 关掉小窗再开新的。播放界面没收起时（自动小窗），用户直接点开 Nyx（`didBecomeActive`）就关掉小窗。
+     小窗上点叉而播放界面收起着：整个 `close()`（存进度）。`close()` 在没被弹出时不调 `dismiss`，直接收尾。
+  4. 和原有功能：切后台时恢复屏幕亮度、存进度，小窗在播就不暂停；自动小窗有时比「进后台」通知晚到，所以等 1.2 秒，小窗没起来再暂停（播放中有后台音频，不会被挂起）。
+     小窗上点播放 / 暂停：监听 `player.rate` 同步 `wantsToPlay` 和按钮。小窗期间往回拖缓存停用并清空（`ScrubFrameCache.setSuspended`），结束后从当前位置重新补。
+     增亮（`videoComposition`）在小窗里照样生效。拔耳机、来电照旧暂停。
+  5. 测试：iPhone 模拟器不支持画中画（探针 `pip=unsupported`），新加的 `PipUITests` 两个在 iPhone 上自动跳过；
+     在 iPad 模拟器（iPad Pro 11-inch (M5)）上都过了（run 48966140113）：回桌面 4 秒再回来，`pipStarts=1`、一直在播、进度往前走、回来后小窗自动关；
+     点小窗按钮 → 播放界面收起 → 首页再点同一个视频 → 弹回、接着播、进度接上。小窗刚起来时模拟器截图会卡 2 分钟报错，测试里那一步不截图。
+     探针新加 `pip=unsupported/off/active;pipPossible=0/1;pipStarts=次数`。当时是在 1.3 分支上临时给 `ui-tests.yml` 加了选 iPad 的选项跑的，合并前改回了 main 的版本，免得和首页美化分支（`claude/nyx-home-look`，它也加了 `device` 选项）冲突；那个分支合并后用 `-f inputs[device]=ipad` 就能测画中画。
+  6. 没做：锁屏和控制中心里的「正在播放」信息、耳机线控（没接 `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`）。
+
 ### 接下来
 
 - 等用户试 1.2.1 往回滑的手感（特别是滑的时候画面会糊一点、手机竖拍的视频方向对不对），以及 1.2 首页（封面、分享进来、添加文件夹）。
-- 1.3：音轨和字幕选择、章节刻度、双指缩放、iPad 多列。
+- 以后可以做：音轨和字幕选择、章节刻度、双指缩放、倍速选择、iPad 多列（1.3 只做了画中画，用户说双指缩放和倍速不太实用）。
 
 ## 注意事项 / 踩过的坑
 
