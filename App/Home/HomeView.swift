@@ -20,6 +20,11 @@ struct HomeView: View {
     /// 多选的状态放在一个对象里（不用 @State）：长按菜单、卡片、底栏的点击都改同一份，不会各改各的。
     @StateObject private var picking = SelectionModel()
     @State private var detailItem: VideoItem?
+    // 1.3.2「重选缩略图」
+    @State private var thumbnailItem: VideoItem?
+    /// 播放界面开着时回到前台，没刷新清单，等关掉播放界面再刷
+    @State private var reloadAfterPlayer = false
+    @ObservedObject private var choices = ThumbnailChoices.shared
     @State private var deleteTargets: [VideoItem] = []
     @State private var showDeleteConfirm = false
     @State private var showHidden = false
@@ -74,9 +79,19 @@ struct HomeView: View {
         }
         .task { await library.reload() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
+            guard phase == .active else { return }
+            // 1.3.2：播放界面开着时（比如下拉控制中心再回来）先不刷新清单：刷新会让首页把全部视频重排一遍，
+            // 视频多了会卡住正在拖的进度条。等播放界面关掉再刷。
+            if PlayerScreen.isShowing {
+                reloadAfterPlayer = true
+            } else {
                 Task { await library.reload() }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: PlayerScreen.didHide)) { _ in
+            guard reloadAfterPlayer else { return }
+            reloadAfterPlayer = false
+            Task { await library.reload() }
         }
         .task(id: opening?.id) {
             // 本机视频一般瞬间就能打开；超过 0.3 秒才显示「正在打开」，避免闪一下。
@@ -110,6 +125,9 @@ struct HomeView: View {
         }
         .sheet(item: $detailItem) { item in
             VideoDetailView(item: item)
+        }
+        .sheet(item: $thumbnailItem) { item in
+            ThumbnailChoiceView(item: item)
         }
         .sheet(isPresented: $showHidden) {
             HiddenVideosView()
@@ -177,12 +195,18 @@ struct HomeView: View {
                     detailItem = item
                 }
                 Divider()
+                // 1.3.2：用户要求放在「删除」旁边
+                Button("重选缩略图", systemImage: "photo.on.rectangle.angled") {
+                    thumbnailItem = item
+                }
                 Button("删除", systemImage: "trash", role: .destructive) {
                     askDelete([item])
                 }
             }
             // 界面自动测试按画面尺寸找视频（用户看不到）
             .accessibilityIdentifier("video:\(item.pixelWidth)x\(item.pixelHeight)")
+            // 自己选过封面的，界面自动测试能读到「自选封面 第几秒」
+            .accessibilityValue(choices.chosenSeconds(for: item).map { String(format: "自选封面 %.3f", $0) } ?? "")
         }
     }
 
@@ -733,7 +757,7 @@ private struct NoticeCard: View {
 }
 
 /// 胶囊形的小按钮（多选时的「全选」「完成」）
-private struct CapsuleButtonStyle: ButtonStyle {
+struct CapsuleButtonStyle: ButtonStyle {
     var prominent = false
 
     func makeBody(configuration: Configuration) -> some View {

@@ -135,12 +135,21 @@ enum ThumbnailKey {
     static let version = "v2"
 
     static func fileName(id: String, size: Int64, duration: Double) -> String {
-        let text = "\(version)|\(id)|\(size)|\(Int((duration * 10).rounded()))"
+        hash("\(version)|\(id)|\(size)|\(Int((duration * 10).rounded()))") + ".jpg"
+    }
+
+    /// 1.3.2：用户自己选的封面的文件名。和自动挑的分开，也不带 `version`：
+    /// 以后改自动挑选的算法（`version` 加一）时，用户选过的封面不能跟着丢。
+    static func choiceFileName(id: String, size: Int64, duration: Double) -> String {
+        "pick-" + hash("pick|\(id)|\(size)|\(Int((duration * 10).rounded()))") + ".jpg"
+    }
+
+    private static func hash(_ text: String) -> String {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in text.utf8 {
             hash ^= UInt64(byte)
             hash = hash &* 0x0000_0100_0000_01b3
         }
-        return String(hash, radix: 16) + ".jpg"
+        return String(hash, radix: 16)
     }
 }

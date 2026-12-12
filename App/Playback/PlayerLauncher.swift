@@ -42,3 +42,11 @@ enum PlayerLauncher {
         return top
     }
 }
+
+/// 1.3.2：播放界面是不是正盖在首页上（收成小窗时不算）。
+@MainActor
+enum PlayerScreen {
+    static var isShowing = false
+    /// 播放界面要消失了（关掉或收成小窗）
+    nonisolated static let didHide = Notification.Name("dev.local.infuse.playerDidHide")
+}

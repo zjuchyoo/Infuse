@@ -143,6 +143,7 @@ final class VideoLibrary: ObservableObject {
             for item in targets where removedIDs.contains(item.id) {
                 ThumbnailLoader.shared.forget(item)
             }
+            ThumbnailChoices.shared.forget(targets.filter { removedIDs.contains($0.id) })
             await reload()
         }
         return outcome

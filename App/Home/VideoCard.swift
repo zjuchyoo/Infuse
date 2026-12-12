@@ -83,6 +83,8 @@ struct ThumbnailView: View {
     var progress: Double?
     var unwatched = false
     @State private var image: UIImage?
+    /// 1.3.2：用户在「重选缩略图」里选了或恢复了，马上换图
+    @ObservedObject private var choices = ThumbnailChoices.shared
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: VideoCard.cornerRadius, style: .continuous)
@@ -153,8 +155,9 @@ struct ThumbnailView: View {
                     .fill(Color.black)
                     .shadow(color: .black.opacity(0.5), radius: 9, x: 0, y: 6)
             )
-            .task(id: item.id) {
+            .task(id: "\(item.id)|\(choices.chosenSeconds(for: item) ?? -1)") {
                 // 1.2 智能缩略图：挑好的直接用；还没挑的先放系统小图（相册视频），挑好再换上
+                // 1.3.2：用户自己选过的最优先（cached 里先看自己选的）
                 let loader = ThumbnailLoader.shared
                 if let cached = loader.cached(for: item) {
                     image = cached

@@ -13,7 +13,7 @@ final class HomeUITests: XCTestCase {
     func testLongPressMenuAndDetails() throws {
         let ui = AppDriver(test: self)
         ui.openLongPressMenu(on: AppDriver.landscapeVideo, expecting: "详细信息")
-        for title in ["多选", "不再显示", "详细信息", "删除"] {
+        for title in ["多选", "不再显示", "详细信息", "重选缩略图", "删除"] {
             if !ui.app.buttons[title].waitForExistence(timeout: 10) {
                 ui.screenshot("长按之后")
                 XCTFail("长按菜单里应该有「\(title)」")

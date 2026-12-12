@@ -237,6 +237,17 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         super.viewDidAppear(animated)
         // 有的系统版本在弹出动画期间不转：出现后再请求一次（已经是这个方向就什么也不做）
         applyOrientation()
+        // 1.3.2：播放界面盖住首页时，存进度不让首页跟着重算（视频多了会卡进度条）
+        PlayerScreen.isShowing = true
+        store.holdHomeUpdates(true)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        // 关掉或收成小窗：首页要露出来了，把这段时间存的进度、要刷新的清单补上
+        PlayerScreen.isShowing = false
+        store.holdHomeUpdates(false)
+        NotificationCenter.default.post(name: PlayerScreen.didHide, object: nil)
     }
 
     override func viewDidLayoutSubviews() {
@@ -465,7 +476,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         if controlsVisible, !scrubber.isScrubbing, !controls.seekBar.isDragging {
             refreshTimeDisplay()
         }
-        if wantsToPlay, CACurrentMediaTime() - lastSaveTime >= 5 {
+        // 1.3.2：手指正在拖（进度条或左右滑）时不存，松手后下一次再存，拖的时候主线程只管跟手
+        if wantsToPlay, !scrubber.isScrubbing, !controls.seekBar.isDragging, CACurrentMediaTime() - lastSaveTime >= 5 {
             saveProgress()
         }
     }
