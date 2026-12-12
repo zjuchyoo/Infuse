@@ -11,7 +11,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "1.2.1"
+    MARKETING_VERSION: "1.3"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
     SWIFT_STRICT_CONCURRENCY: minimal
@@ -76,6 +76,8 @@ targets:
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
             LSItemContentTypes: [public.movie]
+        # 1.3：画中画小窗在后台接着放声音和画面，需要「后台播放音频」
+        UIBackgroundModes: [audio]
         # iPhone 上允许 120Hz 刷新（拖动时用）
         CADisableMinimumFrameDurationOnPhone: true
         NSPhotoLibraryUsageDescription: Nyx 需要读取相册里的视频，才能在首页列出并播放它们；以后删除视频时也会用到这个权限。
