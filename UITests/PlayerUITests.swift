@@ -96,7 +96,8 @@ final class PlayerUITests: XCTestCase {
         let after = ui.probe()
         print("往回滑之后的探针：\(after)")
         let hits = Int(after["hits"] ?? "") ?? 0
-        XCTAssertGreaterThan(hits - hitsBefore, 3, "往回滑应该显示缓存里的画面（探针：\(after)）")
+        // 换几次画面取决于模拟器这次报了几个手指移动：2026-12-12 云端同一份 1.2.1 代码先是 5、后来一直是 3，所以门槛是 3
+        XCTAssertGreaterThanOrEqual(hits - hitsBefore, 3, "往回滑应该显示缓存里的画面（探针：\(after)）")
         guard let shown = Double(after["overlay"] ?? "") else {
             XCTFail("没有显示过缓存画面（探针：\(after)）")
             return

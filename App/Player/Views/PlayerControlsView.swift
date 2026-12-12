@@ -1,10 +1,12 @@
 import UIKit
 
-/// 控制栏：整屏 30% 的黑色遮罩；顶部「返回、标题、横竖屏切换」；中间「后退 10 秒、播放/暂停、前进 10 秒」；
+/// 控制栏：整屏 30% 的黑色遮罩；顶部「返回、标题、小窗播放（1.3）、横竖屏切换」；中间「后退 10 秒、播放/暂停、前进 10 秒」；
 /// 底部「当前时间、总时长、进度条」。空白处不接收触摸，点击、滑动会落到下面的手势层。
 final class PlayerControlsView: PassthroughView {
     let closeButton = UIButton(type: .system)
     let rotateButton = UIButton(type: .system)
+    /// 1.3：画中画（小窗播放）。设备不支持画中画时藏起来。
+    let pipButton = UIButton(type: .system)
     let backwardButton = UIButton(type: .system)
     let playButton = UIButton(type: .system)
     let forwardButton = UIButton(type: .system)
@@ -15,6 +17,8 @@ final class PlayerControlsView: PassthroughView {
     private let currentLabel = UILabel()
     private let durationLabel = UILabel()
     private let centerStack = PassthroughStackView()
+    /// 右上角：小窗按钮 + 横竖屏按钮（iPad 上横竖屏按钮藏起来，小窗按钮自动靠右）
+    private let topRightStack = PassthroughStackView()
 
     /// 转圈时把中间的按钮藏起来，免得叠在一起。
     var centerButtonsHidden = false {
@@ -28,6 +32,7 @@ final class PlayerControlsView: PassthroughView {
 
         Self.style(closeButton, symbol: "chevron.backward", pointSize: 20, label: "返回")
         Self.styleRotateButton(rotateButton)
+        Self.stylePipButton(pipButton)
         Self.style(backwardButton, symbol: "gobackward.10", pointSize: 28, label: "后退 10 秒")
         Self.style(playButton, symbol: "play.fill", pointSize: 32, label: "播放")
         Self.style(forwardButton, symbol: "goforward.10", pointSize: 28, label: "前进 10 秒")
@@ -36,6 +41,7 @@ final class PlayerControlsView: PassthroughView {
         // 界面自动测试用的名字（用户看不到）
         closeButton.accessibilityIdentifier = "player.close"
         rotateButton.accessibilityIdentifier = "player.rotate"
+        pipButton.accessibilityIdentifier = "player.pip"
         playButton.accessibilityIdentifier = "player.playPause"
         currentLabel.accessibilityIdentifier = "player.currentTime"
         seekBar.accessibilityIdentifier = "player.seekBar"
@@ -60,8 +66,14 @@ final class PlayerControlsView: PassthroughView {
         centerStack.alignment = .center
         centerStack.spacing = 44
 
+        topRightStack.addArrangedSubview(pipButton)
+        topRightStack.addArrangedSubview(rotateButton)
+        topRightStack.axis = .horizontal
+        topRightStack.alignment = .center
+        topRightStack.spacing = 10
+
         let views: [UIView] = [
-            scrim, closeButton, titleLabel, rotateButton, centerStack, currentLabel, durationLabel, seekBar,
+            scrim, closeButton, titleLabel, topRightStack, centerStack, currentLabel, durationLabel, seekBar,
         ]
         for view in views {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -80,12 +92,14 @@ final class PlayerControlsView: PassthroughView {
             closeButton.widthAnchor.constraint(equalToConstant: 44),
             closeButton.heightAnchor.constraint(equalToConstant: 44),
 
-            rotateButton.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
-            rotateButton.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
+            topRightStack.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+            topRightStack.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
             rotateButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
+            pipButton.widthAnchor.constraint(equalToConstant: 36),
+            pipButton.heightAnchor.constraint(equalToConstant: 34),
 
             titleLabel.leadingAnchor.constraint(equalTo: closeButton.trailingAnchor, constant: 4),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: rotateButton.leadingAnchor, constant: -8),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: topRightStack.leadingAnchor, constant: -8),
             titleLabel.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
 
             centerStack.centerXAnchor.constraint(equalTo: centerXAnchor),
@@ -152,6 +166,21 @@ final class PlayerControlsView: PassthroughView {
         config.title = "横屏"
         button.configuration = config
         button.accessibilityLabel = "切换到横屏"
+    }
+
+    /// 小窗按钮：和横竖屏按钮一样的半透明圆胶囊，只有图标。
+    private static func stylePipButton(_ button: UIButton) {
+        var config = UIButton.Configuration.filled()
+        config.cornerStyle = .capsule
+        config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.45)
+        config.baseForegroundColor = .white
+        config.image = UIImage(
+            systemName: "pip.enter",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+        )
+        config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 8, bottom: 7, trailing: 8)
+        button.configuration = config
+        button.accessibilityLabel = "小窗播放"
     }
 
     private static func style(_ button: UIButton, symbol: String, pointSize: CGFloat, label: String) {
