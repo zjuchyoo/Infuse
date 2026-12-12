@@ -22,6 +22,8 @@ struct HomeView: View {
     @State private var detailItem: VideoItem?
     // 1.3.2「重选缩略图」
     @State private var thumbnailItem: VideoItem?
+    /// 播放界面开着时回到前台，没刷新清单，等关掉播放界面再刷
+    @State private var reloadAfterPlayer = false
     @ObservedObject private var choices = ThumbnailChoices.shared
     @State private var deleteTargets: [VideoItem] = []
     @State private var showDeleteConfirm = false
@@ -77,9 +79,19 @@ struct HomeView: View {
         }
         .task { await library.reload() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
+            guard phase == .active else { return }
+            // 1.3.2：播放界面开着时（比如下拉控制中心再回来）先不刷新清单：刷新会让首页把全部视频重排一遍，
+            // 视频多了会卡住正在拖的进度条。等播放界面关掉再刷。
+            if PlayerScreen.isShowing {
+                reloadAfterPlayer = true
+            } else {
                 Task { await library.reload() }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: PlayerScreen.didHide)) { _ in
+            guard reloadAfterPlayer else { return }
+            reloadAfterPlayer = false
+            Task { await library.reload() }
         }
         .task(id: opening?.id) {
             // 本机视频一般瞬间就能打开；超过 0.3 秒才显示「正在打开」，避免闪一下。

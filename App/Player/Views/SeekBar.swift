@@ -55,6 +55,12 @@ final class SeekBar: UIControl {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// 1.3.2：能按到的范围比看得见的条宽：上面多 14pt、下面多 8pt。
+    /// 进度条只有 32pt 高，手指按得稍微偏上（按在时间数字附近）以前完全没反应。
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.inset(by: UIEdgeInsets(top: -14, left: 0, bottom: -8, right: 0)).contains(point)
+    }
+
     override var intrinsicContentSize: CGSize {
         CGSize(width: UIView.noIntrinsicMetric, height: 32)
     }
