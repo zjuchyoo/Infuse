@@ -18,12 +18,23 @@ on:
         description: 只跑一部分（可不填），比如 InfuseUITests/HomeUITests
         type: string
         default: ""
+      device:
+        description: 用 iPhone 还是 iPad 模拟器
+        type: choice
+        default: iphone
+        options:
+          - iphone
+          - ipad
+      demo:
+        description: 多放几段演示视频（拍首页截图用，平时不用勾）
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ui-tests-${{ github.ref }}
+  group: ui-tests-${{ github.ref }}-${{ inputs.device }}
   cancel-in-progress: true
 
 jobs:
@@ -65,11 +76,15 @@ jobs:
       - name: 生成测试视频
         run: swift tools/make-test-videos.swift "$MEDIA"
 
+      - name: 生成演示视频（拍截图用）
+        if: inputs.demo
+        run: swift tools/make-demo-videos.swift "$RUNNER_TEMP/demo"
+
       # 模拟器第一次启动要好几分钟：先在后台启动，同时编译，编完再等它启动好
-      - name: 选一台 iPhone 模拟器，开始启动
+      - name: 选一台模拟器，开始启动
         run: |
           set -euo pipefail
-          UDID=$(xcrun simctl list devices available -j | python3 tools/pick-simulator.py)
+          UDID=$(xcrun simctl list devices available -j | python3 tools/pick-simulator.py "${{ inputs.device }}")
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           nohup xcrun simctl boot "$UDID" > "$RUNNER_TEMP/simctl-boot.log" 2>&1 &
 
@@ -108,6 +123,7 @@ jobs:
           DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)
           mkdir -p "$DATA/Documents"
           cp "$MEDIA/landscape.mp4" "$MEDIA/portrait.mp4" "$DATA/Documents/"
+          if [ -d "$RUNNER_TEMP/demo" ]; then cp "$RUNNER_TEMP/demo/"*.mp4 "$DATA/Documents/"; fi
           ls -l "$DATA/Documents"
           echo "准备完毕 $(date +%T)"
 

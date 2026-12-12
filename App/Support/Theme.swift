@@ -12,6 +12,71 @@ enum Palette {
     static let orangeDeep = Color(hex: 0xFF4D00)
     static let orangeLight = Color(hex: 0xFFA21A)
     static let danger = Color(hex: 0xFF453A)
+
+    // 1.3.1 首页美化
+    /// 卡片、按钮外面那圈很细的亮边
+    static let hairline = Color.white.opacity(0.08)
+    /// 夜空背景顶部那层带一点紫的深蓝
+    static let nightTop = Color(hex: 0x15131F)
+    /// 「未看」小标签上的深色字
+    static let chipText = Color(hex: 0x1A0E00)
+    /// 橙色渐变（进度条、小标签、月亮）
+    static let warmGradient = LinearGradient(
+        colors: [orangeDeep, orangeLight],
+        startPoint: .leading,
+        endPoint: .trailing
+    )
+}
+
+/// 1.3.1 首页背景：深色夜空。顶上一层很淡的紫蓝，右上角一点暖橙色的光，再撒几颗很淡的星星。
+/// 整体还是接近纯黑，不抢视频封面的颜色。
+struct NightBackground: View {
+    var body: some View {
+        ZStack {
+            Palette.background
+            LinearGradient(
+                colors: [Palette.nightTop, Palette.background],
+                startPoint: .top,
+                endPoint: UnitPoint(x: 0.5, y: 0.45)
+            )
+            RadialGradient(
+                colors: [Palette.orange.opacity(0.16), Palette.orange.opacity(0)],
+                center: UnitPoint(x: 0.92, y: -0.04),
+                startRadius: 0,
+                endRadius: 360
+            )
+            Starfield()
+                .mask(
+                    LinearGradient(
+                        colors: [.white, .white.opacity(0)],
+                        startPoint: .top,
+                        endPoint: UnitPoint(x: 0.5, y: 0.32)
+                    )
+                )
+        }
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
+    }
+}
+
+/// 固定位置的几十颗小星星（每次画的都一样，不闪不动）。
+private struct Starfield: View {
+    var body: some View {
+        Canvas { context, size in
+            var seed: UInt64 = 0x4E59_5821
+            func next() -> Double {
+                seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                return Double(seed >> 33) / Double(1 << 31)
+            }
+            for _ in 0..<46 {
+                let point = CGPoint(x: next() * size.width, y: next() * min(size.height, 360))
+                let radius = 0.5 + next() * 0.9
+                let alpha = 0.15 + next() * 0.4
+                let rect = CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)
+                context.fill(Path(ellipseIn: rect), with: .color(.white.opacity(alpha)))
+            }
+        }
+    }
 }
 
 extension Color {

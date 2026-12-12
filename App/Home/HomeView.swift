@@ -9,6 +9,7 @@ struct HomeView: View {
     @EnvironmentObject private var settings: LibrarySettings
     @EnvironmentObject private var folders: AddedFolders
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State private var opening: VideoItem?
     @State private var openToken = UUID()
@@ -27,12 +28,16 @@ struct HomeView: View {
     @State private var importingName: String?
     @State private var notice: Notice?
 
-    private let columns = [GridItem(.adaptive(minimum: 160), spacing: 12, alignment: .top)]
+    /// iPad 上卡片大一点、间距和两边留白也大一点
+    private var isWide: Bool { sizeClass == .regular }
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: isWide ? 230 : 160), spacing: isWide ? 20 : 14, alignment: .top)]
+    }
 
     var body: some View {
         let visible = library.arranged(settings: settings, playback: playback)
         ZStack {
-            Palette.background.ignoresSafeArea()
+            NightBackground()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -41,16 +46,16 @@ struct HomeView: View {
                     if visible.isEmpty {
                         if !library.isLoading { emptyState }
                     } else {
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: isWide ? 26 : 22) {
                             ForEach(visible) { item in
                                 card(for: item)
                             }
                         }
-                        .padding(.top, 16)
+                        .padding(.top, 18)
                     }
                     footer
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, isWide ? 28 : 16)
                 .padding(.bottom, 28)
             }
             .refreshable { await library.reload() }
@@ -157,7 +162,7 @@ struct HomeView: View {
                     unwatched: playback.isUnwatched(item.id)
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableCardStyle())
             .contextMenu {
                 Button("多选", systemImage: "checkmark.circle") {
                     // 等长按菜单完全收起再进入多选，免得收起动画里的点击落到别的地方
@@ -184,35 +189,63 @@ struct HomeView: View {
     // MARK: - 顶部
 
     private func header(visible: [VideoItem]) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(picking.isActive ? "选择视频" : "视频")
-                    .font(.system(size: 30, weight: .bold))
-                    .foregroundStyle(Palette.text)
-                Text(subtitle(visible: visible))
-                    .font(.system(size: 12))
-                    .foregroundStyle(Palette.muted)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Wordmark()
+                    Text(picking.isActive ? "选择视频" : "视频")
+                        .font(.system(size: 34, weight: .heavy))
+                        .foregroundStyle(Palette.text)
+                }
+                Spacer(minLength: 0)
+                if picking.isActive {
+                    Button(LibraryArrange.toggleAll(selected: picking.ids, visible: visible.map(\.id)).isEmpty ? "全不选" : "全选") {
+                        debugLog("all")
+                        picking.ids = LibraryArrange.toggleAll(selected: picking.ids, visible: visible.map(\.id))
+                    }
+                    .buttonStyle(CapsuleButtonStyle())
+                    .accessibilityIdentifier("home.selectAll")
+                    Button("完成") {
+                        stopSelecting()
+                    }
+                    .buttonStyle(CapsuleButtonStyle(prominent: true))
+                    .accessibilityIdentifier("home.selectDone")
+                } else {
+                    moreMenu
+                }
             }
-            Spacer(minLength: 0)
+            .padding(.top, 18)
+
             if picking.isActive {
-                Button(LibraryArrange.toggleAll(selected: picking.ids, visible: visible.map(\.id)).isEmpty ? "全不选" : "全选") {
-                    debugLog("all")
-                    picking.ids = LibraryArrange.toggleAll(selected: picking.ids, visible: visible.map(\.id))
-                }
-                .accessibilityIdentifier("home.selectAll")
-                Button("完成") {
-                    stopSelecting()
-                }
-                .fontWeight(.semibold)
-                .accessibilityIdentifier("home.selectDone")
+                Text(subtitle(visible: visible))
+                    .font(.system(size: 13))
+                    .foregroundStyle(Palette.muted)
+                    .padding(.top, 10)
             } else {
-                sortMenu
-                moreMenu
+                HStack(alignment: .center, spacing: 10) {
+                    sortMenu
+                    Spacer(minLength: 0)
+                    Text(countLine(visible: visible))
+                        .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Palette.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .padding(.top, 14)
+                Text(sourceLine)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.muted.opacity(0.85))
+                    .padding(.top, 10)
+                if let notShown = notShownLine {
+                    Label(notShown, systemImage: "eye.slash")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.muted.opacity(0.85))
+                        .padding(.top, 4)
+                }
             }
         }
         .font(.system(size: 16))
         .foregroundStyle(Palette.orange)
-        .padding(.top, 24)
         .padding(.bottom, 2)
     }
 
@@ -224,12 +257,38 @@ struct HomeView: View {
                 }
             }
         } label: {
-            Image(systemName: "arrow.up.arrow.down.circle")
-                .font(.system(size: 24))
-                .frame(width: 34, height: 34)
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Palette.orange)
+                Text(Self.sortChipTitle(settings.sortOrder))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(Palette.text)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Palette.muted)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background(Palette.surface.opacity(0.85), in: Capsule())
+            .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
+            .contentShape(Capsule())
         }
         .accessibilityLabel("排序")
+        .accessibilityValue(settings.sortOrder.title)
         .accessibilityIdentifier("home.sortMenu")
+    }
+
+    /// 排序小按钮上的短名字（菜单里还是完整名字）
+    private static func sortChipTitle(_ order: LibrarySortOrder) -> String {
+        switch order {
+        case .newest: return "最新添加"
+        case .oldest: return "最早添加"
+        case .name: return "按名称"
+        case .longest: return "时长最长"
+        case .largest: return "文件最大"
+        case .recentlyPlayed: return "最近播放"
+        }
     }
 
     private var moreMenu: some View {
@@ -260,9 +319,13 @@ struct HomeView: View {
             }
             .disabled(hiddenCount == 0)
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: 24))
-                .frame(width: 34, height: 34)
+            Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(Palette.text)
+                .frame(width: 38, height: 38)
+                .background(Palette.surface.opacity(0.85), in: Circle())
+                .overlay(Circle().strokeBorder(Palette.hairline, lineWidth: 1))
+                .contentShape(Circle())
         }
         .accessibilityLabel("更多")
         .accessibilityIdentifier("home.moreMenu")
@@ -278,18 +341,31 @@ struct HomeView: View {
         library.items.filter { settings.hiddenIDs.contains($0.id) }.count
     }
 
+    /// 多选时标题下面那行
     private func subtitle(visible: [VideoItem]) -> String {
+        "已选 \(picking.ids.count) 个 · 共 \(visible.count) 个"
+    }
+
+    /// 排序按钮右边：一共显示了几个
+    private func countLine(visible: [VideoItem]) -> String {
         if library.isLoading && library.items.isEmpty { return "正在读取…" }
-        if picking.isActive { return "已选 \(picking.ids.count) 个" }
-        var parts = ["\(visible.count) 个", "相册 \(library.photoCount) 个", "Nyx 文件夹 \(library.fileCount) 个"]
-        if !folders.folders.isEmpty { parts.append("添加的文件夹 \(library.folderCount) 个") }
-        var text = parts.joined(separator: " · ")
+        return "\(visible.count) 个视频"
+    }
+
+    /// 各个来源各有几个
+    private var sourceLine: String {
+        var parts = ["相册 \(library.photoCount)", "Nyx 文件夹 \(library.fileCount)"]
+        if !folders.folders.isEmpty { parts.append("添加的文件夹 \(library.folderCount)") }
+        return parts.joined(separator: "  ·  ")
+    }
+
+    /// 有没显示出来的视频时，说一声是哪些
+    private var notShownLine: String? {
         var notShown: [String] = []
         let shortCount = library.shortClipCount(settings: settings)
         if shortCount > 0 { notShown.append("\(shortCount) 个短片") }
         if hiddenCount > 0 { notShown.append("\(hiddenCount) 个已隐藏") }
-        if !notShown.isEmpty { text += "\n没显示：" + notShown.joined(separator: "、") }
-        return text
+        return notShown.isEmpty ? nil : "没显示：" + notShown.joined(separator: "、")
     }
 
     @ViewBuilder
@@ -315,30 +391,48 @@ struct HomeView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "film.stack")
-                .font(.system(size: 40))
-                .foregroundStyle(Palette.muted)
+        VStack(spacing: 14) {
+            MoonIllustration()
+                .padding(.bottom, 6)
             Text(library.items.isEmpty ? "还没有视频" : "视频都被隐藏了")
-                .font(.headline)
+                .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(Palette.text)
-            Text(library.items.isEmpty
-                ? "相册里的视频会自动出现。\n也可以把视频放进「文件」App →「我的 iPhone」→「Nyx」，再回来往下拉刷新；\n或者点右上角「…」→「添加文件夹」。"
-                : "点右上角「…」，可以找回「不再显示」的视频，或者改「实况和短片」的设置。")
-                .font(.footnote)
-                .foregroundStyle(Palette.muted)
-                .multilineTextAlignment(.center)
+            if library.items.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    EmptyHint(icon: "photo.on.rectangle", text: "相册里的视频会自动出现在这里。")
+                    EmptyHint(icon: "folder", text: "把视频放进「文件」App →「我的 iPhone」→「Nyx」，再回来往下拉刷新。")
+                    EmptyHint(icon: "folder.badge.plus", text: "或者点右上角「…」→「添加文件夹」。")
+                }
+                .padding(16)
+                .frame(maxWidth: 380, alignment: .leading)
+                .background(Palette.surface.opacity(0.7), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Palette.hairline, lineWidth: 1)
+                )
+                .padding(.top, 4)
+            } else {
+                Text("点右上角「…」，可以找回「不再显示」的视频，\n或者改「实况和短片」的设置。")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(Palette.muted)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(3)
+            }
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 80)
+        .padding(.top, 56)
     }
 
     private var footer: some View {
-        Text("Nyx \(AppInfo.version)（编译号 \(AppInfo.build)）")
-            .font(.system(size: 11))
-            .foregroundStyle(Palette.muted.opacity(0.7))
-            .frame(maxWidth: .infinity)
-            .padding(.top, 28)
+        HStack(spacing: 5) {
+            Image(systemName: "moon.stars.fill")
+                .font(.system(size: 10))
+            Text("Nyx \(AppInfo.version)（编译号 \(AppInfo.build)）")
+                .font(.system(size: 11))
+        }
+        .foregroundStyle(Palette.muted.opacity(0.6))
+        .frame(maxWidth: .infinity)
+        .padding(.top, 36)
     }
 
     // MARK: - 多选
@@ -415,7 +509,7 @@ struct HomeView: View {
         .padding(.vertical, 12)
         .background(.ultraThinMaterial)
         .overlay(alignment: .top) {
-            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5)
+            Rectangle().fill(Palette.hairline).frame(height: 0.5)
         }
     }
 
@@ -504,7 +598,12 @@ struct HomeView: View {
             }
             .padding(24)
             .frame(maxWidth: 340)
-            .background(Palette.surfaceHigh, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(Palette.surfaceHigh, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Palette.hairline, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.5), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
     }
@@ -554,7 +653,12 @@ struct HomeView: View {
             }
             .padding(24)
             .frame(maxWidth: 340)
-            .background(Palette.surfaceHigh, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(Palette.surfaceHigh, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Palette.hairline, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.5), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
     }
@@ -592,17 +696,141 @@ private struct NoticeCard: View {
     let action: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(message)
-                .font(.system(size: 13))
-                .foregroundStyle(Palette.text)
-            Button(actionTitle, action: action)
-                .font(.system(size: 13, weight: .semibold))
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "photo.badge.exclamationmark")
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Palette.orange)
+                .frame(width: 32, height: 32)
+                .background(Palette.orange.opacity(0.14), in: Circle())
+            VStack(alignment: .leading, spacing: 8) {
+                Text(message)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(actionTitle, action: action)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Palette.orange)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(Palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Palette.surface.opacity(0.85), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Palette.orange.opacity(0.25), lineWidth: 1)
+        )
+    }
+}
+
+/// 标题上面那行小字「NYX」（橙色渐变、字距拉开）
+private struct Wordmark: View {
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "moon.fill")
+                .font(.system(size: 10, weight: .bold))
+            Text("NYX")
+                .font(.system(size: 12, weight: .heavy))
+                .kerning(3)
+        }
+        .foregroundStyle(Palette.warmGradient)
+        .accessibilityHidden(true)
+    }
+}
+
+/// 胶囊形的小按钮（多选时的「全选」「完成」）
+private struct CapsuleButtonStyle: ButtonStyle {
+    var prominent = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(prominent ? Palette.chipText : Palette.text)
+            .padding(.horizontal, 14)
+            .frame(height: 34)
+            .background {
+                if prominent {
+                    Capsule().fill(Palette.warmGradient)
+                } else {
+                    Capsule().fill(Palette.surface.opacity(0.85))
+                    Capsule().strokeBorder(Palette.hairline, lineWidth: 1)
+                }
+            }
+            .opacity(configuration.isPressed ? 0.75 : 1)
+    }
+}
+
+/// 空白页的一行提示（左边小图标）
+private struct EmptyHint: View {
+    let icon: String
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Palette.orange)
+                .frame(width: 22, alignment: .center)
+                .padding(.top, 1)
+            Text(text)
+                .font(.system(size: 13.5))
+                .foregroundStyle(Palette.text.opacity(0.88))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// 空白页的插图：夜里一弯橙色的月亮，外面一圈淡淡的光，旁边几颗星星。用图形画的，不是图片。
+private struct MoonIllustration: View {
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [Palette.orange.opacity(0.22), Palette.orange.opacity(0)],
+                        center: .center,
+                        startRadius: 10,
+                        endRadius: 80
+                    )
+                )
+                .frame(width: 160, height: 160)
+            Circle()
+                .strokeBorder(Color.white.opacity(0.06), lineWidth: 1)
+                .frame(width: 112, height: 112)
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: [Palette.orangeLight, Palette.orangeDeep],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .frame(width: 58, height: 58)
+                .mask(
+                    ZStack {
+                        Rectangle()
+                        Circle()
+                            .frame(width: 50, height: 50)
+                            .offset(x: 17, y: -11)
+                            .blendMode(.destinationOut)
+                    }
+                    .compositingGroup()
+                )
+                .offset(x: -4, y: 2)
+            Image(systemName: "sparkle")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(Palette.text.opacity(0.85))
+                .offset(x: 34, y: -30)
+            Image(systemName: "sparkle")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(Palette.text.opacity(0.55))
+                .offset(x: 46, y: 6)
+            Image(systemName: "sparkle")
+                .font(.system(size: 7, weight: .bold))
+                .foregroundStyle(Palette.text.opacity(0.4))
+                .offset(x: -40, y: -26)
+        }
+        .frame(width: 160, height: 140)
+        .accessibilityHidden(true)
     }
 }
 
