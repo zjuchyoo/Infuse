@@ -20,6 +20,10 @@ final class HomeLookUITests: XCTestCase {
         }
         Thread.sleep(forTimeInterval: 1)
         let cards = ui.allCards()
+        // 平时的测试只有两段测试视频，拍出来没意义；只在放了演示视频时拍
+        if cards.count < 6 {
+            throw XCTSkip("没有演示视频，不拍首页截图")
+        }
         let second = cards.count > 1 ? cards.element(boundBy: 1).identifier : AppDriver.landscapeVideo
         let first = cards.element(boundBy: 0).identifier
 
