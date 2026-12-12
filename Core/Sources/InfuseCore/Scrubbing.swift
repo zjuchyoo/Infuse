@@ -12,6 +12,13 @@ struct SeekCommand: Equatable {
     let exact: Bool
 }
 
+/// 拖动时每一帧要做的事（1.2.1）：让播放器跳转，或者直接显示缓存里的一张画面（往回拖用，见 FrameCache.swift）。
+enum ScrubAction: Equatable {
+    case seek(SeekCommand)
+    /// 显示缓存里这个时间的画面，播放器不动。
+    case showCached(Double)
+}
+
 /// 拖动方向（精确跳转的耗时分方向量：往前、往后费力程度差很多）。
 enum ScrubDirection: Equatable {
     case forward
@@ -162,6 +169,10 @@ struct ScrubVelocityTracker {
 /// - 刚做过精确跳转、手指移动不到一帧的距离：画面不会变，不发；
 /// - 手停下 90 毫秒：补一次精确跳转，落到手指下准确的那一帧；
 /// - 松手：如有需要再做最后一次精确跳转。
+///
+/// 1.2.1 起：往回拖时，手指下的位置附近有缓存的画面就直接显示缓存（`ScrubAction.showCached`），不让播放器跳；
+/// 一旦开始显示缓存，往前拖回来也接着用缓存（播放器还停在原处，从那里跳是冷启动，慢）。
+/// 缓存没覆盖到的地方照旧让播放器跳；手停下、松手时一定让播放器精确跳到手指下，跳好后 App 拿掉缓存画面。
 struct ScrubCore {
     static let settleDelay = 0.090
     static let defaultFrameDuration = 1.0 / 30.0
@@ -183,6 +194,12 @@ struct ScrubCore {
     private var velocity = ScrubVelocityTracker()
     /// 刚发出的精确跳转，完成后耗时记到哪个方向；nil：不记。
     private var measuring: ScrubDirection?
+    /// 开始拖动时画面停在哪（还没跳过时，用它判断手指是不是在往回拖）。
+    private var origin: Double?
+    /// 现在盖在画面上的是缓存里的画面（播放器没跟着跳）。
+    private(set) var showingCache = false
+    /// 正在显示的缓存画面的时间。
+    private(set) var lastShown: Double?
 
     /// 精确跳转一次要多久（秒）：往前 / 往后的实测值（还没测过时是默认的 30 / 100 毫秒）。
     var forwardSeekCost: Double { policy.forwardCost }
@@ -223,11 +240,12 @@ struct ScrubCore {
         }
     }
 
-    /// 开始拖动。`source` 决定门槛有没有上限（拖进度条有，左右滑没有）。
-    mutating func start(source: ScrubSource = .swipe) {
+    /// 开始拖动。`source` 决定门槛有没有上限（拖进度条有，左右滑没有）；`position`：现在画面停在哪。
+    mutating func start(source: ScrubSource = .swipe, from position: Double? = nil) {
         guard !isActive else { return }
         reset()
         policy.ceiling = source.exactCeiling
+        origin = position
         isActive = true
     }
 
@@ -240,31 +258,60 @@ struct ScrubCore {
         lastMoveTime = now
     }
 
-    /// 每个屏幕刷新帧调用一次；`seekInFlight` 表示上一次跳转还没完成。返回这一帧要发的跳转。
+    /// 每个屏幕刷新帧调用一次；`seekInFlight` 表示上一次跳转还没完成。返回这一帧要发的跳转（不用缓存）。
     mutating func frame(at now: Double, seekInFlight: Bool) -> SeekCommand? {
+        if case let .seek(command) = action(at: now, seekInFlight: seekInFlight, cache: nil) {
+            return command
+        }
+        return nil
+    }
+
+    /// 每个屏幕刷新帧调用一次，返回这一帧要做的事。
+    /// `cache`：问缓存「这个位置附近有没有画面」，有就返回那张画面的时间（nil：没有缓存可用）。
+    mutating func action(at now: Double, seekInFlight: Bool, cache: ((Double) -> Double?)?) -> ScrubAction? {
         guard isActive else { return nil }
         if let moveTime = lastMoveTime, now - moveTime >= Self.settleDelay {
-            // 手停下了：接下来从精确模式重新开始，并补一次精确跳转。
+            // 手停下了：接下来从精确模式重新开始，并补一次精确跳转（正在显示缓存时也一定要跳，换回清晰的原画）。
             lastMoveTime = nil
             policy.reset()
-            if lastSent != target || !lastSentExact {
+            if lastSent != target || !lastSentExact || showingCache {
                 pending = target
                 forceExact = true
             }
         }
-        guard !seekInFlight, let position = pending else { return nil }
-        if !forceExact, lastSentExact, let last = lastSent, abs(position - last) < frameDuration {
+        guard let position = pending else { return nil }
+        // 缓存画面不用等播放器：上一次跳转还没完成也能马上显示
+        if !forceExact, let cache, usesCache(for: position), let shown = cache(position) {
+            pending = nil
+            showingCache = true
+            lastShown = shown
+            return .showCached(shown)
+        }
+        guard !seekInFlight else { return nil }
+        if !forceExact, !showingCache, lastSentExact, let last = lastSent, abs(position - last) < frameDuration {
             pending = nil
             return nil
         }
-        let forward = lastSent.map { position >= $0 } ?? true
+        let reference = showingCache ? lastShown : lastSent
+        let forward = reference.map { position >= $0 } ?? true
         let exact = forceExact || policy.shouldSeekExactly(speed: velocity.speed(at: now), forward: forward)
-        measuring = Self.measuredDirection(exact: exact, position: position, lastSent: lastSent, lastSentExact: lastSentExact)
+        // 刚显示过缓存：播放器还停在老地方，这一跳是冷启动，不记耗时
+        measuring = showingCache
+            ? nil
+            : Self.measuredDirection(exact: exact, position: position, lastSent: lastSent, lastSentExact: lastSentExact)
+        showingCache = false
         pending = nil
         forceExact = false
         lastSent = position
         lastSentExact = exact
-        return SeekCommand(time: position, exact: exact)
+        return .seek(SeekCommand(time: position, exact: exact))
+    }
+
+    /// 这个位置要不要用缓存：已经在显示缓存了就接着用；否则只在往回拖时用（往前拖播放器自己就很快、而且是原画）。
+    private func usesCache(for position: Double) -> Bool {
+        if showingCache { return true }
+        guard let reference = lastSent ?? origin else { return false }
+        return position < reference - frameDuration / 2
     }
 
     /// 这一跳完成后，耗时记到哪个方向（规则见 `recordExactSeek`）。
@@ -278,7 +325,7 @@ struct ScrubCore {
     mutating func finish(at finalPosition: Double?) -> SeekCommand? {
         guard isActive else { return nil }
         var command: SeekCommand?
-        if let finalPosition, moved, lastSent != finalPosition || !lastSentExact {
+        if let finalPosition, moved, lastSent != finalPosition || !lastSentExact || showingCache {
             command = SeekCommand(time: finalPosition, exact: true)
         }
         reset()
@@ -295,6 +342,9 @@ struct ScrubCore {
         lastSentExact = true
         lastMoveTime = nil
         measuring = nil
+        origin = nil
+        showingCache = false
+        lastShown = nil
         policy.reset()
         velocity.reset()
     }

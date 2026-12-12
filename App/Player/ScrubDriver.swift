@@ -5,7 +5,9 @@ import QuartzCore
 /// - 拖动期间跟着屏幕刷新走（最高 120Hz），每帧最多跳一次；
 /// - 上一次跳转没完成就先不发，完成后直接追最新位置（Apple QA1820 的 chase-time 做法），
 ///   这样每次跳转都能真正把画面画出来，而不是一直被新的跳转打断；
-/// - 双击、±10 秒按钮、增亮后刷新画面这些单次跳转也走这里，同样只追最新目标。
+/// - 双击、±10 秒按钮、增亮后刷新画面这些单次跳转也走这里，同样只追最新目标；
+/// - 1.2.1：往回拖时手指下有缓存画面（ScrubFrameCache）就直接盖上缓存画面（ScrubOverlayView），播放器不跳；
+///   手停下 / 松手时播放器精确跳过去，跳好后拿掉缓存画面。
 @MainActor
 final class ScrubDriver: NSObject {
     private let player: AVPlayer
@@ -23,6 +25,18 @@ final class ScrubDriver: NSObject {
     /// 发出过多少次精确 / 关键帧跳转（界面测试的探针里显示）。
     private(set) var exactSeekCount = 0
     private(set) var keyFrameSeekCount = 0
+    /// 换过多少次缓存画面（界面测试的探针里显示）。
+    private(set) var cachedFrameCount = 0
+
+    /// 往回拖用的画面缓存和显示它的那一层（没有就和 1.1.2 一样全靠播放器跳）。
+    weak var frameCache: ScrubFrameCache?
+    weak var overlay: ScrubOverlayView?
+    /// 现在盖在画面上的缓存画面的时间（nil：没盖）。
+    private(set) var overlayTime: Double?
+    /// 最后一次盖上的缓存画面的时间（界面测试用，拿掉后也不清）。
+    private(set) var lastOverlayTime: Double?
+    /// 界面测试让缓存画面留在屏幕上时调用（把下面的播放器画面藏起来，截图里只有缓存画面）。
+    var onOverlayKeptForTesting: (() -> Void)?
 
     /// 往前 / 往后精确跳转一次实测要多久（秒）。
     var forwardSeekCost: Double { core.forwardSeekCost }
@@ -64,7 +78,9 @@ final class ScrubDriver: NSObject {
         resumeAfterScrub = player.rate != 0
         if resumeAfterScrub { player.pause() }
         queued = nil
-        core.start(source: source)
+        let position = currentTime
+        core.start(source: source, from: position)
+        frameCache?.scrubbingBegan(at: position)
         let link = CADisplayLink(target: self, selector: #selector(step))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
@@ -75,6 +91,7 @@ final class ScrubDriver: NSObject {
         guard isScrubbing else { return }
         pendingTime = time
         core.scrub(to: time, at: CACurrentMediaTime())
+        frameCache?.anchorMoved(to: time)
     }
 
     /// 结束拖动并精确落到 `time`；`time` 为 nil 表示放弃，不再跳。
@@ -88,7 +105,9 @@ final class ScrubDriver: NSObject {
             send(command)
         } else if !seekInFlight {
             pendingTime = nil
+            hideOverlay()
         }
+        frameCache?.scrubbingEnded(at: time)
         if resumeAfterScrub { player.play() }
         resumeAfterScrub = false
     }
@@ -109,9 +128,37 @@ final class ScrubDriver: NSObject {
     // MARK: - 内部
 
     @objc private func step() {
-        if let command = core.frame(at: CACurrentMediaTime(), seekInFlight: seekInFlight) {
+        let cache = frameCache
+        let lookup: ((Double) -> Double?)? = cache.map { cache in { cache.nearestTime(to: $0) } }
+        switch core.action(at: CACurrentMediaTime(), seekInFlight: seekInFlight, cache: lookup) {
+        case let .seek(command):
             send(command)
+        case let .showCached(time):
+            showCached(time)
+        case nil:
+            break
         }
+    }
+
+    private func showCached(_ time: Double) {
+        guard time != overlayTime, let overlay, let frame = frameCache?.frame(near: time) else { return }
+        overlay.show(frame.buffer)
+        overlayTime = frame.time
+        lastOverlayTime = frame.time
+        cachedFrameCount += 1
+    }
+
+    private func hideOverlay() {
+        guard overlayTime != nil else { return }
+        overlayTime = nil
+        #if DEBUG
+        // 界面测试：松手后让缓存画面留在屏幕上，盖住播放器画面，好截图看缓存画面对不对（正式安装包里没有）
+        if ProcessInfo.processInfo.arguments.contains("-uiTestingKeepScrubOverlay") {
+            onOverlayKeptForTesting?()
+            return
+        }
+        #endif
+        overlay?.hide()
     }
 
     private func send(_ command: SeekCommand) {
@@ -143,6 +190,10 @@ final class ScrubDriver: NSObject {
         if sentExact, finished {
             core.recordExactSeek(duration: CACurrentMediaTime() - sentAt)
         }
+        // 播放器已经画出跳到的那一帧：缓存画面（如果盖着、而且没在接着用缓存）可以拿掉了
+        if queued == nil, !core.showingCache {
+            hideOverlay()
+        }
         if let next = queued {
             queued = nil
             send(next)
@@ -151,6 +202,7 @@ final class ScrubDriver: NSObject {
             step()
         } else {
             pendingTime = nil
+            frameCache?.anchorMoved(to: currentTime)
         }
     }
 }
