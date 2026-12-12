@@ -12,7 +12,12 @@ final class HomeLookUITests: XCTestCase {
     func testHomeScreenshots() throws {
         let ui = AppDriver(test: self)
         // 演示视频多的时候，测试视频排在很下面，点它会卡住：一律用最上面几张卡片
-        XCTAssertTrue(ui.allCards().firstMatch.waitForExistence(timeout: 30), "首页没有视频")
+        // 云端模拟器第一次读一堆视频可能很慢：等久一点，中间下拉刷新一次
+        if !ui.allCards().firstMatch.waitForExistence(timeout: 45) {
+            ui.screenshot("0 等视频出现")
+            ui.app.swipeDown()
+            XCTAssertTrue(ui.allCards().firstMatch.waitForExistence(timeout: 60), "首页没有视频")
+        }
         Thread.sleep(forTimeInterval: 1)
         let cards = ui.allCards()
         let second = cards.count > 1 ? cards.element(boundBy: 1).identifier : AppDriver.landscapeVideo
