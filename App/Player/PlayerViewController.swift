@@ -379,6 +379,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             self, selector: #selector(willEnterForeground),
             name: UIApplication.willEnterForegroundNotification, object: nil
         )
+        center.addObserver(
+            self, selector: #selector(didBecomeActive),
+            name: UIApplication.didBecomeActiveNotification, object: nil
+        )
     }
 
     // MARK: - 播放器状态
@@ -666,6 +670,12 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         backgroundPauseTask = nil
         frameCache.anchorMoved(to: scrubber.currentTime)
         brightness.reapplyScreen(currentScreen)
+    }
+
+    /// 1.3：回桌面自动变了小窗，用户又直接点开 Nyx（播放界面还在）：关掉小窗，接着在大画面里播。
+    @objc private func didBecomeActive() {
+        guard !isClosing, pipActive, !pipHidden, presentingViewController != nil else { return }
+        pipController?.stopPictureInPicture()
     }
 
     // MARK: - 控制栏

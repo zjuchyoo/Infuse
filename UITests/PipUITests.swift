@@ -29,7 +29,7 @@ final class PipUITests: XCTestCase {
             print("点小窗按钮之后的探针：\(ui.probe())")
             throw XCTSkip("模拟器上点了小窗按钮，小窗没起来（播放界面没收起）")
         }
-        ui.screenshot("小窗在播、回到首页")
+        // 小窗刚起来时模拟器截图会卡住（等两分钟后报错），这里不截图
         Thread.sleep(forTimeInterval: 3)
 
         // 在首页再点同一个视频：应该弹回原来的播放界面，而且一直在播
@@ -56,7 +56,6 @@ final class PipUITests: XCTestCase {
 
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 4)
-        ui.screenshot("回到桌面以后")
         ui.app.activate()
 
         let probe = ui.app.staticTexts["player.probe"]
@@ -69,6 +68,9 @@ final class PipUITests: XCTestCase {
         let back = ui.waitForProbe("变过小窗，回来以后应该还在播", timeout: 8) { $0["playing"] == "1" }
         let pos = Double(back["pos"] ?? "") ?? -1
         XCTAssertGreaterThanOrEqual(pos, start + 3, "在后台应该接着播（回桌面时 \(start) 秒）")
+        // 直接点开 Nyx 回来：小窗关掉，在大画面里接着播
+        let closed = ui.waitForProbe("回到 Nyx 后小窗应该关掉", timeout: 10) { $0["pip"] == "off" }
+        XCTAssertEqual(closed["playing"], "1", "小窗关掉以后应该接着播")
     }
 
     /// 设备不支持画中画、或者等了一会儿还是开不了：跳过。
