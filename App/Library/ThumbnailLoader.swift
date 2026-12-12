@@ -6,6 +6,9 @@ import UIKit
 /// 用分最高的那帧当封面。挑好的图存在 Caches/Thumbnails 里，下次打开 App 直接用，不用再挑。
 ///
 /// 相册视频先显示系统自带的小图（马上就有），本机有原片的再换成挑出来的那帧；只在 iCloud 上的不下载，一直用系统小图。
+///
+/// 1.3.2：用户可以在长按菜单「重选缩略图」里自己选一张（`ThumbnailChoiceView`）。自己选的存在 Application Support/ChosenThumbnails
+/// （系统清缓存不会删），有就一直用它，不再自动挑。
 final class ThumbnailLoader: @unchecked Sendable {
     static let shared = ThumbnailLoader()
 
@@ -20,11 +23,20 @@ final class ThumbnailLoader: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }()
+    /// 1.3.2：用户自己选的封面。放 Application Support 而不是 Caches：系统空间紧张时会清 Caches，选好的不能丢。
+    let choiceFolder: URL = {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let url = support.appendingPathComponent("ChosenThumbnails", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
 
     // MARK: - 给首页用的
 
     /// 已经挑好的封面（内存或磁盘里有），没有就是 nil。很快，可以在显示卡片时先调。
+    /// 用户自己选过的优先。
     func cached(for item: VideoItem) -> UIImage? {
+        if let chosen = chosen(for: item) { return chosen }
         let key = cacheKey(item)
         if let image = cache.object(forKey: key as NSString) { return image }
         let url = folder.appendingPathComponent(key)
@@ -58,11 +70,57 @@ final class ThumbnailLoader: @unchecked Sendable {
         return image
     }
 
-    /// 视频删掉了：封面也删掉
+    /// 视频删掉了：封面也删掉（自己选的也删）
     func forget(_ item: VideoItem) {
         let key = cacheKey(item)
         cache.removeObject(forKey: key as NSString)
         try? FileManager.default.removeItem(at: folder.appendingPathComponent(key))
+        removeChoice(for: item)
+    }
+
+    // MARK: - 用户自己选的封面（1.3.2）
+
+    /// 用户自己选的封面，没选过是 nil。
+    func chosen(for item: VideoItem) -> UIImage? {
+        let key = item.choiceKey
+        if let image = cache.object(forKey: key as NSString) { return image }
+        guard let data = try? Data(contentsOf: choiceFolder.appendingPathComponent(key)),
+              let image = UIImage(data: data) else { return nil }
+        cache.setObject(image, forKey: key as NSString)
+        return image
+    }
+
+    /// 存下用户选的那张。存不进去（几乎不会）时返回 false。
+    @discardableResult
+    func saveChoice(_ image: UIImage, for item: VideoItem) -> Bool {
+        let key = item.choiceKey
+        guard let data = image.jpegData(compressionQuality: 0.85) else { return false }
+        do {
+            try data.write(to: choiceFolder.appendingPathComponent(key), options: .atomic)
+        } catch {
+            return false
+        }
+        cache.setObject(image, forKey: key as NSString)
+        return true
+    }
+
+    /// 不要自己选的了，回到自动挑的
+    func removeChoice(for item: VideoItem) {
+        let key = item.choiceKey
+        cache.removeObject(forKey: key as NSString)
+        try? FileManager.default.removeItem(at: choiceFolder.appendingPathComponent(key))
+    }
+
+    /// 打开视频准备截候选画面。只在 iCloud 上（本机没有原片）或读不了时返回 nil。
+    func choiceSession(for item: VideoItem) async -> ThumbnailChoiceSession? {
+        guard let asset = await asset(for: item) else { return nil }
+        var duration = item.duration
+        if duration <= 0, let loaded = try? await asset.load(.duration) {
+            let seconds = CMTimeGetSeconds(loaded)
+            if seconds.isFinite { duration = seconds }
+        }
+        guard duration > 0 else { return nil }
+        return ThumbnailChoiceSession(asset: asset, duration: duration, maximumSize: targetSize)
     }
 
     // MARK: - 挑帧
@@ -166,6 +224,40 @@ final class ThumbnailLoader: @unchecked Sendable {
                 continuation.resume(returning: image)
             }
         }
+    }
+}
+
+/// 「重选缩略图」截候选画面用：一个视频开一次，按时间点一张一张截。
+final class ThumbnailChoiceSession: @unchecked Sendable {
+    let duration: Double
+    private let generator: AVAssetImageGenerator
+
+    init(asset: AVAsset, duration: Double, maximumSize: CGSize) {
+        self.duration = duration
+        generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = maximumSize
+        // 允许取附近的关键帧（快很多），但最多差 1 秒，也不超过两张候选间隔的 1/4，免得几张都取成同一帧
+        let spacing = duration * 0.92 / 12
+        let tolerance = CMTime(seconds: max(min(1, spacing / 4), 0.04), preferredTimescale: 600)
+        generator.requestedTimeToleranceBefore = tolerance
+        generator.requestedTimeToleranceAfter = tolerance
+    }
+
+    /// 截一张。返回画面和它实际在第几秒（可能和要的差一点）。
+    func frame(at seconds: Double) async -> (image: UIImage, seconds: Double)? {
+        guard let result = try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)) else {
+            return nil
+        }
+        let actual = CMTimeGetSeconds(result.actualTime)
+        return (UIImage(cgImage: result.image), actual.isFinite ? actual : seconds)
+    }
+}
+
+extension VideoItem {
+    /// 用户自己选的封面的文件名（也是记住「选的是第几秒」用的编号）
+    var choiceKey: String {
+        ThumbnailKey.choiceFileName(id: id, size: fileSize, duration: duration)
     }
 }
 

@@ -88,6 +88,17 @@ final class LibraryTests: XCTestCase {
         XCTAssertNotEqual(a, ThumbnailKey.fileName(id: "file:b.mp4", size: 100, duration: 60))
         XCTAssertTrue(a.hasSuffix(".jpg"))
     }
+
+    /// 自己选的封面：和自动挑的文件名不一样，不跟着算法版本变
+    func testChoiceKey() {
+        let pick = ThumbnailKey.choiceFileName(id: "file:a.mp4", size: 100, duration: 60)
+        XCTAssertEqual(pick, ThumbnailKey.choiceFileName(id: "file:a.mp4", size: 100, duration: 60))
+        XCTAssertNotEqual(pick, ThumbnailKey.fileName(id: "file:a.mp4", size: 100, duration: 60))
+        XCTAssertNotEqual(pick, ThumbnailKey.choiceFileName(id: "file:b.mp4", size: 100, duration: 60))
+        XCTAssertTrue(pick.hasPrefix("pick-"))
+        XCTAssertTrue(pick.hasSuffix(".jpg"))
+        XCTAssertFalse(pick.contains(ThumbnailKey.version))
+    }
 }
 
 final class ThumbnailPickerTests: XCTestCase {
@@ -134,6 +145,36 @@ final class ThumbnailPickerTests: XCTestCase {
         XCTAssertEqual(short.last!, 3.4, accuracy: 0.001)
         XCTAssertEqual(ThumbnailPicker.candidateTimes(duration: 0), [1])
         XCTAssertEqual(ThumbnailPicker.candidateTimes(duration: 100, count: 1), [40])
+    }
+
+    func testChoiceTimesSpreadWideAndStayInside() {
+        let times = ThumbnailPicker.choiceTimes(duration: 1_200)
+        XCTAssertEqual(times.count, 12)
+        XCTAssertEqual(times, times.sorted())
+        XCTAssertGreaterThan(times.first!, 1_200 * 0.03)
+        XCTAssertLessThan(times.last!, 1_200 * 0.95)
+        // 每格正中间：第一张在 3% + 半格
+        XCTAssertEqual(times.first!, 1_200 * (0.03 + 0.92 / 24), accuracy: 0.001)
+        XCTAssertEqual(ThumbnailPicker.choiceTimes(duration: 0), [0])
+        // 很短的视频也不超出结尾
+        for seconds in ThumbnailPicker.choiceTimes(duration: 0.5, batch: 3) {
+            XCTAssertLessThanOrEqual(seconds, 0.5)
+            XCTAssertGreaterThanOrEqual(seconds, 0)
+        }
+    }
+
+    func testAnotherBatchGivesNewTimesAndCyclesBack() {
+        let batches = (0..<4).map { ThumbnailPicker.choiceTimes(duration: 600, batch: $0) }
+        let all = batches.flatMap { $0 }
+        // 4 批 48 个时间点各不相同
+        XCTAssertEqual(Set(all.map { Int(($0 * 100).rounded()) }).count, 48)
+        XCTAssertEqual(ThumbnailPicker.choiceTimes(duration: 600, batch: 4), batches[0])
+        XCTAssertEqual(ThumbnailPicker.choiceTimes(duration: 600, batch: -1), batches[3])
+    }
+
+    func testSameFrame() {
+        XCTAssertTrue(ThumbnailPicker.isSameFrame(10, 10.02))
+        XCTAssertFalse(ThumbnailPicker.isSameFrame(10, 10.1))
     }
 
     func testBlackAndWhiteFramesLose() {

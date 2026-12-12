@@ -17,6 +17,28 @@ enum ThumbnailPicker {
         }
     }
 
+    /// 1.3.2「重选缩略图」给用户挑的候选时间点（秒）。
+    ///
+    /// 比自动挑的范围宽（整段的 3%～95%），每批 `count` 张。第 0 批每张落在各自一格的正中间；
+    /// 「换一批」（`batch` 加一）把每张挪到格子里别的位置（前 1/4、后 1/4、最前、最后），取到上一批之间的画面。
+    /// 4 批之后从头再来。结果从小到大，不会超出视频长度。
+    static func choiceTimes(duration: Double, count: Int = 12, batch: Int = 0) -> [Double] {
+        guard duration.isFinite, duration > 0, count > 0 else { return [0] }
+        let start = 0.03, end = 0.95
+        let phases = [0.5, 0.25, 0.75, 0.0]
+        let phase = phases[((batch % phases.count) + phases.count) % phases.count]
+        let cell = (end - start) / Double(count)
+        let last = max(duration - 0.05, 0)
+        return (0..<count).map { index in
+            min(duration * (start + cell * (Double(index) + phase)), last)
+        }
+    }
+
+    /// 两张候选画面是不是同一帧（关键帧稀疏的视频，挨得近的时间点会取到同一帧，只显示一张）。
+    static func isSameFrame(_ a: Double, _ b: Double) -> Bool {
+        abs(a - b) < 0.04
+    }
+
     /// 一帧的各项指标（0～255 的亮度空间）。
     struct Metrics: Equatable {
         /// 平均亮度

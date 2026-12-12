@@ -20,6 +20,9 @@ struct HomeView: View {
     /// 多选的状态放在一个对象里（不用 @State）：长按菜单、卡片、底栏的点击都改同一份，不会各改各的。
     @StateObject private var picking = SelectionModel()
     @State private var detailItem: VideoItem?
+    // 1.3.2「重选缩略图」
+    @State private var thumbnailItem: VideoItem?
+    @ObservedObject private var choices = ThumbnailChoices.shared
     @State private var deleteTargets: [VideoItem] = []
     @State private var showDeleteConfirm = false
     @State private var showHidden = false
@@ -111,6 +114,9 @@ struct HomeView: View {
         .sheet(item: $detailItem) { item in
             VideoDetailView(item: item)
         }
+        .sheet(item: $thumbnailItem) { item in
+            ThumbnailChoiceView(item: item)
+        }
         .sheet(isPresented: $showHidden) {
             HiddenVideosView()
         }
@@ -177,12 +183,18 @@ struct HomeView: View {
                     detailItem = item
                 }
                 Divider()
+                // 1.3.2：用户要求放在「删除」旁边
+                Button("重选缩略图", systemImage: "photo.on.rectangle.angled") {
+                    thumbnailItem = item
+                }
                 Button("删除", systemImage: "trash", role: .destructive) {
                     askDelete([item])
                 }
             }
             // 界面自动测试按画面尺寸找视频（用户看不到）
             .accessibilityIdentifier("video:\(item.pixelWidth)x\(item.pixelHeight)")
+            // 自己选过封面的，界面自动测试能读到「自选封面 第几秒」
+            .accessibilityValue(choices.chosenSeconds(for: item).map { String(format: "自选封面 %.3f", $0) } ?? "")
         }
     }
 
@@ -733,7 +745,7 @@ private struct NoticeCard: View {
 }
 
 /// 胶囊形的小按钮（多选时的「全选」「完成」）
-private struct CapsuleButtonStyle: ButtonStyle {
+struct CapsuleButtonStyle: ButtonStyle {
     var prominent = false
 
     func makeBody(configuration: Configuration) -> some View {
