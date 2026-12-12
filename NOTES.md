@@ -192,7 +192,9 @@ gh workflow run ui-tests.yml --ref <分支>
   5. 测试：iPhone 模拟器不支持画中画（探针 `pip=unsupported`），新加的 `PipUITests` 两个在 iPhone 上自动跳过；
      在 iPad 模拟器（iPad Pro 11-inch (M5)）上都过了（run 48966140113）：回桌面 4 秒再回来，`pipStarts=1`、一直在播、进度往前走、回来后小窗自动关；
      点小窗按钮 → 播放界面收起 → 首页再点同一个视频 → 弹回、接着播、进度接上。小窗刚起来时模拟器截图会卡 2 分钟报错，测试里那一步不截图。
-     探针新加 `pip=unsupported/off/active;pipPossible=0/1;pipStarts=次数`。当时是在 1.3 分支上临时给 `ui-tests.yml` 加了选 iPad 的选项跑的，合并前改回了 main 的版本，免得和首页美化分支（`claude/nyx-home-look`，它也加了 `device` 选项）冲突；那个分支合并后用 `-f inputs[device]=ipad` 就能测画中画。
+     探针新加 `pip=unsupported/off/active;pipPossible=0/1;pipStarts=次数`。
+     原有的 `testBackwardSwipeShowsDecodedFrameCache` 这天在 1.3 分支和 main 上的 1.2.1 原版（run 48970817968）都是 `hits=3`（1.2.1 发布时是 5），
+     缓存画面照样盖上、位置也对，是云端模拟器这次报的手指移动少了，门槛从「多于 3」改成「至少 3」。当时是在 1.3 分支上临时给 `ui-tests.yml` 加了选 iPad 的选项跑的，合并前改回了 main 的版本，免得和首页美化分支（`claude/nyx-home-look`，它也加了 `device` 选项）冲突；那个分支合并后用 `-f inputs[device]=ipad` 就能测画中画。
   6. 没做：锁屏和控制中心里的「正在播放」信息、耳机线控（没接 `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`）。
 
 ### 接下来
