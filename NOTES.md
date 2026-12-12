@@ -178,7 +178,7 @@ gh workflow run ui-tests.yml --ref <分支>
      藏起播放器画面，截图取色和测试视频那一秒的底色比（防黑屏、错位）。探针新加 `cache=张数;hits=换过几次缓存画面;overlay=最后盖上的时间`。
   5. 没做：增亮时也缓存（要用 `AVAssetReaderVideoCompositionOutput` 带上同一个 composition，强度一变就要重解）；双击 -10 秒用缓存。
 
-- 1.3（画中画，2026-12-12）：用户在「双指缩放 / 倍速选择 / 画中画」里只要画中画（另外两个觉得不实用）。
+- 1.3（画中画，2026-12-12 发布，run 48970864489，编译号 15）：用户在「双指缩放 / 倍速选择 / 画中画」里只要画中画（另外两个觉得不实用）。
   1. 做法：`AVPictureInPictureController(playerLayer:)` 挂在播放界面的 `AVPlayerLayer` 上（不换播放器，手势、增亮、往回拖缓存都不动），
      `canStartPictureInPictureAutomaticallyFromInline = true`：播放中回桌面 / 切 App 自动变小窗。`project.yml` 加 `UIBackgroundModes: [audio]`（画中画必须）。
   2. 小窗按钮（控制栏右上，横竖屏按钮左边，`player.pip`；设备不支持就藏起来，不能开时变灰）：点了先开始播放、开小窗，
