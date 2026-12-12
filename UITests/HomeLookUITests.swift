@@ -42,8 +42,12 @@ final class HomeLookUITests: XCTestCase {
         ui.screenshot("4 长按菜单")
         ui.app.buttons["多选"].tap()
         ui.waitForSelectionCount(1)
-        ui.app.buttons.matching(identifier: AppDriver.portraitVideo).firstMatch.tap()
-        ui.waitForSelectionCount(2)
+        // 点最上面那张（演示视频多的时候，测试视频在下面看不到）
+        let top = ui.allCards().element(boundBy: 0)
+        if top.identifier != AppDriver.landscapeVideo {
+            top.tap()
+            ui.waitForSelectionCount(2)
+        }
         Thread.sleep(forTimeInterval: 0.6)
         ui.screenshot("5 多选")
 

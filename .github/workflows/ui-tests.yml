@@ -187,3 +187,61 @@ jobs:
           name: ui-test-results
           path: ${{ runner.temp }}/results
           retention-days: 14
+
+  # 拍了演示截图（demo）时，把截图存到分支 screens-<设备>，方便云端助手直接取（它下载不了产物）。
+  # 每次都覆盖成只有一次提交的新内容，不影响 main。
+  save-screens:
+    name: 把截图存到 screens 分支
+    needs: test
+    if: always() && inputs.demo
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: ui-test-results
+          path: results
+      - name: 按截图名字整理
+        run: |
+          set -euo pipefail
+          mkdir -p shots
+          python3 - <<'PY'
+          import json, os, re, shutil
+          src = "results/attachments"
+          names = {}
+          def walk(node):
+              if isinstance(node, dict):
+                  if "exportedFileName" in node and "suggestedHumanReadableName" in node:
+                      names[node["exportedFileName"]] = node["suggestedHumanReadableName"]
+                  for value in node.values():
+                      walk(value)
+              elif isinstance(node, list):
+                  for value in node:
+                      walk(value)
+          path = os.path.join(src, "manifest.json")
+          if os.path.exists(path):
+              walk(json.load(open(path)))
+          for file in sorted(os.listdir(src)) if os.path.isdir(src) else []:
+              if not file.lower().endswith(".png"):
+                  continue
+              name = names.get(file, file)
+              name = re.sub(r"_\d+_[0-9A-F-]{36}(?=\.png$)", "", name)
+              name = name.replace("/", "-")
+              shutil.copy(os.path.join(src, file), os.path.join("shots", name))
+          print("\n".join(sorted(os.listdir("shots"))))
+          PY
+      - name: 推到 screens 分支
+        env:
+          DEVICE: ${{ inputs.device }}
+          SOURCE: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd shots
+          git init -q
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git checkout -q -b "screens-$DEVICE"
+          git add -A
+          git commit -q -m "首页截图（$DEVICE，来自 $SOURCE，run ${{ github.run_id }}）"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" "screens-$DEVICE"
