@@ -54,11 +54,13 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/Playback/` | 打开视频（`PlayerItemLoader`）、弹出播放界面（`PlayerLauncher`）、观看进度（`PlaybackStore`，存在 Application Support/playback.json） |
 | `App/Player/PlayerViewController.swift` | 播放界面（纯 UIKit）：手势、控制栏、续播、自动暂停、横竖屏、转圈 |
 | `App/Player/ScrubDriver.swift` | 拖动跳转：CADisplayLink（最高 120Hz）每帧问 Core 的 `ScrubCore` 要不要跳；跳转没完成时只追最新目标（QA1820） |
+| `App/Player/ScrubFrameCache.swift` | 1.2.1：往回拖用的已解码画面缓存（播放时用 `AVPlayerItemVideoOutput` 顺手存、暂停/拖动时 AVAssetReader 后台补齐当前位置之前的一段，`VTPixelTransferSession` 缩成长边 720 的 YUV 小图）；规则在 Core 的 `FrameCache.swift` |
+| `App/Player/Views/ScrubOverlayView.swift` | 1.2.1：往回拖时盖在视频上显示缓存小图的一层（`AVSampleBufferDisplayLayer`，按视频方向转） |
 | `App/Player/KeyFrameProbe.swift` | 1.1.2：打开视频后在后台用 AVAssetReader（`outputSettings: nil`，不解码）读前 60 秒的样本，量关键帧间隔，交给 `ScrubDriver` |
 | `App/Player/BrightnessController.swift`、`BoostRenderer.swift` | 亮度 0～200%：屏幕亮度 + 画面增亮（`AVVideoComposition` + `CIColorCubeWithColorSpace`，颜色表由 Core 生成） |
 | `App/Player/Views/` | 进度条（`SeekBar`，含精调）、拖动提示（`ScrubHUDView`）、亮度条、双击提示、控制栏、小胶囊 |
 | `App/Resources/Assets.xcassets` | 图标（1.1.3 起是「Nyx」斜体字标，源文件 `tools/icon/nyx-icon.svg`，做法写在文件开头；用户签名时会换成自己的图）、强调色、启动背景色 |
-| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting`、`Library`（排序、短片过滤、重名、缩略图缓存名）、`Thumbnails`（挑封面：候选时间点和打分） |
+| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`FrameCache`（往回拖缓存的目录、先解哪段、内存满了扔哪些）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting`、`Library`（排序、短片过滤、重名、缩略图缓存名）、`Thumbnails`（挑封面：候选时间点和打分） |
 | `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条（`PlayerUITests`）；首页长按菜单、隐藏/恢复、排序、多选、短片过滤（`HomeUITests`）。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
 | `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上 |
 | `release-notes/` | 每个版本的中文更新说明（发布 Release 时用） |
@@ -155,9 +157,30 @@ gh workflow run ui-tests.yml --ref <分支>
      苹果芯片的 `macos-26` 快一倍，但刚装好后第一次打开首页要等很久（第一个测试 `testHideAndRestore` 两次都等不到视频），而且常排不上队；
      intel 上同一个测试能过。首页找不到视频时测试会把界面结构打进日志（「首页界面结构」）。
 
+- 1.2.1（往回滑更顺）：用户试 1.2 的反馈「已有的都没问题，往回滑比上一版好一些，但还是卡顿」。做了 1.1.2 第 5 条说的第二步。
+  1. 卡在哪：AVPlayer 往回的精确 seek 每次都从前一个关键帧重解（实验 85～125 毫秒），每秒最多 8～12 张，1.1.2 只是不再误走关键帧 seek。
+  2. 缓存（`ScrubFrameCache` + Core `ScrubFrameIndex` / `ScrubPrefetch`）：每秒视频存 15 张（`spacing` 1/15 秒），长边 720 的 420v 小图
+     （640×360 的片子不放大），内存上限 8GB 以上 200MB、3GB 以上 120MB、其余 60MB（`ProcessInfo.physicalMemory`），
+     约合当前位置之前 20 多秒（窗口 = 张数上限 × 间隔 × 0.85，最多 30 秒）。超了按离「锚点」（手指 / 播放位置）的距离扔，锚点之后的按两倍距离算、先扔。
+     来源两个：播放和拖动时 30Hz 的 CADisplayLink 从 `AVPlayerItemVideoOutput` 取播放器画出来的画面（不多解码）；
+     不在播放时（暂停、拖动中、松手后）用 AVAssetReader 在后台解锚点之前的空档，离锚点最近的先解，一段 2～8 秒（按关键帧间隔），
+     同一时间只解一段；锚点离开正在解的那段超过 1 秒就取消重来。解完还有空档的地方记下来不再解（片头之前、坏的片段）。
+     切到后台、内存警告时清空（内存警告后上限减半，最少 40MB）；画面挂上 `videoComposition`（亮度超过 100% 的增亮）时清空并停用，拿掉后恢复。
+     只缓存本机文件（`AVURLAsset` 且 `isFileURL`）。
+  3. 显示：`ScrubCore.action(at:seekInFlight:cache:)` 返回 `.seek` 或 `.showCached`。往回拖（比上次跳到的位置 / 开始拖动时的位置早）
+     而且手指下 `maxGap`（0.25 秒，低帧率视频 2.5 帧）以内有缓存画面时，不让播放器跳，`ScrubOverlayView` 盖上那张小图；
+     已经在显示缓存时往前拖回来也接着用缓存（播放器还停在老地方，从那跳是冷启动）。缓存不用等播放器的跳转完成。
+     走出缓存范围就照常让播放器跳，那一跳是冷启动、不记耗时；跳转完成、而且不在显示缓存时拿掉盖层。
+     手停 90 毫秒、松手时一定精确跳到手指下（正在显示缓存也跳），跳好后拿掉盖层，换回原画。往前拖不用缓存（快、而且是原画）。
+     盖层底色透明（小图还没画出来的那一刻透出播放器画面），拿掉时清掉最后一张（下次不闪旧画面）；视频带方向（`preferredTransform`）时盖层跟着转。
+  4. 测试：Core 新增 `FrameCacheTests` 23 个（共 108 个，Docker `swift:6.1-noble`）。界面测试加 `testBackwardSwipeShowsDecodedFrameCache`：
+     往前滑 → 等后台解好 ≥150 张 → 往回滑 → 探针 `hits=` 增加；启动参数 `-uiTestingKeepScrubOverlay`（Debug）让松手后盖层留着、
+     藏起播放器画面，截图取色和测试视频那一秒的底色比（防黑屏、错位）。探针新加 `cache=张数;hits=换过几次缓存画面;overlay=最后盖上的时间`。
+  5. 没做：增亮时也缓存（要用 `AVAssetReaderVideoCompositionOutput` 带上同一个 composition，强度一变就要重解）；双击 -10 秒用缓存。
+
 ### 接下来
 
-- 等用户试 1.2 首页（特别是封面挑得好不好、分享进来、添加文件夹），和 1.1.2 往回滑的手感。
+- 等用户试 1.2.1 往回滑的手感（特别是滑的时候画面会糊一点、手机竖拍的视频方向对不对），以及 1.2 首页（封面、分享进来、添加文件夹）。
 - 1.3：音轨和字幕选择、章节刻度、双指缩放、iPad 多列。
 
 ## 注意事项 / 踩过的坑
