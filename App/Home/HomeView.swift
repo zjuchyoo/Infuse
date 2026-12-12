@@ -192,11 +192,21 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Wordmark()
-                    Text(picking.isActive ? "选择视频" : "视频")
-                        .font(.system(size: 34, weight: .heavy))
-                        .foregroundStyle(Palette.text)
+                    if picking.isActive {
+                        Text("选择视频")
+                            .font(.system(size: 30, weight: .heavy))
+                            .foregroundStyle(Palette.text)
+                    } else {
+                        // 标题用 iPhone/iPad 自带的 Bodoni 斜体，像古典书籍的书名
+                        Text("Nyx")
+                            .font(.custom("BodoniSvtyTwoITCTT-BookIta", size: 46, relativeTo: .largeTitle))
+                            .foregroundStyle(Palette.text)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("home.title")
+                    }
                 }
+                // 两种标题高度不同，固定高度，进出多选时下面的内容不会跳
+                .frame(minHeight: 56, alignment: .leading)
                 Spacer(minLength: 0)
                 if picking.isActive {
                     Button(LibraryArrange.toggleAll(selected: picking.ids, visible: visible.map(\.id)).isEmpty ? "全不选" : "全选") {
@@ -719,21 +729,6 @@ private struct NoticeCard: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(Palette.orange.opacity(0.25), lineWidth: 1)
         )
-    }
-}
-
-/// 标题上面那行小字「NYX」（橙色渐变、字距拉开）
-private struct Wordmark: View {
-    var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "moon.fill")
-                .font(.system(size: 10, weight: .bold))
-            Text("NYX")
-                .font(.system(size: 12, weight: .heavy))
-                .kerning(3)
-        }
-        .foregroundStyle(Palette.warmGradient)
-        .accessibilityHidden(true)
     }
 }
 
