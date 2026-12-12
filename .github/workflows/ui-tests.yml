@@ -34,7 +34,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ui-tests-${{ github.ref }}-${{ inputs.device }}
+  group: ui-tests-${{ github.ref }}-${{ inputs.device }}-${{ inputs.demo }}
   cancel-in-progress: true
 
 jobs:
@@ -238,6 +238,7 @@ jobs:
         run: |
           set -euo pipefail
           cd shots
+          if [ -z "$(ls -A)" ]; then echo "没有截图"; exit 0; fi
           git init -q
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"

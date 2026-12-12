@@ -11,17 +11,22 @@ final class HomeLookUITests: XCTestCase {
     @MainActor
     func testHomeScreenshots() throws {
         let ui = AppDriver(test: self)
-        ui.waitForCard(AppDriver.landscapeVideo)
+        // 演示视频多的时候，测试视频排在很下面，点它会卡住：一律用最上面几张卡片
+        XCTAssertTrue(ui.allCards().firstMatch.waitForExistence(timeout: 30), "首页没有视频")
+        Thread.sleep(forTimeInterval: 1)
+        let cards = ui.allCards()
+        let second = cards.count > 1 ? cards.element(boundBy: 1).identifier : AppDriver.landscapeVideo
+        let first = cards.element(boundBy: 0).identifier
 
         // 先看一段，首页卡片上就有进度条
-        ui.openVideo(AppDriver.landscapeVideo)
+        ui.openVideo(second)
         ui.swipe(fromX: 0.2, toX: 0.8)
         Thread.sleep(forTimeInterval: 1)
         ui.swipe(fromX: 0.2, toX: 0.8)
         Thread.sleep(forTimeInterval: 1)
         ui.setControls(visible: true)
         ui.app.buttons["player.close"].tap()
-        ui.waitForHome("关掉播放后应该回到首页") { $0 == "orient=portrait" }
+        ui.waitForHome("关掉播放后应该回到首页", timeout: 15) { $0 == "orient=portrait" }
         Thread.sleep(forTimeInterval: 3) // 等封面挑好、换上
         ui.screenshot("1 首页")
 
@@ -37,15 +42,13 @@ final class HomeLookUITests: XCTestCase {
         ui.app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
         Thread.sleep(forTimeInterval: 1)
 
-        ui.openLongPressMenu(on: AppDriver.landscapeVideo, expecting: "详细信息")
+        ui.openLongPressMenu(on: second, expecting: "详细信息")
         Thread.sleep(forTimeInterval: 0.8)
         ui.screenshot("4 长按菜单")
         ui.app.buttons["多选"].tap()
         ui.waitForSelectionCount(1)
-        // 点最上面那张（演示视频多的时候，测试视频在下面看不到）
-        let top = ui.allCards().element(boundBy: 0)
-        if top.identifier != AppDriver.landscapeVideo {
-            top.tap()
+        if first != second {
+            ui.app.buttons.matching(identifier: first).firstMatch.tap()
             ui.waitForSelectionCount(2)
         }
         Thread.sleep(forTimeInterval: 0.6)
@@ -69,7 +72,7 @@ final class HomeLookUITests: XCTestCase {
                 restoreAll.tap()
             }
         }
-        ui.waitForCard(AppDriver.landscapeVideo)
+        _ = ui.allCards().firstMatch.waitForExistence(timeout: 15)
         XCUIDevice.shared.orientation = .landscapeLeft
         Thread.sleep(forTimeInterval: 2.5)
         ui.screenshot("7 横屏")
