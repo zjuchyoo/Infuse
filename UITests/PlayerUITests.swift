@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 /// 界面自动测试：在云端 Mac 的 iPhone 模拟器上真的去点、去滑，检查播放界面的手势和横竖屏。
 ///
@@ -70,6 +71,51 @@ final class PlayerUITests: XCTestCase {
         ui.swipe(fromX: 0.2, toX: 0.8)
         ui.waitForPosition("边播边往右滑，应该快进约 35 秒（起点 \(start) 秒）") { $0 >= start + 25 }
         ui.waitForProbe("松手后应该接着播放") { $0["playing"] == "1" }
+    }
+
+    /// 1.2.1：暂停后在后台解好当前位置之前的画面，往回拖时直接显示缓存画面（播放器不跳），松手后精确落到手指下。
+    /// 启动参数 -uiTestingKeepScrubOverlay（只在 Debug 编译生效）：松手后缓存画面留在屏幕上、藏起播放器画面，
+    /// 截图看缓存画面的颜色对不对（测试视频每秒换一种底色）。
+    @MainActor
+    func testBackwardSwipeShowsDecodedFrameCache() throws {
+        let ui = AppDriver(test: self, extraArguments: ["-uiTestingKeepScrubOverlay"])
+        ui.openVideo(AppDriver.portraitVideo)
+        ui.setControls(visible: false)
+        let start = ui.position()
+        ui.swipe(fromX: 0.2, toX: 0.8)
+        let forward = ui.waitForPosition("先往右滑快进约 35 秒（起点 \(start) 秒）") { $0 >= start + 25 }
+        // 暂停时后台解码：至少要有当前位置之前 10 秒（每秒 15 张）
+        let filled = ui.waitForProbe("暂停后应该在后台解好当前位置之前的画面", timeout: 40) {
+            (Int($0["cache"] ?? "") ?? 0) >= 150
+        }
+        print("缓存好以后的探针：\(filled)")
+        let hitsBefore = Int(filled["hits"] ?? "") ?? 0
+        ui.swipe(fromX: 0.7, toX: 0.5)
+        let back = ui.waitForPosition("往左滑应该快退约 12 秒（起点 \(forward) 秒）") { $0 <= forward - 8 && $0 >= forward - 16 }
+        Thread.sleep(forTimeInterval: 0.8) // 等时间提示淡出
+        let after = ui.probe()
+        print("往回滑之后的探针：\(after)")
+        let hits = Int(after["hits"] ?? "") ?? 0
+        XCTAssertGreaterThan(hits - hitsBefore, 3, "往回滑应该显示缓存里的画面（探针：\(after)）")
+        guard let shown = Double(after["overlay"] ?? "") else {
+            XCTFail("没有显示过缓存画面（探针：\(after)）")
+            return
+        }
+        XCTAssertEqual(shown, back, accuracy: 1, "最后盖上的缓存画面应该在手指下附近")
+        // 截图：屏幕上现在只有最后那张缓存画面，颜色要和测试视频那一秒的底色一样
+        let screenshot = XCUIScreen.main.screenshot()
+        ui.screenshot("往回滑后的缓存画面（\(shown) 秒）")
+        let expected = TestVideoPalette.colorIndex(at: shown)
+        let samples = [CGPoint(x: 0.25, y: 0.5), CGPoint(x: 0.75, y: 0.5), CGPoint(x: 0.5, y: 0.35)]
+        let seen = samples.compactMap { TestVideoPalette.nearestColorIndex(in: screenshot.image, at: $0) }
+        let fraction = shown - shown.rounded(.down)
+        var accepted: Set<Int> = [expected]
+        if fraction < 0.1 { accepted.insert((expected + TestVideoPalette.colors.count - 1) % TestVideoPalette.colors.count) }
+        if fraction > 0.9 { accepted.insert((expected + 1) % TestVideoPalette.colors.count) }
+        XCTAssertTrue(
+            seen.contains { accepted.contains($0) },
+            "缓存画面的颜色不对：\(shown) 秒应该是第 \(expected) 种底色，截图里看到的是 \(seen)（黑屏或画面错位）"
+        )
     }
 
     @MainActor
@@ -190,7 +236,8 @@ final class AppDriver {
     private let startPaused: Bool
 
     /// - Parameter startPaused: 打开视频后先不播（默认）。只有测「边播边滑」时传 false。
-    init(test: XCTestCase, startPaused: Bool = true) {
+    /// - Parameter extraArguments: 额外的启动参数（只在 Debug 编译生效的测试开关）。
+    init(test: XCTestCase, startPaused: Bool = true, extraArguments: [String] = []) {
         self.test = test
         self.startPaused = startPaused
         // 上一个测试可能停在横屏：先把模拟器摆回竖着
@@ -200,6 +247,7 @@ final class AppDriver {
         if startPaused {
             app.launchArguments += ["-uiTestingStartPaused"]
         }
+        app.launchArguments += extraArguments
         app.launch()
         allowPhotoAccessIfAsked()
     }
@@ -340,5 +388,50 @@ final class AppDriver {
         attachment.name = name
         attachment.lifetime = .keepAlways
         test.add(attachment)
+    }
+}
+
+/// 测试视频的底色（和 tools/make-test-videos.swift 一样）：第 n 秒用第 n % 6 种。
+enum TestVideoPalette {
+    static let colors: [(CGFloat, CGFloat, CGFloat)] = [
+        (0.85, 0.30, 0.10), (0.10, 0.45, 0.85), (0.20, 0.65, 0.30),
+        (0.65, 0.20, 0.65), (0.85, 0.75, 0.10), (0.30, 0.30, 0.35),
+    ]
+
+    static func colorIndex(at seconds: Double) -> Int {
+        Int((seconds + 0.001).rounded(.down)) % colors.count
+    }
+
+    /// 截图里 `point`（0～1 的相对位置）那一点最像哪种底色；太暗（黑屏）或太白（扫过的白条）返回 nil。
+    static func nearestColorIndex(in image: UIImage, at point: CGPoint) -> Int? {
+        guard let cgImage = image.cgImage else { return nil }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        guard let context = CGContext(
+            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        let x = CGFloat(cgImage.width) * point.x
+        let y = CGFloat(cgImage.height) * point.y
+        // 把整张图挪动，让要看的那一点正好落在 1×1 的画布上（画布原点在左下角）
+        context.draw(cgImage, in: CGRect(
+            x: -x, y: -(CGFloat(cgImage.height) - y),
+            width: CGFloat(cgImage.width), height: CGFloat(cgImage.height)
+        ))
+        let r = CGFloat(pixel[0]) / 255
+        let g = CGFloat(pixel[1]) / 255
+        let b = CGFloat(pixel[2]) / 255
+        print("截图取色 (\(point.x), \(point.y))：\(String(format: "%.2f %.2f %.2f", r, g, b))")
+        if max(r, g, b) < 0.08 || min(r, g, b) > 0.9 { return nil }
+        var best = 0
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for (index, color) in colors.enumerated() {
+            let distance = pow(color.0 - r, 2) + pow(color.1 - g, 2) + pow(color.2 - b, 2)
+            if distance < bestDistance {
+                best = index
+                bestDistance = distance
+            }
+        }
+        return bestDistance < 0.12 ? best : nil
     }
 }

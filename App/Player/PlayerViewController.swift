@@ -24,10 +24,13 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private let playerItem: AVPlayerItem
     private let player: AVPlayer
     private let scrubber: ScrubDriver
+    /// 往回拖用的已解码画面缓存（1.2.1）
+    private let frameCache: ScrubFrameCache
     private let brightness: BrightnessController
     private let store = PlaybackStore.shared
 
     private let playerView = PlayerLayerView()
+    private let scrubOverlay = ScrubOverlayView()
     private let doubleTapView = DoubleTapIndicatorView()
     private let scrubHUD = ScrubHUDView()
     private let brightnessHUD = BrightnessHUDView()
@@ -79,6 +82,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         let player = AVPlayer(playerItem: playerItem)
         self.player = player
         scrubber = ScrubDriver(player: player)
+        frameCache = ScrubFrameCache(playerItem: playerItem)
         brightness = BrightnessController(playerItem: playerItem)
         controls = PlayerControlsView(title: video.title)
         orientation = PlayerOrientation.initial(for: VideoShape(width: video.pixelWidth, height: video.pixelHeight))
@@ -98,6 +102,16 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         view.backgroundColor = .black
         player.actionAtItemEnd = .pause
         playerView.player = player
+        scrubber.frameCache = frameCache
+        scrubber.overlay = scrubOverlay
+        frameCache.onRotationKnown = { [weak self] rotation in
+            self?.scrubOverlay.rotation = rotation
+        }
+        #if DEBUG
+        scrubber.onOverlayKeptForTesting = { [weak self] in
+            self?.playerView.isHidden = true
+        }
+        #endif
 
         speedPill.alpha = 0
         toastPill.alpha = 0
@@ -106,7 +120,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         spinner.isUserInteractionEnabled = false
 
         let layers: [UIView] = [
-            playerView, doubleTapView, scrubHUD, brightnessHUD, speedPill, toastPill, spinner, controls,
+            playerView, scrubOverlay, doubleTapView, scrubHUD, brightnessHUD, speedPill, toastPill, spinner, controls,
         ]
         for layer in layers {
             layer.translatesAutoresizingMaskIntoConstraints = false
@@ -114,7 +128,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         }
         let safe = view.safeAreaLayoutGuide
         var constraints: [NSLayoutConstraint] = []
-        for fullScreen in [playerView, doubleTapView, scrubHUD, controls] as [UIView] {
+        for fullScreen in [playerView, scrubOverlay, doubleTapView, scrubHUD, controls] as [UIView] {
             constraints += [
                 fullScreen.leadingAnchor.constraint(equalTo: view.leadingAnchor),
                 fullScreen.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -299,8 +313,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
 
         player.publisher(for: \.timeControlStatus)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
+            .sink { [weak self] status in
                 self?.updateSpinner()
+                self?.frameCache.setPlaying(status == .playing)
             }
             .store(in: &cancellables)
 
@@ -366,6 +381,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             Task { [weak self] in
                 guard let fps = try? await videoTrack.load(.nominalFrameRate), fps > 1 else { return }
                 self?.scrubber.frameDuration = 1 / Double(fps)
+                self?.frameCache.frameDuration = 1 / Double(fps)
             }
             // 在后台量这个视频的关键帧间隔，左右滑时用它定「精确帧 / 关键帧」的门槛（读不了就按 5 秒估）
             let asset = playerItem.asset
@@ -374,6 +390,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
                 guard let self else { return }
                 if let interval {
                     self.scrubber.keyFrameInterval = interval
+                    self.frameCache.keyFrameInterval = interval
                 }
                 #if DEBUG
                 self.keyFrameProbeResult = interval.map { String(format: "%.2f", $0) } ?? "none"
@@ -381,6 +398,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             }
         }
 
+        // 往回拖用的缓存：播放时顺手存下画面，暂停 / 拖动时在后台补齐当前位置之前的一段
+        frameCache.prepare(duration: duration)
         if let resume = store.resumePosition(for: video.id), resume > 0, resume < duration - 1 {
             scrubber.seek(to: resume)
             showToast("从 \(TimeFormat.clock(resume)) 继续播放")
@@ -516,6 +535,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             self.timeObserver = nil
         }
         cancellables.removeAll()
+        frameCache.shutDown()
         NotificationCenter.default.removeObserver(self)
         for task in [hideControlsTask, spinnerTask, doubleTapResetTask, brightnessHideTask, toastTask] {
             task?.cancel()
@@ -578,6 +598,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     /// 切到后台：暂停、存进度、恢复原来的屏幕亮度。
     @objc private func didEnterBackground() {
         guard !isClosing else { return }
+        // 后台占着大块内存容易被系统关掉：往回拖的缓存先扔掉，回来再补
+        frameCache.clear()
         if wantsToPlay {
             pausePlayback()
         } else {
@@ -588,6 +610,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
 
     @objc private func willEnterForeground() {
         guard !isClosing else { return }
+        frameCache.anchorMoved(to: scrubber.currentTime)
         brightness.reapplyScreen(currentScreen)
     }
 
@@ -974,6 +997,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             "seeks=\(scrubber.exactSeekCount)/\(scrubber.keyFrameSeekCount)",
             "cost=" + String(format: "%.0f/%.0f", scrubber.forwardSeekCost * 1000, scrubber.backwardSeekCost * 1000),
             "gop=" + keyFrameProbeResult,
+            // 1.2.1：缓存里有几张画面、往回拖换过几次缓存画面、最后盖上的缓存画面的时间
+            "cache=\(frameCache.frameCount)",
+            "hits=\(scrubber.cachedFrameCount)",
+            "overlay=" + (scrubber.lastOverlayTime.map { String(format: "%.2f", $0) } ?? "-"),
         ]
         let text = parts.joined(separator: ";")
         // 内容没变就不重设
