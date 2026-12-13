@@ -229,6 +229,30 @@ final class FrameCacheTests: XCTestCase {
         XCTAssertFalse(seeks(run.actions).isEmpty)
     }
 
+    /// 1.3.4：关键帧稀疏的片子往前精确跳一次要几百毫秒（实测 160～380），缓存里有画面时往前拖也用缓存。
+    func testForwardDragUsesCacheWhenForwardSeeksAreSlow() {
+        var core = ScrubCore()
+        core.keyFrameInterval = 10
+        core.start(source: .swipe, from: 20)
+        // 先在缓存外面往前拖：每一跳都记成 0.3 秒
+        var time = 0.0
+        var position = 20.0
+        for _ in 0..<40 {
+            time += frame
+            position += 10 * frame
+            core.scrub(to: position, at: time)
+            if case .seek = core.action(at: time, seekInFlight: false, cache: nil) {
+                core.recordExactSeek(duration: 0.3)
+            }
+        }
+        XCTAssertGreaterThan(core.forwardSeekCost, ScrubCore.slowForwardCost)
+        _ = core.finish(at: position)
+        core.start(source: .swipe, from: 30)
+        let run = drag(&core, from: 30, speed: 10, frames: 30, cache: cache(20, 60))
+        XCTAssertTrue(seeks(run.actions).isEmpty, "往前跳得慢、缓存里又有：不该让播放器跳")
+        XCTAssertGreaterThanOrEqual(Set(shown(run.actions)).count, 10)
+    }
+
     func testWithoutStartPositionFirstMoveSeeks() {
         var core = ScrubCore()
         core.start(source: .swipe)

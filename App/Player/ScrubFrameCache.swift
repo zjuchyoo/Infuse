@@ -336,8 +336,10 @@ final class ScrubFrameCache {
     // MARK: - 后台补齐当前位置之前的一段
 
     private func schedulePrefetch() {
-        guard isEnabled, let track, !isPlaying else {
-            if isPlaying || !isEnabled {
+        // 1.3.4：播放中也补（以前只在暂停、拖动时补）。实测边播边快进后再往回滑，跳过去的地方一张缓存都没有，
+        // 只能让播放器往回精确跳，10 秒一个关键帧的片子一跳要 0.6～0.8 秒，画面像冻住。播放中限速、低优先级，不和播放抢。
+        guard isEnabled, let track else {
+            if !isEnabled {
                 stopJob()
             }
             return
@@ -370,6 +372,7 @@ final class ScrubFrameCache {
             range: range,
             existing: index.times(in: (range.lowerBound - 1)...(range.upperBound + 1)),
             urgent: isScrubbing,
+            paced: isPlaying && !isScrubbing,
             deliver: { [weak self] frames in
                 guard let self, token == self.generation else { return }
                 self.store(frames)
@@ -417,6 +420,9 @@ private final class DecodeJob: @unchecked Sendable {
     private let track: AVAssetTrack
     private let existing: [Double]
     private let urgent: Bool
+    /// 1.3.4：播放中开的：限速，每秒最多解 `pacedFramesPerSecond` 张，给播放让路。
+    private let paced: Bool
+    static let pacedFramesPerSecond = 90.0
     private let deliver: @MainActor ([DecodedFrame]) -> Void
     private let finish: @MainActor (DecodeJob) -> Void
     private let lock = NSLock()
@@ -443,6 +449,7 @@ private final class DecodeJob: @unchecked Sendable {
         range: ClosedRange<Double>,
         existing: [Double],
         urgent: Bool,
+        paced: Bool,
         deliver: @escaping @MainActor ([DecodedFrame]) -> Void,
         finish: @escaping @MainActor (DecodeJob) -> Void
     ) {
@@ -451,6 +458,7 @@ private final class DecodeJob: @unchecked Sendable {
         self.range = range
         self.existing = existing
         self.urgent = urgent
+        self.paced = paced
         self.deliver = deliver
         self.finish = finish
     }
@@ -510,6 +518,8 @@ private final class DecodeJob: @unchecked Sendable {
         var batch: [DecodedFrame] = []
         var batchStarted = CACurrentMediaTime()
         let deliver = self.deliver
+        let began = CACurrentMediaTime()
+        var decoded = 0
         func flush() {
             guard !batch.isEmpty else { return }
             let frames = batch
@@ -519,6 +529,11 @@ private final class DecodeJob: @unchecked Sendable {
             }
         }
         while !isCancelled, let sample = output.copyNextSampleBuffer() {
+            decoded += 1
+            if paced {
+                let ahead = Double(decoded) / Self.pacedFramesPerSecond - (CACurrentMediaTime() - began)
+                if ahead > 0.005 { Thread.sleep(forTimeInterval: ahead) }
+            }
             guard let source = CMSampleBufferGetImageBuffer(sample) else { continue }
             let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
             guard time.isFinite, time >= range.lowerBound - 0.5, time <= range.upperBound + 0.5 else { continue }

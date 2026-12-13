@@ -307,11 +307,18 @@ struct ScrubCore {
         return .seek(SeekCommand(time: position, exact: exact))
     }
 
-    /// 这个位置要不要用缓存：已经在显示缓存了就接着用；否则只在往回拖时用（往前拖播放器自己就很快、而且是原画）。
+    /// 1.3.4：往前精确跳一次实测超过这么久（秒），往前拖也用缓存画面。
+    /// 实测（模拟器、1280×720、10 秒一个关键帧）往前一跳 160～380 毫秒，每秒只换 4～6 张；缓存画面不用等。
+    /// 关键帧密的片子往前跳很快（实验里 9～13 毫秒），还是让播放器跳、显示原画。
+    static let slowForwardCost = 0.05
+
+    /// 这个位置要不要用缓存：已经在显示缓存了就接着用；往回拖用；
+    /// 往前拖只在播放器往前跳得慢时用（快的话播放器自己跳、而且是原画）。
     private func usesCache(for position: Double) -> Bool {
         if showingCache { return true }
         guard let reference = lastSent ?? origin else { return false }
-        return position < reference - frameDuration / 2
+        if position < reference - frameDuration / 2 { return true }
+        return position > reference + frameDuration / 2 && policy.forwardCost > Self.slowForwardCost
     }
 
     /// 这一跳完成后，耗时记到哪个方向（规则见 `recordExactSeek`）。
