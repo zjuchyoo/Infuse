@@ -89,7 +89,16 @@ private struct SwipeMeasure {
     func runPlaying() {
         var lines: [String?] = []
         _ = swipe("快进", 0.2, 0.55, speed: 1500, record: false)
-        Thread.sleep(forTimeInterval: 3)
+        // 快进落地后边播边看：当前位置之前 15 秒里攒了几张（只靠播放时顺手存的话，每播 1 秒多 15 张）
+        let landed = ui.probe()
+        Thread.sleep(forTimeInterval: 2)
+        let later = ui.probe()
+        let played = (Double(later["pos"] ?? "") ?? 0) - (Double(landed["pos"] ?? "") ?? 0)
+        let line = "快进落地后：\(landed["pos"] ?? "?") 秒时前 15 秒有 \(landed["behind"] ?? "-") 张，"
+            + "播了 \(String(format: "%.1f", played)) 秒后前 15 秒有 \(later["behind"] ?? "-") 张（只靠顺手存约 \(Int(played * 15)) 张）"
+        print("实测探针（\(name)）\(line)")
+        lines.append(line)
+        Thread.sleep(forTimeInterval: 1)
         lines.append(swipe("快进后播 3 秒再慢往回", 0.5, 0.3, speed: 150))
         Thread.sleep(forTimeInterval: 6)
         lines.append(swipe("播 6 秒后慢往回（刚看过的地方）", 0.5, 0.4, speed: 150))
