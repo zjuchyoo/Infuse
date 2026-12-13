@@ -65,7 +65,6 @@ final class ScrubFrameCache {
     private var job: DecodeJob?
     /// 1.3.3：已经叫停、但还没真正退出的那个解码。它退出前不开新的，同一时间最多一个解码在跑。
     private var stoppingJob: DecodeJob?
-    private var stoppingSince = 0.0
     /// 1.3.3：拖动中手指还在动（停下 0.25 秒才算停）：这时不开新的解码，免得手指每动一下就重开一个。
     private var fingerMoving = false
     private var fingerRestTask: Task<Void, Never>?
@@ -369,9 +368,7 @@ final class ScrubFrameCache {
         // 停掉的还没退出新的就开了，一秒能叠出几十个解码，和播放器抢解码器，进度条拖着画面跟不上、松手后半天才停好。
         // 现在：停掉的那个真正退出、手指停下、播放器跳完，三样都满足才开新的。
         guard stoppingJob == nil, !fingerMoving, !playerSeeking else {
-            prefetchNote = stoppingJob != nil
-                ? String(format: "stopping%.0fms,first%.0fms", (CACurrentMediaTime() - stoppingSince) * 1000, DecodeJob.lastFirstSampleMs)
-                : (fingerMoving ? "finger" : "seeking")
+            prefetchNote = stoppingJob != nil ? "stopping" : (fingerMoving ? "finger" : "seeking")
             return
         }
         guard let range = ScrubPrefetch.nextRange(
@@ -427,7 +424,6 @@ final class ScrubFrameCache {
         job.cancel()
         if stoppingJob == nil {
             stoppingJob = job
-            stoppingSince = CACurrentMediaTime()
         }
         self.job = nil
     }
@@ -491,18 +487,10 @@ private final class DecodeJob: @unchecked Sendable {
         return cancelled
     }
 
-    /// 1.3.4 实测：上一个解码从开始读到拿到第一张画面用了多久（毫秒）。
-    nonisolated(unsafe) static var lastFirstSampleMs = 0.0
-    private var reader: AVAssetReader?
-
     func cancel() {
         lock.lock()
         cancelled = true
-        let reader = self.reader
         lock.unlock()
-        // 1.3.4：关键画面隔得远时，读第一张前要先在里面默默解很多张，光设标记要等它解完才退出；
-        // 直接叫停读取，让它马上退出
-        reader?.cancelReading()
     }
 
     func start() {
@@ -535,19 +523,7 @@ private final class DecodeJob: @unchecked Sendable {
         let start = CMTime(seconds: max(range.lowerBound, 0), preferredTimescale: 600)
         let end = CMTime(seconds: range.upperBound + 0.02, preferredTimescale: 600)
         reader.timeRange = CMTimeRange(start: start, end: end)
-        lock.lock()
-        if cancelled {
-            lock.unlock()
-            return
-        }
-        self.reader = reader
-        lock.unlock()
-        defer {
-            lock.lock()
-            self.reader = nil
-            lock.unlock()
-        }
-        guard reader.startReading() else { return }
+        guard !isCancelled, reader.startReading() else { return }
         defer {
             if reader.status == .reading {
                 reader.cancelReading()
@@ -572,7 +548,6 @@ private final class DecodeJob: @unchecked Sendable {
         }
         while !isCancelled, let sample = output.copyNextSampleBuffer() {
             decoded += 1
-            if decoded == 1 { Self.lastFirstSampleMs = (CACurrentMediaTime() - began) * 1000 }
             if paced {
                 let ahead = Double(decoded) / Self.pacedFramesPerSecond - (CACurrentMediaTime() - began)
                 if ahead > 0.005 { Thread.sleep(forTimeInterval: ahead) }
