@@ -81,6 +81,8 @@ final class ScrubFrameCache {
     private(set) var jobsStarted = 0
     /// 同时在跑的后台解码最多有几个（界面测试的探针里显示）。
     var peakRunningJobs: Int { DecodeJob.peakRunning }
+    /// 1.3.4：现在有几个后台解码在跑（实测用）。
+    nonisolated static var runningJobs: Int { DecodeJob.runningNow }
     /// 画面要怎么转（视频文件里写的方向，比如手机竖着拍的）。
     private(set) var rotation: CGFloat = 0
     var onRotationKnown: ((CGFloat) -> Void)?
@@ -423,6 +425,12 @@ private final class DecodeJob: @unchecked Sendable {
     private static let countLock = NSLock()
     nonisolated(unsafe) private static var running = 0
     nonisolated(unsafe) private static var peak = 0
+    static var runningNow: Int {
+        countLock.lock()
+        defer { countLock.unlock() }
+        return running
+    }
+
     static var peakRunning: Int {
         countLock.lock()
         defer { countLock.unlock() }

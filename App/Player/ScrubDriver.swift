@@ -31,6 +31,12 @@ final class ScrubDriver: NSObject {
     private(set) var lastLandingMs: Double?
     private var landingStart: CFTimeInterval?
 
+    /// 1.3.4 实测：一次拖动里画面换得勤不勤、每次跳转要多久、往回有没有用上缓存（界面测试的探针里显示）。
+    private(set) var stats = ScrubStats()
+    private var lastTarget: Double = 0
+    private var sentBackward = false
+    private var sentWhileScrubbing = false
+
     /// 往回拖用的画面缓存和显示它的那一层（没有就和 1.1.2 一样全靠播放器跳）。
     weak var frameCache: ScrubFrameCache?
     weak var overlay: ScrubOverlayView?
@@ -84,6 +90,8 @@ final class ScrubDriver: NSObject {
         if resumeAfterScrub { player.pause() }
         queued = nil
         let position = currentTime
+        stats = ScrubStats(began: CACurrentMediaTime(), cacheFrames: frameCache?.frameCount ?? 0)
+        lastTarget = position
         core.start(source: source, from: position)
         frameCache?.scrubbingBegan(at: position)
         let link = CADisplayLink(target: self, selector: #selector(step))
@@ -95,6 +103,7 @@ final class ScrubDriver: NSObject {
     func scrub(to time: Double) {
         guard isScrubbing else { return }
         pendingTime = time
+        stats.fingerMoved()
         core.scrub(to: time, at: CACurrentMediaTime())
         frameCache?.anchorMoved(to: time)
     }
@@ -106,6 +115,7 @@ final class ScrubDriver: NSObject {
         displayLink?.invalidate()
         displayLink = nil
         landingStart = CACurrentMediaTime()
+        stats.end(at: landingStart ?? 0)
         if let command = core.finish(at: time) {
             pendingTime = command.time
             send(command)
@@ -136,6 +146,7 @@ final class ScrubDriver: NSObject {
     // MARK: - 内部
 
     @objc private func step() {
+        stats.observeJobs(ScrubFrameCache.runningJobs)
         let cache = frameCache
         let lookup: ((Double) -> Double?)? = cache.map { cache in { cache.nearestTime(to: $0) } }
         switch core.action(at: CACurrentMediaTime(), seekInFlight: seekInFlight, cache: lookup) {
@@ -154,6 +165,9 @@ final class ScrubDriver: NSObject {
         overlayTime = frame.time
         lastOverlayTime = frame.time
         cachedFrameCount += 1
+        if isScrubbing {
+            stats.changed(at: CACurrentMediaTime(), cached: true)
+        }
     }
 
     private func hideOverlay() {
@@ -175,6 +189,9 @@ final class ScrubDriver: NSObject {
         seekInFlight = true
         sentAt = CACurrentMediaTime()
         sentExact = command.exact
+        sentBackward = command.time < lastTarget
+        sentWhileScrubbing = isScrubbing
+        lastTarget = command.time
         if command.exact {
             exactSeekCount += 1
         } else {
@@ -199,6 +216,13 @@ final class ScrubDriver: NSObject {
         if sentExact, finished {
             core.recordExactSeek(duration: CACurrentMediaTime() - sentAt)
         }
+        if sentWhileScrubbing, finished {
+            let now = CACurrentMediaTime()
+            stats.seekDone(seconds: now - sentAt, exact: sentExact, backward: sentBackward)
+            if isScrubbing {
+                stats.changed(at: now, cached: false)
+            }
+        }
         // 播放器已经画出跳到的那一帧：缓存画面（如果盖着、而且没在接着用缓存）可以拿掉了
         if queued == nil, !core.showingCache {
             hideOverlay()
@@ -221,5 +245,78 @@ final class ScrubDriver: NSObject {
         if !seekInFlight {
             frameCache?.playerSeekEnded()
         }
+    }
+}
+
+/// 1.3.4 实测：一次拖动（手指按下到松手）里的数字。
+struct ScrubStats {
+    var began: CFTimeInterval = 0
+    /// 开始拖动时缓存里有几张画面
+    var cacheFrames = 0
+    private var lastChange: CFTimeInterval = 0
+    private var fingerMovedSinceChange = false
+    private var ended: CFTimeInterval?
+    /// 画面换了几次（播放器跳完 + 换缓存画面）、其中缓存画面几次
+    private(set) var changes = 0
+    private(set) var cachedChanges = 0
+    /// 手指在动、画面却最久多少秒没换
+    private(set) var maxGap: Double = 0
+    private var forward: [Double] = []
+    private var backward: [Double] = []
+    private var keyFrame: [Double] = []
+    /// 拖动中同时在跑的后台解码最多几个
+    private(set) var peakJobs = 0
+
+    init() {}
+
+    init(began: CFTimeInterval, cacheFrames: Int) {
+        self.began = began
+        self.cacheFrames = cacheFrames
+        lastChange = began
+    }
+
+    mutating func fingerMoved() {
+        fingerMovedSinceChange = true
+    }
+
+    mutating func changed(at time: CFTimeInterval, cached: Bool) {
+        if fingerMovedSinceChange {
+            maxGap = max(maxGap, time - lastChange)
+        }
+        lastChange = time
+        fingerMovedSinceChange = false
+        changes += 1
+        if cached { cachedChanges += 1 }
+    }
+
+    mutating func seekDone(seconds: Double, exact: Bool, backward isBackward: Bool) {
+        if !exact {
+            keyFrame.append(seconds)
+        } else if isBackward {
+            backward.append(seconds)
+        } else {
+            forward.append(seconds)
+        }
+    }
+
+    mutating func observeJobs(_ running: Int) {
+        peakJobs = max(peakJobs, running)
+    }
+
+    mutating func end(at time: CFTimeInterval) {
+        ended = time
+    }
+
+    /// 探针里的一行：t 拖了多少毫秒、c 画面换了几次（其中缓存几次）、g 手指在动时最久多少毫秒没换、
+    /// f / b / k 往前精确 / 往后精确 / 关键帧跳转「次数:平均毫秒:最长毫秒」、j 同时在跑的后台解码最多几个、m 开始时缓存几张。
+    var summary: String {
+        guard began > 0 else { return "-" }
+        func ms(_ value: Double) -> Int { Int((value * 1000).rounded()) }
+        func group(_ values: [Double]) -> String {
+            guard !values.isEmpty else { return "0" }
+            return "\(values.count):\(ms(values.reduce(0, +) / Double(values.count))):\(ms(values.max() ?? 0))"
+        }
+        let duration = (ended ?? CACurrentMediaTime()) - began
+        return "t\(ms(duration)) c\(changes)/\(cachedChanges) g\(ms(maxGap)) f\(group(forward)) b\(group(backward)) k\(group(keyFrame)) j\(peakJobs) m\(cacheFrames)"
     }
 }

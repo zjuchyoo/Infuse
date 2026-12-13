@@ -1,7 +1,8 @@
 // 生成界面自动测试用的两段视频（在云端 Mac 上运行）：
-//   swift tools/make-test-videos.swift <输出文件夹>
+//   swift tools/make-test-videos.swift <输出文件夹> [sparse]
 // - landscape.mp4：横屏 640×360，1 分 30 秒
 // - portrait.mp4：竖屏 360×640，1 分 20 秒
+// - 带 sparse 参数时只生成 sparse.mp4：横屏 1280×720，1 分 15 秒，10 秒才一个关键帧（像用户从外面下载的片子），实测左右滑用
 // 画面：每秒换一种底色，一条白色竖条每秒从左扫到右（拖动时能看出画面在变）。
 import AVFoundation
 import CoreGraphics
@@ -12,16 +13,21 @@ struct VideoSpec {
     let width: Int
     let height: Int
     let seconds: Int
+    var keyFrameSeconds = 2
+    var bitRate = 400_000
 }
 
 struct Failure: Error, CustomStringConvertible {
     let description: String
 }
 
-let specs = [
-    VideoSpec(name: "landscape", width: 640, height: 360, seconds: 90),
-    VideoSpec(name: "portrait", width: 360, height: 640, seconds: 80),
-]
+let sparseOnly = CommandLine.arguments.dropFirst(2).contains("sparse")
+let specs = sparseOnly
+    ? [VideoSpec(name: "sparse", width: 1280, height: 720, seconds: 75, keyFrameSeconds: 10, bitRate: 3_000_000)]
+    : [
+        VideoSpec(name: "landscape", width: 640, height: 360, seconds: 90),
+        VideoSpec(name: "portrait", width: 360, height: 640, seconds: 80),
+    ]
 
 let colors: [(CGFloat, CGFloat, CGFloat)] = [
     (0.85, 0.30, 0.10), (0.10, 0.45, 0.85), (0.20, 0.65, 0.30),
@@ -38,8 +44,10 @@ func makeVideo(_ spec: VideoSpec, in folder: URL) throws -> URL {
         AVVideoWidthKey: spec.width,
         AVVideoHeightKey: spec.height,
         AVVideoCompressionPropertiesKey: [
-            AVVideoAverageBitRateKey: 400_000,
-            AVVideoMaxKeyFrameIntervalKey: 60,
+            AVVideoAverageBitRateKey: spec.bitRate,
+            AVVideoMaxKeyFrameIntervalKey: spec.keyFrameSeconds * Int(fps),
+            AVVideoMaxKeyFrameIntervalDurationKey: Double(spec.keyFrameSeconds),
+            AVVideoAllowFrameReorderingKey: true,
         ],
     ])
     input.expectsMediaDataInRealTime = false
