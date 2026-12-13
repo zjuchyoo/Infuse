@@ -428,7 +428,7 @@ private final class DecodeJob: @unchecked Sendable {
     private let urgent: Bool
     /// 1.3.4：播放中开的：限速，每秒最多解 `pacedFramesPerSecond` 张，给播放让路。
     private let paced: Bool
-    static let pacedFramesPerSecond = 90.0
+    static let pacedFramesPerSecond = 180.0
     private let deliver: @MainActor ([DecodedFrame]) -> Void
     private let finish: @MainActor (DecodeJob) -> Void
     private let lock = NSLock()
