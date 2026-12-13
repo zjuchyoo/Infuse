@@ -227,6 +227,12 @@ final class ScrubFrameCache {
         return index.nearest(to: time)?.time
     }
 
+    /// 1.3.4 实测：`time` 之前 `seconds` 秒里缓存了几张画面。
+    func framesBefore(_ time: Double, seconds: Double) -> Int {
+        guard time.isFinite else { return 0 }
+        return index.times(in: max(time - seconds, 0)...time).count
+    }
+
     func frame(near time: Double) -> Frame? {
         guard isEnabled, let entry = index.nearest(to: time), let buffer = buffers[entry.id] else { return nil }
         return Frame(time: entry.time, buffer: buffer)

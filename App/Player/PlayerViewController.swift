@@ -1235,6 +1235,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             "land=" + (scrubber.lastLandingMs.map { String(format: "%.0f", $0) } ?? "-"),
             // 1.3.4：上一次（或正在进行的）拖动的实测数字，格式见 ScrubStats.summary
             "sw=" + scrubber.stats.summary,
+            "behind=\(frameCache.framesBefore(scrubber.currentTime, seconds: 15))",
             // 1.3：画中画支不支持（没按钮就是 0）、现在能不能开、开过几次
             "pip=" + (pipController == nil ? "unsupported" : (pipActive ? "active" : "off")),
             "pipPossible=" + (pipController?.isPictureInPicturePossible == true ? "1" : "0"),

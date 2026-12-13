@@ -67,7 +67,7 @@ private struct SwipeMeasure {
         Thread.sleep(forTimeInterval: 0.3)
         let after = ui.probe()
         guard record else { return nil }
-        let line = "\(label)：\(before["pos"] ?? "?") → \(after["pos"] ?? "?") 秒，sw=\(after["sw"] ?? "-")，"
+        let line = "\(label)：\(before["pos"] ?? "?") → \(after["pos"] ?? "?") 秒（滑之前前 15 秒里缓存了 \(before["behind"] ?? "-") 张），sw=\(after["sw"] ?? "-")，"
             + "停好 \(after["land"] ?? "-") 毫秒，缓存 \(after["cache"] ?? "-") 张，解码 \(after["jobs"] ?? "-")，"
             + "精确跳转耗时 \(after["cost"] ?? "-")，关键帧间隔 \(after["gop"] ?? "-")"
         print("实测探针（\(name)）\(line)")
