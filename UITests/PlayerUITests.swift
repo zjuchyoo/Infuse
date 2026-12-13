@@ -183,6 +183,44 @@ final class PlayerUITests: XCTestCase {
         XCTAssertLessThan(settled, 55, "松手后位置不对（\(settled) 秒）")
     }
 
+    /// 1.3.3：用户反馈拖进度条「基本拖不动，停下后画面要过一会才跳到正确位置」。
+    /// 来回拖几次进度条：后台给往回滑准备画面的解码不能跟着手指一直重开（会和播放器抢解码），
+    /// 每次松手后画面要很快停到手指下。
+    @MainActor
+    func testSeekBarDragsDoNotPileUpBackgroundDecoding() throws {
+        let ui = AppDriver(test: self)
+        ui.openVideo(AppDriver.portraitVideo)
+        ui.setControls(visible: true)
+        let bar = ui.app.descendants(matching: .any)["player.seekBar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 3), "找不到进度条")
+        Thread.sleep(forTimeInterval: 1.5)
+        // 快拖、往回拖、慢拖、小步来回：每次松手后等画面停好
+        let drags: [(CGFloat, CGFloat, CGFloat)] = [(0.1, 0.9, 1500), (0.9, 0.2, 1500), (0.2, 0.7, 300), (0.7, 0.55, 200)]
+        var landings: [Double] = []
+        for (index, (from, to, speed)) in drags.enumerated() {
+            ui.setControls(visible: true)
+            let start = bar.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.5))
+            let end = bar.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(speed), thenHoldForDuration: 0.05)
+            let expected = 80 * Double(to)
+            ui.waitForPosition("第 \(index + 1) 次拖进度条后应该停在 \(Int(expected)) 秒附近", timeout: 8) { abs($0 - expected) < 10 }
+            ui.waitForProbe("第 \(index + 1) 次松手后画面应该停好", timeout: 8) { $0["land"] != nil && $0["land"] != "-" }
+            let probe = ui.probe()
+            landings.append(Double(probe["land"] ?? "") ?? -1)
+            print("第 \(index + 1) 次拖进度条后的探针：\(probe)")
+            Thread.sleep(forTimeInterval: 0.6)
+        }
+        let after = ui.probe()
+        print("拖完的探针：\(after)，每次松手后停好用的毫秒：\(landings)")
+        let parts = (after["jobs"] ?? "0/0").split(separator: "/").map { Int($0) ?? 0 }
+        let peak = parts.count > 1 ? parts[1] : 0
+        // 1.3.2 原版这里是 7 个同时在跑（run 49094375448），精确跳转一次从 30 毫秒拖到 222 毫秒
+        XCTAssertLessThanOrEqual(peak, 1, "后台解码同时最多只能有 1 个在跑，实际 \(peak) 个（探针：\(after)）")
+        for (index, landing) in landings.enumerated() {
+            XCTAssertLessThan(landing, 1500, "第 \(index + 1) 次松手后画面过了 \(Int(landing)) 毫秒才停好")
+        }
+    }
+
     // MARK: - 横竖屏
 
     /// 1.0 的反馈：横屏视频打开后没有自动横过来。

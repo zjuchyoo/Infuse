@@ -63,6 +63,13 @@ final class ScrubFrameCache {
     private let captureQueue = DispatchQueue(label: "dev.local.infuse.scrub-capture", qos: .userInitiated)
 
     private var job: DecodeJob?
+    /// 1.3.3：已经叫停、但还没真正退出的那个解码。它退出前不开新的，同一时间最多一个解码在跑。
+    private var stoppingJob: DecodeJob?
+    /// 1.3.3：拖动中手指还在动（停下 0.25 秒才算停）：这时不开新的解码，免得手指每动一下就重开一个。
+    private var fingerMoving = false
+    private var fingerRestTask: Task<Void, Never>?
+    /// 1.3.3：播放器正在跳转：这时不开新的解码，解码器先让给播放器。
+    private var playerSeeking = false
     /// 解过但没出画面的地方（片头之前、坏的片段），不再反复解。
     private var attempted: [ClosedRange<Double>] = []
     private var observers: [NSObjectProtocol] = []
@@ -70,6 +77,10 @@ final class ScrubFrameCache {
 
     /// 缓存里现在有几张（界面测试的探针里显示）。
     var frameCount: Int { index.count }
+    /// 1.3.3：开过几次后台解码（界面测试的探针里显示）。
+    private(set) var jobsStarted = 0
+    /// 同时在跑的后台解码最多有几个（界面测试的探针里显示）。
+    var peakRunningJobs: Int { DecodeJob.peakRunning }
     /// 画面要怎么转（视频文件里写的方向，比如手机竖着拍的）。
     private(set) var rotation: CGFloat = 0
     var onRotationKnown: ((CGFloat) -> Void)?
@@ -160,6 +171,8 @@ final class ScrubFrameCache {
 
     func scrubbingBegan(at position: Double) {
         isScrubbing = true
+        fingerMoving = false
+        fingerRestTask?.cancel()
         anchor = position
         updateCapture()
         schedulePrefetch()
@@ -168,13 +181,41 @@ final class ScrubFrameCache {
     func anchorMoved(to position: Double) {
         guard position.isFinite else { return }
         anchor = position
+        if isScrubbing {
+            fingerMoving = true
+            fingerRestTask?.cancel()
+            fingerRestTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled, let self else { return }
+                self.fingerMoving = false
+                self.schedulePrefetch()
+            }
+        }
         schedulePrefetch()
     }
 
     func scrubbingEnded(at position: Double?) {
         isScrubbing = false
+        fingerMoving = false
+        fingerRestTask?.cancel()
+        fingerRestTask = nil
         if let position { anchor = position }
         updateCapture()
+        schedulePrefetch()
+    }
+
+    /// 1.3.3：播放器开始跳转。精确跳转（手停下、松手时那一下，用户在等它出画面）先把后台解码停掉，解码器让给它。
+    func playerSeekStarted(exact: Bool) {
+        playerSeeking = true
+        if exact {
+            stopJob()
+        }
+    }
+
+    /// 1.3.3：播放器跳完了，后台可以接着补画面。
+    func playerSeekEnded() {
+        guard playerSeeking else { return }
+        playerSeeking = false
         schedulePrefetch()
     }
 
@@ -192,8 +233,7 @@ final class ScrubFrameCache {
     /// 全部扔掉（切到后台、内存紧张、画面换了处理方式时）。
     func clear() {
         generation += 1
-        job?.cancel()
-        job = nil
+        stopJob()
         captureBusy = false
         attempted.removeAll()
         _ = index.removeAll()
@@ -204,6 +244,8 @@ final class ScrubFrameCache {
     func shutDown() {
         clear()
         isShutDown = true
+        fingerRestTask?.cancel()
+        fingerRestTask = nil
         captureLink?.invalidate()
         captureLink = nil
         compositionObservation?.invalidate()
@@ -294,21 +336,23 @@ final class ScrubFrameCache {
     private func schedulePrefetch() {
         guard isEnabled, let track, !isPlaying else {
             if isPlaying || !isEnabled {
-                job?.cancel()
-                job = nil
+                stopJob()
             }
             return
         }
         let low = anchor - window
         if let job {
-            // 正在解的那段离手指太远了（比如一下拖出去很远）：不要了，从手指那里重新开始
+            // 正在解的那段离手指太远了（比如一下拖出去很远）：不要了，等手指停下再从那里重新开始
             if job.range.upperBound < low - 1 || job.range.lowerBound > anchor + 1 {
-                job.cancel()
-                self.job = nil
+                stopJob()
             } else {
                 return
             }
         }
+        // 1.3.3：拖进度条时手指每动一下都离正在解的那段很远，以前每动一下就停一个、开一个新的，
+        // 停掉的还没退出新的就开了，一秒能叠出几十个解码，和播放器抢解码器，进度条拖着画面跟不上、松手后半天才停好。
+        // 现在：停掉的那个真正退出、手指停下、播放器跳完，三样都满足才开新的。
+        guard stoppingJob == nil, !fingerMoving, !playerSeeking else { return }
         guard let range = ScrubPrefetch.nextRange(
             index: index,
             anchor: anchor,
@@ -329,7 +373,14 @@ final class ScrubFrameCache {
                 self.store(frames)
             },
             finish: { [weak self] job in
-                guard let self, token == self.generation, self.job === job else { return }
+                guard let self else { return }
+                if self.stoppingJob === job {
+                    // 叫停的那个真正退出了：可以开下一个
+                    self.stoppingJob = nil
+                    self.schedulePrefetch()
+                    return
+                }
+                guard token == self.generation, self.job === job else { return }
                 self.job = nil
                 if !job.isCancelled {
                     // 解完了还有空档：这里解不出画面，记下来不再解
@@ -340,7 +391,18 @@ final class ScrubFrameCache {
             }
         )
         job = decode
+        jobsStarted += 1
         decode.start()
+    }
+
+    /// 叫停正在跑的解码（解完手上这一张就退出），退出前记在 `stoppingJob`。
+    private func stopJob() {
+        guard let job else { return }
+        job.cancel()
+        if stoppingJob == nil {
+            stoppingJob = job
+        }
+        self.job = nil
     }
 }
 
@@ -357,6 +419,15 @@ private final class DecodeJob: @unchecked Sendable {
     private let finish: @MainActor (DecodeJob) -> Void
     private let lock = NSLock()
     private var cancelled = false
+
+    private static let countLock = NSLock()
+    nonisolated(unsafe) private static var running = 0
+    nonisolated(unsafe) private static var peak = 0
+    static var peakRunning: Int {
+        countLock.lock()
+        defer { countLock.unlock() }
+        return peak
+    }
 
     init(
         asset: AVAsset,
@@ -391,7 +462,14 @@ private final class DecodeJob: @unchecked Sendable {
     func start() {
         let qos: DispatchQoS.QoSClass = urgent ? .userInitiated : .utility
         DispatchQueue.global(qos: qos).async { [self] in
+            Self.countLock.lock()
+            Self.running += 1
+            Self.peak = max(Self.peak, Self.running)
+            Self.countLock.unlock()
             self.run()
+            Self.countLock.lock()
+            Self.running -= 1
+            Self.countLock.unlock()
             let finish = self.finish
             Task { @MainActor in
                 finish(self)
@@ -411,7 +489,7 @@ private final class DecodeJob: @unchecked Sendable {
         let start = CMTime(seconds: max(range.lowerBound, 0), preferredTimescale: 600)
         let end = CMTime(seconds: range.upperBound + 0.02, preferredTimescale: 600)
         reader.timeRange = CMTimeRange(start: start, end: end)
-        guard reader.startReading() else { return }
+        guard !isCancelled, reader.startReading() else { return }
         defer {
             if reader.status == .reading {
                 reader.cancelReading()
