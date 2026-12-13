@@ -180,6 +180,7 @@ final class ScrubDriver: NSObject {
         } else {
             keyFrameSeekCount += 1
         }
+        frameCache?.playerSeekStarted(exact: command.exact)
         let time = CMTime(seconds: command.time, preferredTimescale: 90_000)
         let tolerance = command.exact ? CMTime.zero : CMTime.positiveInfinity
         player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
@@ -215,6 +216,10 @@ final class ScrubDriver: NSObject {
                 landingStart = nil
             }
             frameCache?.anchorMoved(to: currentTime)
+        }
+        // 1.3.3：播放器不再跳了，后台可以接着补往回滑用的画面
+        if !seekInFlight {
+            frameCache?.playerSeekEnded()
         }
     }
 }
