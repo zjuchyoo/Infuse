@@ -194,8 +194,6 @@ final class PlayerUITests: XCTestCase {
         let bar = ui.app.descendants(matching: .any)["player.seekBar"]
         XCTAssertTrue(bar.waitForExistence(timeout: 3), "找不到进度条")
         Thread.sleep(forTimeInterval: 1.5)
-        let before = ui.probe()
-        let jobsBefore = Int(before["jobs"]?.split(separator: "/").first ?? "0") ?? 0
         // 快拖、往回拖、慢拖、小步来回：每次松手后等画面停好
         let drags: [(CGFloat, CGFloat, CGFloat)] = [(0.1, 0.9, 1500), (0.9, 0.2, 1500), (0.2, 0.7, 300), (0.7, 0.55, 200)]
         var landings: [Double] = []
@@ -215,10 +213,12 @@ final class PlayerUITests: XCTestCase {
         let after = ui.probe()
         print("拖完的探针：\(after)，每次松手后停好用的毫秒：\(landings)")
         let parts = (after["jobs"] ?? "0/0").split(separator: "/").map { Int($0) ?? 0 }
-        let started = (parts.first ?? 0) - jobsBefore
         let peak = parts.count > 1 ? parts[1] : 0
+        // 1.3.2 原版这里是 7 个同时在跑（run 49094375448），精确跳转一次从 30 毫秒拖到 222 毫秒
         XCTAssertLessThanOrEqual(peak, 1, "后台解码同时最多只能有 1 个在跑，实际 \(peak) 个（探针：\(after)）")
-        XCTAssertLessThanOrEqual(started, drags.count * 3, "拖 \(drags.count) 次进度条开了 \(started) 次后台解码，太多（探针：\(after)）")
+        for (index, landing) in landings.enumerated() {
+            XCTAssertLessThan(landing, 1500, "第 \(index + 1) 次松手后画面过了 \(Int(landing)) 毫秒才停好")
+        }
     }
 
     // MARK: - 横竖屏
