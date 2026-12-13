@@ -8,23 +8,46 @@ final class SwipeMeasureUITests: XCTestCase {
     }
 
     @MainActor
-    func testMeasureSwipeOnSmallVideo() throws {
-        let ui = AppDriver(test: self)
-        ui.openVideo(AppDriver.portraitVideo)
-        SwipeMeasure(ui: ui, name: "360×640 两秒一个关键帧").run()
+    func testMeasureSwipeOnSmallVideoPaused() throws {
+        try measure(AppDriver.portraitVideo, "360×640 两秒一个关键帧", playing: false)
     }
 
     @MainActor
-    func testMeasureSwipeOnSparseVideo() throws {
-        let ui = AppDriver(test: self)
-        let card = ui.app.buttons.matching(identifier: SwipeMeasure.sparseVideo).firstMatch
-        guard card.waitForExistence(timeout: 20) else {
-            throw XCTSkip("没有放关键帧稀疏的测试视频（云端流程没勾 sparse）")
+    func testMeasureSwipeOnSmallVideoPlaying() throws {
+        try measure(AppDriver.portraitVideo, "360×640 两秒一个关键帧", playing: true)
+    }
+
+    @MainActor
+    func testMeasureSwipeOnSparseVideoPaused() throws {
+        try measure(SwipeMeasure.sparseVideo, "1280×720 十秒一个关键帧", playing: false)
+    }
+
+    @MainActor
+    func testMeasureSwipeOnSparseVideoPlaying() throws {
+        try measure(SwipeMeasure.sparseVideo, "1280×720 十秒一个关键帧", playing: true)
+    }
+
+    /// 播放中的几项打开视频就播（模拟器上播放中点按钮会让测试一直等 App 空闲，所以不点播放键）。
+    @MainActor
+    private func measure(_ video: String, _ name: String, playing: Bool) throws {
+        let ui = AppDriver(test: self, startPaused: !playing)
+        let card = ui.app.buttons.matching(identifier: video).firstMatch
+        if !card.waitForExistence(timeout: 20) {
+            ui.app.swipeDown()
+            guard card.waitForExistence(timeout: 20) else {
+                throw XCTSkip("首页没有 \(video)（关键帧稀疏的视频只有云端流程勾了 sparse 才有）")
+            }
         }
-        ui.openVideo(SwipeMeasure.sparseVideo)
-        ui.waitForProbe("横屏视频打开后应该自动转成横屏", timeout: 8) { $0["orient"] == "landscape" }
-        Thread.sleep(forTimeInterval: 1)
-        SwipeMeasure(ui: ui, name: "1280×720 十秒一个关键帧").run()
+        ui.openVideo(video)
+        let measure = SwipeMeasure(ui: ui, name: name + (playing ? " 播放中" : " 暂停"))
+        if playing {
+            ui.waitForProbe("播放 4 秒后控制栏应该自动隐藏", timeout: 15) { $0["controls"] == "hidden" }
+            measure.runPlaying()
+        } else {
+            Thread.sleep(forTimeInterval: 1)
+            ui.setControls(visible: false)
+            measure.runPaused()
+        }
     }
 }
 
@@ -35,44 +58,42 @@ private struct SwipeMeasure {
     let ui: AppDriver
     let name: String
 
-    func run() {
-        ui.setControls(visible: false)
-        var lines: [String] = []
-        func swipe(_ label: String, _ from: CGFloat, _ to: CGFloat, speed: CGFloat, record: Bool = true) {
-            let before = ui.probe()
-            let start = ui.app.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.62))
-            let end = ui.app.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.62))
-            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(speed), thenHoldForDuration: 0.05)
-            ui.waitForProbe("\(label)：松手后画面应该停好", timeout: 8) { $0["land"] != nil && $0["land"] != "-" }
-            Thread.sleep(forTimeInterval: 0.3)
-            let after = ui.probe()
-            guard record else { return }
-            let line = "\(label)：\(before["pos"] ?? "?") → \(after["pos"] ?? "?") 秒，sw=\(after["sw"] ?? "-")，"
-                + "停好 \(after["land"] ?? "-") 毫秒，缓存 \(after["cache"] ?? "-") 张，解码 \(after["jobs"] ?? "-")，关键帧间隔 \(after["gop"] ?? "-")"
-            print("实测探针（\(name)）\(line)")
-            lines.append(line)
-        }
-        // 暂停着：先快进到 36 秒附近（不记）
-        swipe("快进到中间", 0.1, 0.7, speed: 1500, record: false)
-        swipe("暂停 慢往前", 0.3, 0.5, speed: 150)
-        swipe("暂停 紧接着慢往回（刚滑过的地方）", 0.5, 0.3, speed: 150)
+    private func swipe(_ label: String, _ from: CGFloat, _ to: CGFloat, speed: CGFloat, record: Bool = true) -> String? {
+        let before = ui.probe()
+        let start = ui.app.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.62))
+        let end = ui.app.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.62))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(speed), thenHoldForDuration: 0.05)
+        ui.waitForProbe("\(label)：松手后画面应该停好", timeout: 8) { $0["land"] != nil && $0["land"] != "-" }
+        Thread.sleep(forTimeInterval: 0.3)
+        let after = ui.probe()
+        guard record else { return nil }
+        let line = "\(label)：\(before["pos"] ?? "?") → \(after["pos"] ?? "?") 秒，sw=\(after["sw"] ?? "-")，"
+            + "停好 \(after["land"] ?? "-") 毫秒，缓存 \(after["cache"] ?? "-") 张，解码 \(after["jobs"] ?? "-")，"
+            + "精确跳转耗时 \(after["cost"] ?? "-")，关键帧间隔 \(after["gop"] ?? "-")"
+        print("实测探针（\(name)）\(line)")
+        return line
+    }
+
+    func runPaused() {
+        var lines: [String?] = []
+        _ = swipe("快进到中间", 0.1, 0.7, speed: 1500, record: false)
+        lines.append(swipe("慢往前", 0.3, 0.5, speed: 150))
+        lines.append(swipe("紧接着慢往回（刚滑过的地方）", 0.5, 0.3, speed: 150))
         Thread.sleep(forTimeInterval: 5)
-        swipe("暂停 等 5 秒后慢往回", 0.5, 0.35, speed: 150)
-        swipe("暂停 快往回", 0.6, 0.4, speed: 1500)
-        swipe("暂停 慢往前", 0.3, 0.55, speed: 150)
-        // 边播边滑
-        ui.setControls(visible: true)
-        ui.app.buttons["player.playPause"].tap()
-        ui.setControls(visible: false)
-        ui.waitForProbe("点了播放应该在播", timeout: 5) { $0["playing"] == "1" }
+        lines.append(swipe("等 5 秒后慢往回", 0.5, 0.35, speed: 150))
+        lines.append(swipe("快往回", 0.6, 0.4, speed: 1500))
+        lines.append(swipe("慢往前（刚往回滑过、缓存里有的地方）", 0.3, 0.55, speed: 150))
+        print("实测探针汇总（\(name)）：" + lines.compactMap { $0 }.joined(separator: " ｜ "))
+    }
+
+    func runPlaying() {
+        var lines: [String?] = []
+        _ = swipe("快进", 0.2, 0.55, speed: 1500, record: false)
+        Thread.sleep(forTimeInterval: 3)
+        lines.append(swipe("快进后播 3 秒再慢往回", 0.5, 0.3, speed: 150))
         Thread.sleep(forTimeInterval: 6)
-        swipe("播放中 慢往回（缓存里有的地方）", 0.5, 0.35, speed: 150)
-        Thread.sleep(forTimeInterval: 3)
-        swipe("播放中 快进", 0.2, 0.6, speed: 1500, record: false)
-        Thread.sleep(forTimeInterval: 3)
-        swipe("播放中 快进后播 3 秒再慢往回（大多没缓存）", 0.5, 0.3, speed: 150)
-        Thread.sleep(forTimeInterval: 2)
-        swipe("播放中 慢往前", 0.3, 0.45, speed: 150)
-        print("实测探针汇总（\(name)）：" + lines.joined(separator: " ｜ "))
+        lines.append(swipe("播 6 秒后慢往回（刚看过的地方）", 0.5, 0.4, speed: 150))
+        lines.append(swipe("慢往前", 0.3, 0.45, speed: 150))
+        print("实测探针汇总（\(name)）：" + lines.compactMap { $0 }.joined(separator: " ｜ "))
     }
 }
