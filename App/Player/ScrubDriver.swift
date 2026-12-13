@@ -27,6 +27,9 @@ final class ScrubDriver: NSObject {
     private(set) var keyFrameSeekCount = 0
     /// 换过多少次缓存画面（界面测试的探针里显示）。
     private(set) var cachedFrameCount = 0
+    /// 1.3.3：上一次松手后，画面要多久才真正停到手指下那一帧（毫秒，界面测试的探针里显示）。
+    private(set) var lastLandingMs: Double?
+    private var landingStart: CFTimeInterval?
 
     /// 往回拖用的画面缓存和显示它的那一层（没有就和 1.1.2 一样全靠播放器跳）。
     weak var frameCache: ScrubFrameCache?
@@ -75,6 +78,8 @@ final class ScrubDriver: NSObject {
     func beginScrubbing(source: ScrubSource) {
         guard !isScrubbing else { return }
         isScrubbing = true
+        landingStart = nil
+        lastLandingMs = nil
         resumeAfterScrub = player.rate != 0
         if resumeAfterScrub { player.pause() }
         queued = nil
@@ -100,11 +105,14 @@ final class ScrubDriver: NSObject {
         isScrubbing = false
         displayLink?.invalidate()
         displayLink = nil
+        landingStart = CACurrentMediaTime()
         if let command = core.finish(at: time) {
             pendingTime = command.time
             send(command)
         } else if !seekInFlight {
             pendingTime = nil
+            landingStart = nil
+            lastLandingMs = 0
             hideOverlay()
         }
         frameCache?.scrubbingEnded(at: time)
@@ -202,6 +210,10 @@ final class ScrubDriver: NSObject {
             step()
         } else {
             pendingTime = nil
+            if let start = landingStart {
+                lastLandingMs = (CACurrentMediaTime() - start) * 1000
+                landingStart = nil
+            }
             frameCache?.anchorMoved(to: currentTime)
         }
     }

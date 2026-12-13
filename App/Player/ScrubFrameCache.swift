@@ -70,6 +70,10 @@ final class ScrubFrameCache {
 
     /// 缓存里现在有几张（界面测试的探针里显示）。
     var frameCount: Int { index.count }
+    /// 1.3.3：开过几次后台解码（界面测试的探针里显示）。
+    private(set) var jobsStarted = 0
+    /// 同时在跑的后台解码最多有几个（界面测试的探针里显示）。
+    var peakRunningJobs: Int { DecodeJob.peakRunning }
     /// 画面要怎么转（视频文件里写的方向，比如手机竖着拍的）。
     private(set) var rotation: CGFloat = 0
     var onRotationKnown: ((CGFloat) -> Void)?
@@ -340,6 +344,7 @@ final class ScrubFrameCache {
             }
         )
         job = decode
+        jobsStarted += 1
         decode.start()
     }
 }
@@ -357,6 +362,15 @@ private final class DecodeJob: @unchecked Sendable {
     private let finish: @MainActor (DecodeJob) -> Void
     private let lock = NSLock()
     private var cancelled = false
+
+    private static let countLock = NSLock()
+    nonisolated(unsafe) private static var running = 0
+    nonisolated(unsafe) private static var peak = 0
+    static var peakRunning: Int {
+        countLock.lock()
+        defer { countLock.unlock() }
+        return peak
+    }
 
     init(
         asset: AVAsset,
@@ -391,7 +405,14 @@ private final class DecodeJob: @unchecked Sendable {
     func start() {
         let qos: DispatchQoS.QoSClass = urgent ? .userInitiated : .utility
         DispatchQueue.global(qos: qos).async { [self] in
+            Self.countLock.lock()
+            Self.running += 1
+            Self.peak = max(Self.peak, Self.running)
+            Self.countLock.unlock()
             self.run()
+            Self.countLock.lock()
+            Self.running -= 1
+            Self.countLock.unlock()
             let finish = self.finish
             Task { @MainActor in
                 finish(self)
