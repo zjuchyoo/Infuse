@@ -341,10 +341,14 @@ final class ScrubFrameCache {
 
     // MARK: - 后台补齐当前位置之前的一段
 
+    /// 1.3.4 实测：上一次要不要开后台解码、为什么没开（界面测试的探针里显示）。
+    private(set) var prefetchNote = "-"
+
     private func schedulePrefetch() {
         // 1.3.4：播放中也补（以前只在暂停、拖动时补）。实测边播边快进后再往回滑，跳过去的地方一张缓存都没有，
         // 只能让播放器往回精确跳，10 秒一个关键帧的片子一跳要 0.6～0.8 秒，画面像冻住。播放中限速、低优先级，不和播放抢。
         guard isEnabled, let track else {
+            prefetchNote = "off"
             if !isEnabled {
                 stopJob()
             }
@@ -356,13 +360,17 @@ final class ScrubFrameCache {
             if job.range.upperBound < low - 1 || job.range.lowerBound > anchor + 1 {
                 stopJob()
             } else {
+                prefetchNote = String(format: "busy%.0f-%.0f@%.0f", job.range.lowerBound, job.range.upperBound, anchor)
                 return
             }
         }
         // 1.3.3：拖进度条时手指每动一下都离正在解的那段很远，以前每动一下就停一个、开一个新的，
         // 停掉的还没退出新的就开了，一秒能叠出几十个解码，和播放器抢解码器，进度条拖着画面跟不上、松手后半天才停好。
         // 现在：停掉的那个真正退出、手指停下、播放器跳完，三样都满足才开新的。
-        guard stoppingJob == nil, !fingerMoving, !playerSeeking else { return }
+        guard stoppingJob == nil, !fingerMoving, !playerSeeking else {
+            prefetchNote = stoppingJob != nil ? "stopping" : (fingerMoving ? "finger" : "seeking")
+            return
+        }
         guard let range = ScrubPrefetch.nextRange(
             index: index,
             anchor: anchor,
@@ -370,7 +378,11 @@ final class ScrubFrameCache {
             chunk: ScrubPrefetch.chunkLength(keyFrameInterval: keyFrameInterval),
             duration: duration,
             skipping: attempted
-        ) else { return }
+        ) else {
+            prefetchNote = String(format: "full@%.0f/w%.0f/a%d", anchor, window, attempted.count)
+            return
+        }
+        prefetchNote = String(format: "start%.0f-%.0f%@", range.lowerBound, range.upperBound, isPlaying ? "p" : "")
         let token = generation
         let decode = DecodeJob(
             asset: asset,
