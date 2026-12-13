@@ -1,7 +1,7 @@
 import XCTest
 
 /// 1.3.4 实测：直接在画面上左右滑（不用进度条）时，画面换得勤不勤、每跳一次要多久、往回有没有用上提前解好的画面。
-/// 只打印数字（日志里搜「实测」），不设门槛；关键帧稀疏的那段视频只有云端流程勾了 sparse 才有，没有就跳过。
+/// 只打印数字（日志里搜「实测探针」，云端流程只把带「探针」的行打进日志），不设门槛；关键帧稀疏的那段视频只有云端流程勾了 sparse 才有，没有就跳过。
 final class SwipeMeasureUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = true
@@ -49,7 +49,7 @@ private struct SwipeMeasure {
             guard record else { return }
             let line = "\(label)：\(before["pos"] ?? "?") → \(after["pos"] ?? "?") 秒，sw=\(after["sw"] ?? "-")，"
                 + "停好 \(after["land"] ?? "-") 毫秒，缓存 \(after["cache"] ?? "-") 张，解码 \(after["jobs"] ?? "-")，关键帧间隔 \(after["gop"] ?? "-")"
-            print("实测（\(name)）\(line)")
+            print("实测探针（\(name)）\(line)")
             lines.append(line)
         }
         // 暂停着：先快进到 36 秒附近（不记）
@@ -73,6 +73,6 @@ private struct SwipeMeasure {
         swipe("播放中 快进后播 3 秒再慢往回（大多没缓存）", 0.5, 0.3, speed: 150)
         Thread.sleep(forTimeInterval: 2)
         swipe("播放中 慢往前", 0.3, 0.45, speed: 150)
-        print("实测汇总（\(name)）：\n" + lines.joined(separator: "\n"))
+        print("实测探针汇总（\(name)）：" + lines.joined(separator: " ｜ "))
     }
 }
