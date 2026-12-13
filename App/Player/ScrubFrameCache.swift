@@ -395,7 +395,7 @@ final class ScrubFrameCache {
         decode.start()
     }
 
-    /// 叫停正在跑的解码（马上停止读文件），退出前记在 `stoppingJob`。
+    /// 叫停正在跑的解码（解完手上这一张就退出），退出前记在 `stoppingJob`。
     private func stopJob() {
         guard let job else { return }
         job.cancel()
@@ -419,8 +419,6 @@ private final class DecodeJob: @unchecked Sendable {
     private let finish: @MainActor (DecodeJob) -> Void
     private let lock = NSLock()
     private var cancelled = false
-    /// 正在读的文件：叫停时直接让它停（不用等当前这张解完）。
-    private var reader: AVAssetReader?
 
     private static let countLock = NSLock()
     nonisolated(unsafe) private static var running = 0
@@ -458,12 +456,7 @@ private final class DecodeJob: @unchecked Sendable {
     func cancel() {
         lock.lock()
         cancelled = true
-        let reader = self.reader
-        self.reader = nil
         lock.unlock()
-        if reader?.status == .reading {
-            reader?.cancelReading()
-        }
     }
 
     func start() {
@@ -496,22 +489,12 @@ private final class DecodeJob: @unchecked Sendable {
         let start = CMTime(seconds: max(range.lowerBound, 0), preferredTimescale: 600)
         let end = CMTime(seconds: range.upperBound + 0.02, preferredTimescale: 600)
         reader.timeRange = CMTimeRange(start: start, end: end)
-        guard reader.startReading() else { return }
-        lock.lock()
-        let stopped = cancelled
-        if !stopped {
-            self.reader = reader
-        }
-        lock.unlock()
+        guard !isCancelled, reader.startReading() else { return }
         defer {
-            lock.lock()
-            self.reader = nil
-            lock.unlock()
             if reader.status == .reading {
                 reader.cancelReading()
             }
         }
-        if stopped { return }
 
         let scaler = FrameScaler()
         let limit = ScrubFrameIndex.spacing * 0.75

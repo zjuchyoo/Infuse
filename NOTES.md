@@ -215,7 +215,7 @@ gh workflow run ui-tests.yml --ref <分支>
   1. 真正的原因在 1.2.1 的往回拖缓存（`ScrubFrameCache.schedulePrefetch`）：拖动中每次手指移动都会 `anchorMoved`，正在解的那段离手指超过 1 秒就 `cancel()` 再开一个新的 `DecodeJob`。
      进度条一整条 = 整部片子，手指每动一下都超过 1 秒，于是每个触摸事件都开一个新的 `AVAssetReader`（每个都起一个解码会话）；而 `cancel()` 只是设个标志，要等当前 `copyNextSampleBuffer` 解完才退出。
      结果一秒能叠出几十个读文件 + 解码的任务，和 AVPlayer 的跳转抢硬件解码器：拖动中跳转排不上、松手那次精确跳转也要等它们退完。左右滑一屏才 60 秒，叠得少，所以用户只觉得进度条卡。
-  2. 改法：`stopJob()` 叫停时直接 `AVAssetReader.cancelReading()`，叫停的那个记在 `stoppingJob`，它真正退出前不开新的（同一时间最多一个解码）；
+  2. 改法：`stopJob()` 叫停的那个记在 `stoppingJob`，它真正退出前不开新的（同一时间最多一个解码；没有从主线程直接 `cancelReading()`，那样试过两次 App 在模拟器上闪退，改回在解码线程里每张检查一次停不停）；
      拖动中手指在动不开新的（`anchorMoved` 停 0.25 秒后才算手停）；`ScrubDriver.send` 时 `playerSeekStarted(exact:)`，精确跳转先停掉后台解码，跳完 `playerSeekEnded()` 再接着补。
   3. 探针加 `jobs=开过几次后台解码/同时最多几个在跑`、`land=上次松手后多少毫秒画面停到手指下`。新测试 `testSeekBarDragsDoNotPileUpBackgroundDecoding`：来回拖 4 次进度条，同时在跑的解码 ≤ 1、开的次数 ≤ 12。
 - 1.3.2（自己选缩略图 + 修拖进度条偶尔没反应，2026-12-12）：
