@@ -93,9 +93,14 @@ private struct SwipeMeasure {
         let landed = ui.probe()
         Thread.sleep(forTimeInterval: 2)
         let later = ui.probe()
-        let played = (Double(later["pos"] ?? "") ?? 0) - (Double(landed["pos"] ?? "") ?? 0)
-        let line = "快进落地后：\(landed["pos"] ?? "?") 秒时前 15 秒有 \(landed["behind"] ?? "-") 张，"
-            + "播了 \(String(format: "%.1f", played)) 秒后前 15 秒有 \(later["behind"] ?? "-") 张（只靠顺手存约 \(Int(played * 15)) 张）"
+        Thread.sleep(forTimeInterval: 4)
+        let latest = ui.probe()
+        func played(_ probe: [String: String]) -> Double {
+            (Double(probe["pos"] ?? "") ?? 0) - (Double(landed["pos"] ?? "") ?? 0)
+        }
+        let line = "快进落地后：\(landed["pos"] ?? "?") 秒时前 15 秒有 \(landed["behind"] ?? "-") 张；"
+            + "播了 \(String(format: "%.1f", played(later))) 秒后 \(later["behind"] ?? "-") 张（只靠顺手存约多 \(Int(played(later) * 15)) 张）；"
+            + "播了 \(String(format: "%.1f", played(latest))) 秒后 \(latest["behind"] ?? "-") 张（约多 \(Int(played(latest) * 15)) 张）；解码 \(latest["jobs"] ?? "-")"
         print("实测探针（\(name)）\(line)")
         lines.append(line)
         Thread.sleep(forTimeInterval: 1)
