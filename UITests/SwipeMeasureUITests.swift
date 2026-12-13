@@ -1,0 +1,113 @@
+import XCTest
+
+/// 1.3.4 实测：直接在画面上左右滑（不用进度条）时，画面换得勤不勤、每跳一次要多久、往回有没有用上提前解好的画面。
+/// 只打印数字（日志里搜「实测探针」，云端流程只把带「探针」的行打进日志），不设门槛；关键帧稀疏的那段视频只有云端流程勾了 sparse 才有，没有就跳过。
+final class SwipeMeasureUITests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = true
+    }
+
+    @MainActor
+    func testMeasureSwipeOnSmallVideoPaused() throws {
+        try measure(AppDriver.portraitVideo, "360×640 两秒一个关键帧", playing: false)
+    }
+
+    @MainActor
+    func testMeasureSwipeOnSmallVideoPlaying() throws {
+        try measure(AppDriver.portraitVideo, "360×640 两秒一个关键帧", playing: true)
+    }
+
+    @MainActor
+    func testMeasureSwipeOnSparseVideoPaused() throws {
+        try measure(SwipeMeasure.sparseVideo, "1280×720 十秒一个关键帧", playing: false)
+    }
+
+    @MainActor
+    func testMeasureSwipeOnSparseVideoPlaying() throws {
+        try measure(SwipeMeasure.sparseVideo, "1280×720 十秒一个关键帧", playing: true)
+    }
+
+    /// 播放中的几项打开视频就播（模拟器上播放中点按钮会让测试一直等 App 空闲，所以不点播放键）。
+    @MainActor
+    private func measure(_ video: String, _ name: String, playing: Bool) throws {
+        let ui = AppDriver(test: self, startPaused: !playing)
+        let card = ui.app.buttons.matching(identifier: video).firstMatch
+        if !card.waitForExistence(timeout: 20) {
+            ui.app.swipeDown()
+            guard card.waitForExistence(timeout: 20) else {
+                throw XCTSkip("首页没有 \(video)（关键帧稀疏的视频只有云端流程勾了 sparse 才有）")
+            }
+        }
+        ui.openVideo(video)
+        let measure = SwipeMeasure(ui: ui, name: name + (playing ? " 播放中" : " 暂停"))
+        if playing {
+            ui.waitForProbe("播放 4 秒后控制栏应该自动隐藏", timeout: 15) { $0["controls"] == "hidden" }
+            measure.runPlaying()
+        } else {
+            Thread.sleep(forTimeInterval: 1)
+            ui.setControls(visible: false)
+            measure.runPaused()
+        }
+    }
+}
+
+@MainActor
+private struct SwipeMeasure {
+    static let sparseVideo = "video:1280x720"
+
+    let ui: AppDriver
+    let name: String
+
+    private func swipe(_ label: String, _ from: CGFloat, _ to: CGFloat, speed: CGFloat, record: Bool = true) -> String? {
+        let before = ui.probe()
+        let start = ui.app.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.62))
+        let end = ui.app.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.62))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(speed), thenHoldForDuration: 0.05)
+        ui.waitForProbe("\(label)：松手后画面应该停好", timeout: 8) { $0["land"] != nil && $0["land"] != "-" }
+        Thread.sleep(forTimeInterval: 0.3)
+        let after = ui.probe()
+        guard record else { return nil }
+        let line = "\(label)：\(before["pos"] ?? "?") → \(after["pos"] ?? "?") 秒（滑之前前 15 秒里缓存了 \(before["behind"] ?? "-") 张），sw=\(after["sw"] ?? "-")，"
+            + "停好 \(after["land"] ?? "-") 毫秒，缓存 \(after["cache"] ?? "-") 张，解码 \(after["jobs"] ?? "-")，"
+            + "精确跳转耗时 \(after["cost"] ?? "-")，关键帧间隔 \(after["gop"] ?? "-")"
+        print("实测探针（\(name)）\(line)")
+        return line
+    }
+
+    func runPaused() {
+        var lines: [String?] = []
+        _ = swipe("快进到中间", 0.1, 0.7, speed: 1500, record: false)
+        lines.append(swipe("慢往前", 0.3, 0.5, speed: 150))
+        lines.append(swipe("紧接着慢往回（刚滑过的地方）", 0.5, 0.3, speed: 150))
+        Thread.sleep(forTimeInterval: 5)
+        lines.append(swipe("等 5 秒后慢往回", 0.5, 0.35, speed: 150))
+        lines.append(swipe("快往回", 0.6, 0.4, speed: 1500))
+        lines.append(swipe("慢往前（刚往回滑过、缓存里有的地方）", 0.3, 0.55, speed: 150))
+        print("实测探针汇总（\(name)）：" + lines.compactMap { $0 }.joined(separator: " ｜ "))
+    }
+
+    func runPlaying() {
+        var lines: [String?] = []
+        _ = swipe("快进", 0.2, 0.55, speed: 1500, record: false)
+        // 快进落地后边播边看：当前位置之前 15 秒里攒了几张（只靠播放时顺手存的话，每播 1 秒多 15 张）
+        let landed = ui.probe()
+        Thread.sleep(forTimeInterval: 2)
+        let later = ui.probe()
+        Thread.sleep(forTimeInterval: 4)
+        let latest = ui.probe()
+        func played(_ probe: [String: String]) -> Double {
+            (Double(probe["pos"] ?? "") ?? 0) - (Double(landed["pos"] ?? "") ?? 0)
+        }
+        let line = "快进落地后：\(landed["pos"] ?? "?") 秒时前 15 秒有 \(landed["behind"] ?? "-") 张；"
+            + "播了 \(String(format: "%.1f", played(later))) 秒后 \(later["behind"] ?? "-") 张（只靠顺手存约多 \(Int(played(later) * 15)) 张）；"
+            + "播了 \(String(format: "%.1f", played(latest))) 秒后 \(latest["behind"] ?? "-") 张（约多 \(Int(played(latest) * 15)) 张）；解码 \(latest["jobs"] ?? "-")"
+        print("实测探针（\(name)）\(line)")
+        lines.append(line)
+        Thread.sleep(forTimeInterval: 1)
+        lines.append(swipe("快进后播 3 秒再慢往回", 0.5, 0.3, speed: 150))
+        Thread.sleep(forTimeInterval: 6)
+        lines.append(swipe("播 6 秒后慢往回（刚看过的地方）", 0.5, 0.4, speed: 150))
+        lines.append(swipe("慢往前", 0.3, 0.45, speed: 150))
+        print("实测探针汇总（\(name)）：" + lines.compactMap { $0 }.joined(separator: " ｜ "))
+    }
+}
