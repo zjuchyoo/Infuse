@@ -119,6 +119,7 @@ struct ThumbnailChoiceView: View {
                     Image(uiImage: current)
                         .resizable()
                         .scaledToFill()
+                        .allowsHitTesting(false)
                 } else {
                     Image(systemName: "film")
                         .foregroundStyle(Palette.muted)
@@ -326,10 +327,13 @@ struct ThumbnailChoiceView: View {
                 .fill(Palette.surfaceHigh)
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .overlay {
-                    // 和首页卡片一样铺满 16:9，看到的就是换上以后的样子
+                    // 和首页卡片一样铺满 16:9，看到的就是换上以后的样子。
+                    // 竖拍视频铺满时图片上下会超出格子：只是裁掉看不见，超出的部分照样能点（1.3.5 点「拖动选帧」点中右上角那张、
+                    // 点候选点中下一排就是这个），所以图片本身不接点按，整张卡只在自己的圆角框里能点（下面的 contentShape）。
                     Image(uiImage: candidate.image)
                         .resizable()
                         .scaledToFill()
+                        .allowsHitTesting(false)
                 }
                 .overlay(alignment: .bottomTrailing) {
                     Text(TimeFormat.clock(candidate.seconds))
@@ -356,6 +360,7 @@ struct ThumbnailChoiceView: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(isCurrent ? Palette.orange : Palette.hairline, lineWidth: isCurrent ? 2.5 : 1)
                 )
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(PressableCardStyle())
         .accessibilityLabel("用 \(TimeFormat.clock(candidate.seconds)) 的画面当封面")

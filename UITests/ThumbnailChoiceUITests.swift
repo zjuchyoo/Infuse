@@ -74,6 +74,42 @@ final class ThumbnailChoiceUITests: XCTestCase {
         waitUntil("恢复以后不应该再有自选封面", timeout: 10, ui: ui) { chosenCards.count == 0 }
     }
 
+    /// 1.3.6 修的毛病：竖拍视频的候选画面铺满 16:9 时图片上下超出格子，超出的部分看不见却还能点，
+    /// 结果点「拖动选帧」点中了右上角那张，点一张候选点中了下一排的。用竖拍视频：先点「拖动选帧」应该切过去（不能选中候选），
+    /// 再切回推荐点第 3 张，记住的应该就是第 3 张。
+    @MainActor
+    func testPortraitVideoTapsHitTheRightPlace() throws {
+        let ui = AppDriver(test: self, extraArguments: ["-uiTestingResetThumbnails"])
+        let portrait = AppDriver.portraitVideo
+
+        ui.longPressMenu(on: portrait, choose: "重选缩略图")
+        let candidates = ui.app.buttons.matching(identifier: "thumbPick.candidate")
+        waitUntil("竖拍视频的候选应该截出 6 张以上", timeout: 90, ui: ui) { candidates.count >= 6 }
+        Thread.sleep(forTimeInterval: 1)
+        ui.screenshot("竖拍视频的候选")
+
+        let chosenCards = ui.app.buttons.matching(
+            NSPredicate(format: "identifier == %@ AND value BEGINSWITH %@", portrait, "自选封面")
+        )
+        let dragTab = ui.app.buttons["拖动选帧"]
+        XCTAssertTrue(dragTab.waitForExistence(timeout: 5), "应该有「拖动选帧」")
+        dragTab.tap()
+        let preview = ui.app.descendants(matching: .any).matching(identifier: "thumbPick.dragPreview").firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 10), "点「拖动选帧」应该切过去，而不是点中了候选（页面被关掉）")
+        XCTAssertEqual(chosenCards.count, 0, "点「拖动选帧」不应该选中候选")
+
+        ui.app.buttons["推荐"].tap()
+        waitUntil("切回推荐后候选应该还在", timeout: 90, ui: ui) { candidates.count >= 6 }
+        Thread.sleep(forTimeInterval: 1)
+        let pick = candidates.element(boundBy: 2)
+        let seconds = try XCTUnwrap(Double(pick.value as? String ?? ""), "读不到候选画面的时间")
+        pick.tap()
+        XCTAssertTrue(candidates.firstMatch.waitForNonExistence(timeout: 10), "选好之后页面应该关掉")
+        waitUntil("选了以后应该正好有一张卡片是自选封面", timeout: 10, ui: ui) { chosenCards.count == 1 }
+        print("实测探针 竖拍点第 3 张：点的是 \(seconds)，记住的是 \(chosenSeconds(chosenCards.firstMatch))")
+        XCTAssertEqual(chosenSeconds(chosenCards.firstMatch), seconds, accuracy: 0.01, "点第 3 张，记住的应该就是第 3 张")
+    }
+
     /// 1.3.5「拖动选帧」：切过去 → 拖时间轴到 70% → 松手后挑出一帧（离时间轴停的地方不超过半秒）→ 点「+1秒」再挑一次 →
     /// 「用这张当封面」→ 首页卡片换成这一帧。顺便打印推荐候选「附近找最清楚的一帧」花了多久。
     @MainActor
