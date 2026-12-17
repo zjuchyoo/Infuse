@@ -219,8 +219,11 @@ gh workflow run ui-tests.yml --ref <分支>
   3. **播放页「设为封面」**：控制栏右上角（小窗按钮左边）胶囊按钮，只在视频准备好且暂停时显示。按下用零容差截 `playerItem.currentTime()` 那一帧（屏幕上那帧），「照片」里编辑过的视频带上它自己的 `videoComposition`（增亮不算），存好提示「已设为封面（时间）」。
      只在暂停时截一帧，不碰 `ScrubDriver`、后台解码（1.3.3 的「最多一个后台解码」没动）。
   4. 测试：Core 加 `SharpestNearbyTests`（5 项，共 118 项）。界面测试 `ThumbnailChoiceUITests` 加 `testDragTimelinePicksNearbyFrameAndSavesIt`（切到拖动选帧 → 拖到 70% → 挑出的帧离时间轴不超过 0.55 秒 → +1秒 → 用这张 → 卡片颜色对）
-     和 `testSetCoverFromPausedPlayer`（播放中没按钮、暂停有；前进 20 秒设为封面 → 卡片记住的秒数和暂停位置差 ≤0.1、颜色对）。大图的 `accessibilityValue` 是「挑出的秒数@时间轴秒数」，推荐页有 `thumbPick.probe`（Debug：附近找帧的次数:平均毫秒:最长:平均帧数）。
+     和 `testSetCoverFromPausedPlayer`（暂停有按钮；前进 20 秒设为封面 → 卡片记住的秒数和暂停位置差 ≤0.1、颜色对；再打开点播放 → 按钮藏起来）。
+     视频在播时模拟器上的点按要好几秒才落下，控制栏早自己淡出了，所以测试里不在播放中去点暂停（一开始这么写，iPhone、iPad 都点不中）。大图的 `accessibilityValue` 是「挑出的秒数@时间轴秒数」，推荐页有 `thumbPick.probe`（Debug：附近找帧的次数:平均毫秒:最长:平均帧数）。
      老测试因为候选截得慢了，改成一次读出现有的几张再比。
+  5. 实测（Intel 模拟器）：推荐候选附近找帧平均 0.8–1.5 秒一张（5 帧），真机硬件解码应快得多；拖动选帧挑出的帧离时间轴 0.1–0.4 秒。
+     界面测试 runs：iPhone 50068155869、50070876438，iPad 50056872595、50070881240，全量 iPhone 50056948953。发布 run 50076142176（编译号 20）。
 - 1.3.4（画面上左右滑：往前滑过已缓存的地方直接用缓存，2026-12-13）：用户装了 1.3.3 说进度条和原来一样顺了，但不用进度条直接左右滑还略卡、往回更卡。这轮先实测再动手。
   1. 实测工具（分支 `claude/nyx-1.3.4-swipe-measure` 起、合进本版）：`ScrubDriver.stats`（`ScrubStats`）在探针里给 `sw=t<滑动毫秒> c<换画面次数>/<其中用缓存> g<最长不换画面毫秒> f<往前精确跳 次:均:最长> b<往后精确跳> k<关键帧跳> j<滑动中同时最多几个后台解码> m<开始时缓存张数>`，
      `behind=` 当前位置前 15 秒缓存了几张。`tools/make-test-videos.swift sparse` 生成 1280×720、75 秒、10 秒一个关键帧、3 Mbps 的 `sparse.mp4`；`ui-tests.yml` 加 `sparse` 选项只放进 Documents。
