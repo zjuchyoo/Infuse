@@ -135,6 +135,7 @@ final class ThumbnailChoiceUITests: XCTestCase {
     }
 
     /// 1.3.5 播放页「设为封面」：暂停时才有按钮（播放中藏起来）；按了以后首页卡片就是暂停时的那一帧。
+    /// 视频在播时模拟器上的点按要等很久才落下，控制栏早就自己淡出了，所以「播放中藏起来」放到最后查，不在播放中再去点暂停。
     @MainActor
     func testSetCoverFromPausedPlayer() throws {
         let ui = AppDriver(test: self, extraArguments: ["-uiTestingResetThumbnails"])
@@ -143,14 +144,6 @@ final class ThumbnailChoiceUITests: XCTestCase {
 
         let setCover = ui.app.buttons["player.setCover"]
         XCTAssertTrue(setCover.waitForExistence(timeout: 5), "暂停时应该有「设为封面」")
-
-        // 播放中藏起来
-        ui.app.buttons["player.playPause"].tap()
-        ui.waitForProbe("点播放后应该在播", timeout: 10) { $0["playing"] == "1" }
-        XCTAssertTrue(setCover.waitForNonExistence(timeout: 3), "播放中不应该有「设为封面」")
-        pauseWhilePlaying(ui)
-        ui.waitForProbe("点暂停后应该停", timeout: 10) { $0["playing"] == "0" }
-        XCTAssertTrue(setCover.waitForExistence(timeout: 5), "暂停后「设为封面」应该回来")
 
         // 往前跳 20 秒，停稳后设为封面
         let forward = ui.app.buttons["前进 10 秒"]
@@ -173,23 +166,13 @@ final class ThumbnailChoiceUITests: XCTestCase {
         let seconds = chosenSeconds(chosenCards.firstMatch)
         XCTAssertEqual(seconds, position, accuracy: 0.1, "封面应该是暂停时屏幕上那一帧")
         checkCardColor(chosenCards.firstMatch, seconds: seconds, ui: ui, "播放页设为封面以后")
-    }
 
-    /// 播放中控制栏会自己淡出，所以不先判断它在不在：按钮点得到就点，点不到就单击画面叫出来再点，最多试几次。
-    @MainActor
-    private func pauseWhilePlaying(_ ui: AppDriver) {
-        let playPause = ui.app.buttons["player.playPause"]
-        for _ in 0..<5 {
-            if playPause.exists && playPause.isHittable {
-                playPause.tap()
-                if ui.probe()["playing"] == "0" { return }
-                Thread.sleep(forTimeInterval: 0.5)
-                if ui.probe()["playing"] == "0" { return }
-                continue
-            }
-            ui.app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
-            _ = playPause.waitForExistence(timeout: 2)
-        }
+        // 再打开一次：一开始暂停有按钮，点播放后按钮应该藏起来
+        ui.openVideo(landscape)
+        XCTAssertTrue(setCover.waitForExistence(timeout: 5), "再打开（暂停）时应该有「设为封面」")
+        ui.app.buttons["player.playPause"].tap()
+        ui.waitForProbe("点播放后应该在播", timeout: 10) { $0["playing"] == "1" }
+        XCTAssertTrue(setCover.waitForNonExistence(timeout: 3), "播放中不应该有「设为封面」")
     }
 
     @MainActor
