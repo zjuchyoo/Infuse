@@ -148,8 +148,7 @@ final class ThumbnailChoiceUITests: XCTestCase {
         ui.app.buttons["player.playPause"].tap()
         ui.waitForProbe("点播放后应该在播", timeout: 10) { $0["playing"] == "1" }
         XCTAssertTrue(setCover.waitForNonExistence(timeout: 3), "播放中不应该有「设为封面」")
-        ui.setControls(visible: true)
-        ui.app.buttons["player.playPause"].tap()
+        pauseWhilePlaying(ui)
         ui.waitForProbe("点暂停后应该停", timeout: 10) { $0["playing"] == "0" }
         XCTAssertTrue(setCover.waitForExistence(timeout: 5), "暂停后「设为封面」应该回来")
 
@@ -174,6 +173,23 @@ final class ThumbnailChoiceUITests: XCTestCase {
         let seconds = chosenSeconds(chosenCards.firstMatch)
         XCTAssertEqual(seconds, position, accuracy: 0.1, "封面应该是暂停时屏幕上那一帧")
         checkCardColor(chosenCards.firstMatch, seconds: seconds, ui: ui, "播放页设为封面以后")
+    }
+
+    /// 播放中控制栏会自己淡出，所以不先判断它在不在：按钮点得到就点，点不到就单击画面叫出来再点，最多试几次。
+    @MainActor
+    private func pauseWhilePlaying(_ ui: AppDriver) {
+        let playPause = ui.app.buttons["player.playPause"]
+        for _ in 0..<5 {
+            if playPause.exists && playPause.isHittable {
+                playPause.tap()
+                if ui.probe()["playing"] == "0" { return }
+                Thread.sleep(forTimeInterval: 0.5)
+                if ui.probe()["playing"] == "0" { return }
+                continue
+            }
+            ui.app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+            _ = playPause.waitForExistence(timeout: 2)
+        }
     }
 
     @MainActor

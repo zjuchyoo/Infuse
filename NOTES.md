@@ -211,6 +211,16 @@ gh workflow run ui-tests.yml --ref <分支>
      出版本前：iPhone 全部 21 项（首页截图那项没演示视频时跳过、画中画 2 项在 iPhone 上跳过）run 48996550000 + 重跑超时的 1 项 run 48999721686 都过；
      iPad 上画中画 2 项过（run 48996557689）。那次 iPad 上播放测试的横竖屏几项本来就是按 iPhone 写的（iPad 不强制横竖屏），不算问题。
 
+- 1.3.5（选封面三种办法，2026-12-17）：用户说「重选缩略图」有时推荐的几张都不满意，换来换去也没有称心的；又担心自己拖着选会选到糊的。用户确认做三种办法，都和 1.3.2 自己选的存法一样（`ThumbnailChoices.choose`）。
+  1. **推荐候选挑清楚的**：`ThumbnailChoiceSession.suggestion(near:)` 在每个时间点前后 `ThumbnailPicker.choiceRadius`（最多 0.5 秒、不超过候选间隔的 1/4）均匀截 5 帧（零容差、`AVAssetImageGenerator.images(for:)` 一次按顺序截），
+     `ThumbnailLoader.quality` 缩成 240×135 算清晰度（Core `ThumbnailPicker.sharpness`：灰度拉普拉斯方差）和能不能用（`isUsable`＝打分的一票否决），`sharpestIndex` 挑最清楚的，差不多（3% 内）取离时间点近的。时间点、「换一批」规则没变。
+  2. **拖动选帧**：「重选缩略图」上面加分段「推荐 / 拖动选帧」（默认推荐）。`FramePicker`：拖动中预览用容差 2 秒的截图器、同时只截一张、总截最新位置；松手（或 ±1/±5 秒按钮、非手指调节停 0.35 秒）后 `pick(near:)` 在前后 0.5 秒截 9 帧挑最清楚的，显示大图和时间，点「用这张当封面」才存。
+     一开始停在自己选过的那秒，没选过在 30%。三种截图器（推荐 / 松手 / 预览）各自一个，互不排队。
+  3. **播放页「设为封面」**：控制栏右上角（小窗按钮左边）胶囊按钮，只在视频准备好且暂停时显示。按下用零容差截 `playerItem.currentTime()` 那一帧（屏幕上那帧），「照片」里编辑过的视频带上它自己的 `videoComposition`（增亮不算），存好提示「已设为封面（时间）」。
+     只在暂停时截一帧，不碰 `ScrubDriver`、后台解码（1.3.3 的「最多一个后台解码」没动）。
+  4. 测试：Core 加 `SharpestNearbyTests`（5 项，共 118 项）。界面测试 `ThumbnailChoiceUITests` 加 `testDragTimelinePicksNearbyFrameAndSavesIt`（切到拖动选帧 → 拖到 70% → 挑出的帧离时间轴不超过 0.55 秒 → +1秒 → 用这张 → 卡片颜色对）
+     和 `testSetCoverFromPausedPlayer`（播放中没按钮、暂停有；前进 20 秒设为封面 → 卡片记住的秒数和暂停位置差 ≤0.1、颜色对）。大图的 `accessibilityValue` 是「挑出的秒数@时间轴秒数」，推荐页有 `thumbPick.probe`（Debug：附近找帧的次数:平均毫秒:最长:平均帧数）。
+     老测试因为候选截得慢了，改成一次读出现有的几张再比。
 - 1.3.4（画面上左右滑：往前滑过已缓存的地方直接用缓存，2026-12-13）：用户装了 1.3.3 说进度条和原来一样顺了，但不用进度条直接左右滑还略卡、往回更卡。这轮先实测再动手。
   1. 实测工具（分支 `claude/nyx-1.3.4-swipe-measure` 起、合进本版）：`ScrubDriver.stats`（`ScrubStats`）在探针里给 `sw=t<滑动毫秒> c<换画面次数>/<其中用缓存> g<最长不换画面毫秒> f<往前精确跳 次:均:最长> b<往后精确跳> k<关键帧跳> j<滑动中同时最多几个后台解码> m<开始时缓存张数>`，
      `behind=` 当前位置前 15 秒缓存了几张。`tools/make-test-videos.swift sparse` 生成 1280×720、75 秒、10 秒一个关键帧、3 Mbps 的 `sparse.mp4`；`ui-tests.yml` 加 `sparse` 选项只放进 Documents。
