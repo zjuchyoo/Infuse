@@ -72,6 +72,115 @@ final class ThumbnailChoiceUITests: XCTestCase {
         waitUntil("恢复以后不应该再有自选封面", timeout: 10, ui: ui) { chosenCards.count == 0 }
     }
 
+    /// 1.3.5「拖动选帧」：切过去 → 拖时间轴到 70% → 松手后挑出一帧（离时间轴停的地方不超过半秒）→ 点「+1秒」再挑一次 →
+    /// 「用这张当封面」→ 首页卡片换成这一帧。顺便打印推荐候选「附近找最清楚的一帧」花了多久。
+    @MainActor
+    func testDragTimelinePicksNearbyFrameAndSavesIt() throws {
+        let ui = AppDriver(test: self, extraArguments: ["-uiTestingResetThumbnails"])
+        let landscape = AppDriver.landscapeVideo
+
+        ui.longPressMenu(on: landscape, choose: "重选缩略图")
+        let candidates = ui.app.buttons.matching(identifier: "thumbPick.candidate")
+        waitUntil("推荐候选应该截出 6 张以上", timeout: 90, ui: ui) { candidates.count >= 6 }
+        let probe = ui.app.descendants(matching: .any).matching(identifier: "thumbPick.probe").firstMatch
+        if probe.exists { print("实测 推荐候选：\(probe.label)") }
+
+        let dragTab = ui.app.buttons["拖动选帧"]
+        XCTAssertTrue(dragTab.waitForExistence(timeout: 5), "应该有「拖动选帧」")
+        dragTab.tap()
+        let preview = ui.app.descendants(matching: .any).matching(identifier: "thumbPick.dragPreview").firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 10), "切过去应该有大图")
+        var picked = (seconds: -1.0, position: -1.0)
+        waitUntil("切过去后应该先挑出一帧", timeout: 30, ui: ui) {
+            picked = Self.pickedValue(preview)
+            return picked.seconds >= 0
+        }
+        let first = picked
+        print("实测 拖动选帧 一开始：\(first)")
+        ui.screenshot("拖动选帧")
+
+        let slider = ui.app.sliders["thumbPick.timeline"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 5), "应该有时间轴")
+        slider.adjust(toNormalizedSliderPosition: 0.7)
+        waitUntil("拖到 70% 以后应该在那附近重新挑一帧", timeout: 40, ui: ui) {
+            picked = Self.pickedValue(preview)
+            return picked.seconds >= 0 && picked.position > first.position + 5
+        }
+        XCTAssertEqual(picked.seconds, picked.position, accuracy: 0.55, "挑出来的帧应该在时间轴位置前后半秒里")
+        let afterDrag = picked
+        print("实测 拖动选帧 拖到 70%：\(afterDrag)")
+
+        ui.app.buttons["+1秒"].tap()
+        waitUntil("点「+1秒」后应该往后挪 1 秒再挑一帧", timeout: 30, ui: ui) {
+            picked = Self.pickedValue(preview)
+            return picked.seconds >= 0 && abs(picked.position - (afterDrag.position + 1)) < 0.05
+        }
+        XCTAssertEqual(picked.seconds, picked.position, accuracy: 0.55, "+1秒后挑出来的帧应该在前后半秒里")
+        if probe.exists { print("实测 加上拖动选帧：\(probe.label)") }
+
+        let use = ui.app.buttons["thumbPick.useFrame"]
+        if !use.isHittable { ui.app.swipeUp() }
+        XCTAssertTrue(use.isEnabled, "挑好以后「用这张当封面」应该能点")
+        use.tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 10), "点了以后页面应该关掉")
+
+        let chosenCards = ui.app.buttons.matching(
+            NSPredicate(format: "identifier == %@ AND value BEGINSWITH %@", landscape, "自选封面")
+        )
+        waitUntil("应该正好有一张卡片是自选封面", timeout: 10, ui: ui) { chosenCards.count == 1 }
+        XCTAssertEqual(chosenSeconds(chosenCards.firstMatch), picked.seconds, accuracy: 0.01, "记住的时间应该是挑出来的那帧")
+        checkCardColor(chosenCards.firstMatch, seconds: picked.seconds, ui: ui, "拖动选帧以后")
+    }
+
+    /// 1.3.5 播放页「设为封面」：暂停时才有按钮（播放中藏起来）；按了以后首页卡片就是暂停时的那一帧。
+    @MainActor
+    func testSetCoverFromPausedPlayer() throws {
+        let ui = AppDriver(test: self, extraArguments: ["-uiTestingResetThumbnails"])
+        let landscape = AppDriver.landscapeVideo
+        ui.openVideo(landscape)
+
+        let setCover = ui.app.buttons["player.setCover"]
+        XCTAssertTrue(setCover.waitForExistence(timeout: 5), "暂停时应该有「设为封面」")
+
+        // 播放中藏起来
+        ui.app.buttons["player.playPause"].tap()
+        ui.waitForProbe("点播放后应该在播", timeout: 10) { $0["playing"] == "1" }
+        XCTAssertTrue(setCover.waitForNonExistence(timeout: 3), "播放中不应该有「设为封面」")
+        ui.setControls(visible: true)
+        ui.app.buttons["player.playPause"].tap()
+        ui.waitForProbe("点暂停后应该停", timeout: 10) { $0["playing"] == "0" }
+        XCTAssertTrue(setCover.waitForExistence(timeout: 5), "暂停后「设为封面」应该回来")
+
+        // 往前跳 20 秒，停稳后设为封面
+        let forward = ui.app.buttons["前进 10 秒"]
+        forward.tap()
+        forward.tap()
+        let start = ui.waitForPosition("前进两次以后应该在 15 秒以后", timeout: 10) { $0 >= 15 }
+        Thread.sleep(forTimeInterval: 1)
+        let position = ui.position()
+        print("实测 设为封面：跳到 \(start)，停在 \(position)")
+        setCover.tap()
+        let toast = ui.app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "已设为封面")).firstMatch
+        XCTAssertTrue(toast.waitForExistence(timeout: 10), "按了以后应该提示「已设为封面」")
+        ui.screenshot("设为封面")
+
+        ui.app.buttons["player.close"].tap()
+        let chosenCards = ui.app.buttons.matching(
+            NSPredicate(format: "identifier == %@ AND value BEGINSWITH %@", landscape, "自选封面")
+        )
+        waitUntil("回到首页应该正好有一张卡片是自选封面", timeout: 20, ui: ui) { chosenCards.count == 1 }
+        let seconds = chosenSeconds(chosenCards.firstMatch)
+        XCTAssertEqual(seconds, position, accuracy: 0.1, "封面应该是暂停时屏幕上那一帧")
+        checkCardColor(chosenCards.firstMatch, seconds: seconds, ui: ui, "播放页设为封面以后")
+    }
+
+    @MainActor
+    private static func pickedValue(_ element: XCUIElement) -> (seconds: Double, position: Double) {
+        let parts = (element.value as? String ?? "").split(separator: "@")
+        guard parts.count == 2, let seconds = Double(parts[0]), let position = Double(parts[1]) else { return (-1, -1) }
+        return (seconds, position)
+    }
+
     // MARK: - 小工具
 
     @MainActor

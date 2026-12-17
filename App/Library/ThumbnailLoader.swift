@@ -14,7 +14,9 @@ final class ThumbnailLoader: @unchecked Sendable {
 
     private let cache = NSCache<NSString, UIImage>()
     private let imageManager = PHCachingImageManager()
-    private let targetSize = CGSize(width: 480, height: 270)
+    /// 封面图的大小（1.3.5 播放页「设为封面」也用这个）
+    static let coverSize = CGSize(width: 480, height: 270)
+    private let targetSize = ThumbnailLoader.coverSize
     /// 同时最多挑两个视频的封面，别和滚动、播放抢资源
     private let gate = Gate(limit: 2)
     private let folder: URL = {
@@ -160,6 +162,35 @@ final class ThumbnailLoader: @unchecked Sendable {
         return UIImage(cgImage: bestImage)
     }
 
+    /// 1.3.5：一帧有多清楚、能不能当封面（黑屏、白屏、纯色不能）。缩成 240×135 读像素，交给 Core 算。
+    /// 只用来比较同一位置附近的几帧。
+    static func quality(_ image: CGImage) -> (sharpness: Double, usable: Bool) {
+        let width = 240, height = 135
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return (0, false) }
+        var gray = [UInt8](repeating: 0, count: width * height)
+        for i in 0..<(width * height) {
+            let r = Int(pixels[i * 4]), g = Int(pixels[i * 4 + 1]), b = Int(pixels[i * 4 + 2])
+            gray[i] = UInt8((r * 299 + g * 587 + b * 114) / 1000)
+        }
+        let metrics = ThumbnailPicker.metrics(rgba: pixels, width: width, height: height)
+        return (ThumbnailPicker.sharpness(gray: gray, width: width, height: height), ThumbnailPicker.isUsable(metrics))
+    }
+
     /// 把画面缩成 64×36 读出像素，交给 Core 打分。
     private static func score(_ image: CGImage) -> Double {
         let width = 64, height = 36
@@ -227,32 +258,121 @@ final class ThumbnailLoader: @unchecked Sendable {
     }
 }
 
-/// 「重选缩略图」截候选画面用：一个视频开一次，按时间点一张一张截。
+/// 「重选缩略图」截画面用：一个视频开一次。
+///
+/// 1.3.5 起每张都是「附近最清楚的一帧」：在要的时间点前后多截几帧（精确到帧），按清晰度挑一张
+/// （`ThumbnailPicker.sharpestIndex`，黑屏白屏不要）。画面动得快时单独一帧常常是糊的，这样糊图少很多。
+/// 推荐候选、拖动选帧松手、拖动中的预览各用各的截图器，互相不排队。
 final class ThumbnailChoiceSession: @unchecked Sendable {
+    struct Frame {
+        let image: UIImage
+        let seconds: Double
+    }
+
     let duration: Double
-    private let generator: AVAssetImageGenerator
+    /// 推荐候选（一张接一张）
+    private let suggestGenerator: AVAssetImageGenerator
+    /// 拖动选帧：松手后找附近最清楚的一帧
+    private let pickGenerator: AVAssetImageGenerator
+    /// 拖动选帧：手指在动时的预览（允许取附近的关键帧，快，只求大概）
+    private let previewGenerator: AVAssetImageGenerator
 
     init(asset: AVAsset, duration: Double, maximumSize: CGSize) {
         self.duration = duration
-        generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = maximumSize
-        // 允许取附近的关键帧（快很多），但最多差 1 秒，也不超过两张候选间隔的 1/4，免得几张都取成同一帧
-        let spacing = duration * 0.92 / 12
-        let tolerance = CMTime(seconds: max(min(1, spacing / 4), 0.04), preferredTimescale: 600)
-        generator.requestedTimeToleranceBefore = tolerance
-        generator.requestedTimeToleranceAfter = tolerance
+        func make(tolerance: Double) -> AVAssetImageGenerator {
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = maximumSize
+            let time = CMTime(seconds: tolerance, preferredTimescale: 600)
+            generator.requestedTimeToleranceBefore = tolerance > 0 ? time : .zero
+            generator.requestedTimeToleranceAfter = tolerance > 0 ? time : .zero
+            return generator
+        }
+        suggestGenerator = make(tolerance: 0)
+        pickGenerator = make(tolerance: 0)
+        previewGenerator = make(tolerance: 2)
     }
 
-    /// 截一张。返回画面和它实际在第几秒（可能和要的差一点）。
-    func frame(at seconds: Double) async -> (image: UIImage, seconds: Double)? {
-        guard let result = try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)) else {
+    /// 推荐候选的一张：在 `seconds` 前后（最多半秒）截 5 帧，挑最清楚的。
+    func suggestion(near seconds: Double) async -> Frame? {
+        let radius = ThumbnailPicker.choiceRadius(duration: duration)
+        return await sharpest(near: seconds, radius: radius, count: 5, generator: suggestGenerator)
+    }
+
+    /// 拖动选帧松手后：在 `seconds` 前后半秒截 9 帧，挑最清楚的。
+    func pick(near seconds: Double) async -> Frame? {
+        await sharpest(near: seconds, radius: 0.5, count: 9, generator: pickGenerator)
+    }
+
+    /// 拖动中的预览：取 `seconds` 附近的一帧（可能差一两秒），只求快。
+    func preview(at seconds: Double) async -> Frame? {
+        guard let result = try? await previewGenerator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)) else {
             return nil
         }
         let actual = CMTimeGetSeconds(result.actualTime)
-        return (UIImage(cgImage: result.image), actual.isFinite ? actual : seconds)
+        return Frame(image: UIImage(cgImage: result.image), seconds: actual.isFinite ? actual : seconds)
+    }
+
+    private func sharpest(near center: Double, radius: Double, count: Int, generator: AVAssetImageGenerator) async -> Frame? {
+        let times = ThumbnailPicker.nearbyTimes(center: center, radius: radius, count: count, duration: duration)
+        var frames: [(image: CGImage, seconds: Double)] = []
+        var sharpness: [Double] = []
+        var usable: [Bool] = []
+        #if DEBUG
+        let started = CFAbsoluteTimeGetCurrent()
+        #endif
+        // 一次交给截图器，按时间顺序截（同一段里接着解，比一张张单独要快）
+        for await result in generator.images(for: times.map { CMTime(seconds: $0, preferredTimescale: 600) }) {
+            if Task.isCancelled { break }
+            guard let image = try? result.image else { continue }
+            let actual = (try? result.actualTime).map { CMTimeGetSeconds($0) } ?? .nan
+            let seconds = actual.isFinite ? actual : CMTimeGetSeconds(result.requestedTime)
+            // 帧率低的视频，挨得近的两个时间点会截到同一帧
+            if frames.contains(where: { ThumbnailPicker.isSameFrame($0.seconds, seconds) }) { continue }
+            let quality = ThumbnailLoader.quality(image)
+            frames.append((image, seconds))
+            sharpness.append(quality.sharpness)
+            usable.append(quality.usable)
+        }
+        if Task.isCancelled || frames.isEmpty { return nil }
+        #if DEBUG
+        ThumbnailChoiceStats.shared.record(ms: (CFAbsoluteTimeGetCurrent() - started) * 1000, frames: frames.count)
+        #endif
+        // 清晰度差不多时，取离要的时间点最近的那帧
+        let preferred = frames.indices.min { abs(frames[$0].seconds - center) < abs(frames[$1].seconds - center) }
+        guard let best = ThumbnailPicker.sharpestIndex(sharpness: sharpness, usable: usable, preferred: preferred) else {
+            return nil
+        }
+        return Frame(image: UIImage(cgImage: frames[best].image), seconds: frames[best].seconds)
     }
 }
+
+#if DEBUG
+/// 界面自动测试读的数字：「附近找最清楚的一帧」一次要多少毫秒、截到几帧（正式安装包里没有）。
+final class ThumbnailChoiceStats: @unchecked Sendable {
+    static let shared = ThumbnailChoiceStats()
+    private let lock = NSLock()
+    private var times: [Double] = []
+    private var frameCounts: [Int] = []
+
+    func record(ms: Double, frames: Int) {
+        lock.lock()
+        times.append(ms)
+        frameCounts.append(frames)
+        lock.unlock()
+    }
+
+    /// 「次数:平均毫秒:最长毫秒:平均帧数」
+    var summary: String {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !times.isEmpty else { return "0" }
+        let average = times.reduce(0, +) / Double(times.count)
+        let frames = Double(frameCounts.reduce(0, +)) / Double(frameCounts.count)
+        return String(format: "%d:%.0f:%.0f:%.1f", times.count, average, times.max() ?? 0, frames)
+    }
+}
+#endif
 
 extension VideoItem {
     /// 用户自己选的封面的文件名（也是记住「选的是第几秒」用的编号）

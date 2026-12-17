@@ -39,6 +39,80 @@ enum ThumbnailPicker {
         abs(a - b) < 0.04
     }
 
+    // MARK: - 1.3.5：附近挑最清楚的一帧
+
+    /// 1.3.5：在 `center` 前后 `radius` 秒里均匀取 `count` 个时间点（含两头和中间），夹在 0 到片尾之间、从小到大、不重复。
+    /// 用来在一个位置附近多截几帧，挑最清楚的那帧（画面动得快时单独一帧常常是糊的）。
+    static func nearbyTimes(center: Double, radius: Double, count: Int, duration: Double) -> [Double] {
+        guard duration.isFinite, duration > 0 else { return [0] }
+        let last = max(duration - 0.05, 0)
+        let middle = min(max(center.isFinite ? center : 0, 0), last)
+        guard count > 1, radius > 0 else { return [middle] }
+        var times: [Double] = []
+        for index in 0..<count {
+            let offset = -radius + 2 * radius * Double(index) / Double(count - 1)
+            let time = min(max(middle + offset, 0), last)
+            if let previous = times.last, time - previous < 0.001 { continue }
+            times.append(time)
+        }
+        return times
+    }
+
+    /// 1.3.5：推荐候选画面每张往前后各找多远（秒）：最多半秒，也不超过两张候选间隔的 1/4（免得跑到隔壁那张的地盘）。
+    static func choiceRadius(duration: Double, count: Int = 12) -> Double {
+        guard duration.isFinite, duration > 0, count > 0 else { return 0 }
+        let spacing = duration * 0.92 / Double(count)
+        return min(0.5, spacing / 4)
+    }
+
+    /// 1.3.5：清晰度——灰度画面的拉普拉斯算子方差（边缘越锐利越大，动作糊、对焦糊、转场叠化都会变小）。
+    /// 只用来比较同一位置附近的几帧（内容差不多，数值才可比）。`gray` 每像素 1 字节，按行排列。
+    static func sharpness(gray: [UInt8], width: Int, height: Int) -> Double {
+        guard width >= 3, height >= 3, gray.count >= width * height else { return 0 }
+        var sum = 0.0, sumSq = 0.0
+        var count = 0
+        for row in 1..<(height - 1) {
+            let base = row * width
+            for col in 1..<(width - 1) {
+                let i = base + col
+                let center = 4 * Int(gray[i])
+                let around = Int(gray[i - 1]) + Int(gray[i + 1]) + Int(gray[i - width]) + Int(gray[i + width])
+                let value = Double(around - center)
+                sum += value
+                sumSq += value * value
+                count += 1
+            }
+        }
+        let n = Double(count)
+        let mean = sum / n
+        return max(sumSq / n - mean * mean, 0)
+    }
+
+    /// 1.3.5：一帧能不能当封面（不是黑屏、白屏、纯色、淡入淡出到一半）——和 `score` 一票否决的条件一样。
+    static func isUsable(_ m: Metrics) -> Bool {
+        score(m) > -50
+    }
+
+    /// 1.3.5：几帧里挑最清楚的那帧。能当封面的（`usable`）优先；都不能用时也挑最清楚的。
+    /// 清晰度差不多（差 3% 以内）时取离中间（`preferred`）近的，画面更接近用户停的地方。没有候选时返回 nil。
+    static func sharpestIndex(sharpness: [Double], usable: [Bool], preferred: Int? = nil) -> Int? {
+        guard !sharpness.isEmpty else { return nil }
+        let indices = sharpness.indices
+        let pool = indices.filter { $0 < usable.count && usable[$0] }
+        let candidates = pool.isEmpty ? Array(indices) : pool
+        let middle = preferred ?? (sharpness.count - 1) / 2
+        var best = candidates[0]
+        for index in candidates.dropFirst() {
+            let a = sharpness[index], b = sharpness[best]
+            if a > b * 1.03 {
+                best = index
+            } else if a >= b / 1.03, abs(index - middle) < abs(best - middle) {
+                best = index
+            }
+        }
+        return best
+    }
+
     /// 一帧的各项指标（0～255 的亮度空间）。
     struct Metrics: Equatable {
         /// 平均亮度
