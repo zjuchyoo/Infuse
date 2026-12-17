@@ -214,7 +214,7 @@ gh workflow run ui-tests.yml --ref <分支>
 - 1.3.6（修重选缩略图点错位，2026-12-17）：用户装了 1.3.5 说少数视频在「重选缩略图」点「拖动选帧」实际点中了推荐右上角那张，点推荐画面也错位，大多数视频没事。
   原因：候选格子是 16:9，图片 `.scaledToFill()` 放在 `.overlay` 里，竖拍视频铺满时上下各超出一大截；`clipShape` 只裁画面不裁点按范围，超出的部分盖住了上面的分段按钮和上一排（后画的在上面）。1.3.2 起就有，1.3.5 上面加了分段按钮才容易碰到。首页卡片早有 `.contentShape(Rectangle())`，没事。
   修法：图片 `.allowsHitTesting(false)`，卡片 `.contentShape(圆角框)`；「现在的封面」小图也不接点按。
-  测试 `testPortraitVideoTapsHitTheRightPlace`（竖拍视频：点「拖动选帧」应该切过去、不选中候选；切回推荐点第 3 张记住的就是第 3 张）：旧代码上 run 50133191386 重现（「拖动选帧」被盖住点不到），新代码 iPhone run 50133236837（封面四项全过）、iPad run 50133242626 过。
+  测试 `testPortraitVideoTapsHitTheRightPlace`（竖拍视频：点「拖动选帧」应该切过去、不选中候选；切回推荐点第 3 张记住的就是第 3 张）：旧代码上 run 50133191386 重现（「拖动选帧」被盖住点不到），新代码 iPhone run 50133236837（封面四项全过）、iPad run 50133242626 过。发布 run 50138253937（编译号 21）。
 - 1.3.5（选封面三种办法，2026-12-17）：用户说「重选缩略图」有时推荐的几张都不满意，换来换去也没有称心的；又担心自己拖着选会选到糊的。用户确认做三种办法，都和 1.3.2 自己选的存法一样（`ThumbnailChoices.choose`）。
   1. **推荐候选挑清楚的**：`ThumbnailChoiceSession.suggestion(near:)` 在每个时间点前后 `ThumbnailPicker.choiceRadius`（最多 0.5 秒、不超过候选间隔的 1/4）均匀截 5 帧（零容差、`AVAssetImageGenerator.images(for:)` 一次按顺序截），
      `ThumbnailLoader.quality` 缩成 240×135 算清晰度（Core `ThumbnailPicker.sharpness`：灰度拉普拉斯方差）和能不能用（`isUsable`＝打分的一票否决），`sharpestIndex` 挑最清楚的，差不多（3% 内）取离时间点近的。时间点、「换一批」规则没变。
