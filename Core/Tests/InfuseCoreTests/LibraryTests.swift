@@ -238,3 +238,78 @@ final class ThumbnailPickerTests: XCTestCase {
         XCTAssertEqual(ThumbnailPicker.bestIndex([-100, 5, 7, 7, 2]), 2)
     }
 }
+
+/// 1.3.5：附近挑最清楚的一帧（推荐候选、拖动选帧松手后都用）。
+final class SharpestNearbyTests: XCTestCase {
+    /// 灰度小图：竖条纹，`blur` 越大边缘越糊（相邻几列取平均）
+    private func stripes(width: Int = 96, height: Int = 54, blur: Int) -> [UInt8] {
+        let raw: [Double] = (0..<width).map { ($0 / 6) % 2 == 0 ? 40 : 210 }
+        var row = [Double](repeating: 0, count: width)
+        for x in 0..<width {
+            var sum = 0.0, n = 0.0
+            for dx in -blur...blur where x + dx >= 0 && x + dx < width {
+                sum += raw[x + dx]; n += 1
+            }
+            row[x] = sum / n
+        }
+        var gray = [UInt8]()
+        for _ in 0..<height { gray += row.map { UInt8($0) } }
+        return gray
+    }
+
+    func testNearbyTimesCoverWindowAndStayInside() {
+        let times = ThumbnailPicker.nearbyTimes(center: 30, radius: 0.5, count: 5, duration: 100)
+        XCTAssertEqual(times.count, 5)
+        XCTAssertEqual(times.first!, 29.5, accuracy: 0.0001)
+        XCTAssertEqual(times[2], 30, accuracy: 0.0001)
+        XCTAssertEqual(times.last!, 30.5, accuracy: 0.0001)
+        // 开头：不会小于 0，重复的点去掉
+        let start = ThumbnailPicker.nearbyTimes(center: 0.1, radius: 0.5, count: 5, duration: 100)
+        XCTAssertEqual(start.first!, 0)
+        XCTAssertEqual(start, start.sorted())
+        XCTAssertEqual(Set(start).count, start.count)
+        // 结尾：不超过片尾前 0.05 秒
+        let end = ThumbnailPicker.nearbyTimes(center: 99.9, radius: 0.5, count: 9, duration: 100)
+        XCTAssertLessThanOrEqual(end.last!, 99.95 + 0.0001)
+        XCTAssertEqual(ThumbnailPicker.nearbyTimes(center: 5, radius: 0, count: 5, duration: 10), [5])
+        XCTAssertEqual(ThumbnailPicker.nearbyTimes(center: 5, radius: 0.5, count: 5, duration: 0), [0])
+    }
+
+    func testChoiceRadiusIsHalfSecondAtMostAndShrinksForShortVideos() {
+        XCTAssertEqual(ThumbnailPicker.choiceRadius(duration: 3_600), 0.5)
+        // 12 秒的视频：候选间隔 0.92 秒，往前后最多找 0.23 秒
+        XCTAssertEqual(ThumbnailPicker.choiceRadius(duration: 12), 0.23, accuracy: 0.0001)
+        XCTAssertEqual(ThumbnailPicker.choiceRadius(duration: 0), 0)
+    }
+
+    func testSharpnessDropsWithBlur() {
+        let sharp = ThumbnailPicker.sharpness(gray: stripes(blur: 0), width: 96, height: 54)
+        let soft = ThumbnailPicker.sharpness(gray: stripes(blur: 1), width: 96, height: 54)
+        let blurry = ThumbnailPicker.sharpness(gray: stripes(blur: 3), width: 96, height: 54)
+        XCTAssertGreaterThan(sharp, soft)
+        XCTAssertGreaterThan(soft, blurry)
+        XCTAssertGreaterThan(sharp, blurry * 4)
+        let flat = [UInt8](repeating: 128, count: 96 * 54)
+        XCTAssertEqual(ThumbnailPicker.sharpness(gray: flat, width: 96, height: 54), 0)
+        XCTAssertEqual(ThumbnailPicker.sharpness(gray: [], width: 0, height: 0), 0)
+    }
+
+    func testSharpestIndexPrefersUsableSharpFrames() {
+        // 最清楚的那帧是黑屏（不能用）→ 挑能用里最清楚的
+        XCTAssertEqual(ThumbnailPicker.sharpestIndex(sharpness: [10, 50, 30, 90, 20], usable: [true, true, true, false, true]), 1)
+        // 都不能用：也挑最清楚的
+        XCTAssertEqual(ThumbnailPicker.sharpestIndex(sharpness: [10, 50, 30], usable: [false, false, false]), 1)
+        // 差不多清楚：取离中间近的
+        XCTAssertEqual(ThumbnailPicker.sharpestIndex(sharpness: [100, 10, 99, 10, 10], usable: [true, true, true, true, true]), 2)
+        // 明显更清楚：哪怕离中间远也要
+        XCTAssertEqual(ThumbnailPicker.sharpestIndex(sharpness: [100, 10, 60, 10, 10], usable: [true, true, true, true, true]), 0)
+        XCTAssertNil(ThumbnailPicker.sharpestIndex(sharpness: [], usable: []))
+    }
+
+    func testUsableMatchesScoreVeto() {
+        let black = ThumbnailPicker.Metrics(brightness: 5, contrast: 2, sharpness: 1, colorfulness: 0, darkFraction: 1, brightFraction: 0)
+        let normal = ThumbnailPicker.Metrics(brightness: 110, contrast: 50, sharpness: 12, colorfulness: 40, darkFraction: 0.1, brightFraction: 0)
+        XCTAssertFalse(ThumbnailPicker.isUsable(black))
+        XCTAssertTrue(ThumbnailPicker.isUsable(normal))
+    }
+}

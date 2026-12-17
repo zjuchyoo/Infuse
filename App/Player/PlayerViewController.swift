@@ -71,6 +71,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private var doubleTaps = DoubleTapAccumulator()
     private var isSpeeding = false
     private var lastSaveTime: CFTimeInterval = 0
+    /// 1.3.5：「设为封面」正在截画面（防连点）
+    private var isSavingCover = false
 
     private var timeObserver: Any?
     private var cancellables = Set<AnyCancellable>()
@@ -317,6 +319,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         controls.closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         controls.rotateButton.addTarget(self, action: #selector(rotateTapped), for: .touchUpInside)
         controls.pipButton.addTarget(self, action: #selector(pipTapped), for: .touchUpInside)
+        controls.coverButton.addTarget(self, action: #selector(setCoverTapped), for: .touchUpInside)
         controls.playButton.addTarget(self, action: #selector(playPauseTapped), for: .touchUpInside)
         controls.backwardButton.addTarget(self, action: #selector(backwardTapped), for: .touchUpInside)
         controls.forwardButton.addTarget(self, action: #selector(forwardTapped), for: .touchUpInside)
@@ -415,6 +418,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         let seconds = playerItem.duration.seconds
         duration = seconds.isFinite && seconds > 0 ? seconds : video.duration
         controls.seekBar.duration = duration
+        controls.coverAvailable = true
 
         let videoTrack = playerItem.tracks.first { $0.assetTrack?.mediaType == .video }?.assetTrack
         // 视频本身已经带画面处理（比如在「照片」里编辑过）时不能叠加增亮，亮度最高 100%。
@@ -544,6 +548,43 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private func refreshPausedFrame() {
         guard isReady, player.timeControlStatus == .paused, !scrubber.isScrubbing else { return }
         scrubber.seek(to: scrubber.currentTime)
+    }
+
+    // MARK: - 设为封面（1.3.5）
+
+    /// 暂停时把屏幕上这一帧存成首页封面（和「重选缩略图」里自己选的存法一样，一直记住）。
+    /// 只截一帧、只在暂停时（按钮播放中是藏着的），不碰拖动和播放器的跳转。
+    @objc private func setCoverTapped() {
+        guard isReady, !wantsToPlay, !isSavingCover, !scrubber.isScrubbing, !controls.seekBar.isDragging else { return }
+        isSavingCover = true
+        let time = playerItem.currentTime()
+        let generator = AVAssetImageGenerator(asset: playerItem.asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = ThumbnailLoader.coverSize
+        // 要的就是屏幕上这一帧，不许取附近的
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        // 「照片」里编辑过的视频带着自己的画面处理，封面也按处理后的样子截；增亮不算（那是看片时临时加的）
+        if !brightness.boostAvailable, let composition = playerItem.videoComposition {
+            generator.videoComposition = composition
+        }
+        let video = video
+        Task { [weak self] in
+            let result = try? await generator.image(at: time)
+            guard let self else { return }
+            self.isSavingCover = false
+            guard let result else {
+                self.showToast("没截到画面，请再试一次")
+                return
+            }
+            let actual = CMTimeGetSeconds(result.actualTime)
+            let seconds = actual.isFinite ? actual : CMTimeGetSeconds(time)
+            if ThumbnailChoices.shared.choose(UIImage(cgImage: result.image), at: seconds, for: video) {
+                self.showToast("已设为封面（\(TimeFormat.clock(seconds))）")
+            } else {
+                self.showToast("没存上，手机空间可能不够了")
+            }
+        }
     }
 
     // MARK: - 关闭

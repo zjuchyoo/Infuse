@@ -1,12 +1,14 @@
 import UIKit
 
-/// 控制栏：整屏 30% 的黑色遮罩；顶部「返回、标题、小窗播放（1.3）、横竖屏切换」；中间「后退 10 秒、播放/暂停、前进 10 秒」；
+/// 控制栏：整屏 30% 的黑色遮罩；顶部「返回、标题、设为封面（1.3.5，只在暂停时出现）、小窗播放（1.3）、横竖屏切换」；中间「后退 10 秒、播放/暂停、前进 10 秒」；
 /// 底部「当前时间、总时长、进度条」。空白处不接收触摸，点击、滑动会落到下面的手势层。
 final class PlayerControlsView: PassthroughView {
     let closeButton = UIButton(type: .system)
     let rotateButton = UIButton(type: .system)
     /// 1.3：画中画（小窗播放）。设备不支持画中画时藏起来。
     let pipButton = UIButton(type: .system)
+    /// 1.3.5：暂停时把当前画面设为首页封面。播放中藏起来（看到的画面在变，按了不知道截的是哪一帧）。
+    let coverButton = UIButton(type: .system)
     let backwardButton = UIButton(type: .system)
     let playButton = UIButton(type: .system)
     let forwardButton = UIButton(type: .system)
@@ -21,6 +23,12 @@ final class PlayerControlsView: PassthroughView {
     private let topRightStack = PassthroughStackView()
 
     /// 转圈时把中间的按钮藏起来，免得叠在一起。
+    /// 视频准备好以后才能截画面；准备好之前「设为封面」一直藏着。
+    var coverAvailable = false {
+        didSet { refreshCoverButton() }
+    }
+    private var isPlaying = false
+
     var centerButtonsHidden = false {
         didSet { centerStack.alpha = centerButtonsHidden ? 0 : 1 }
     }
@@ -33,6 +41,8 @@ final class PlayerControlsView: PassthroughView {
         Self.style(closeButton, symbol: "chevron.backward", pointSize: 20, label: "返回")
         Self.styleRotateButton(rotateButton)
         Self.stylePipButton(pipButton)
+        Self.styleCoverButton(coverButton)
+        coverButton.isHidden = true
         Self.style(backwardButton, symbol: "gobackward.10", pointSize: 28, label: "后退 10 秒")
         Self.style(playButton, symbol: "play.fill", pointSize: 32, label: "播放")
         Self.style(forwardButton, symbol: "goforward.10", pointSize: 28, label: "前进 10 秒")
@@ -42,6 +52,7 @@ final class PlayerControlsView: PassthroughView {
         closeButton.accessibilityIdentifier = "player.close"
         rotateButton.accessibilityIdentifier = "player.rotate"
         pipButton.accessibilityIdentifier = "player.pip"
+        coverButton.accessibilityIdentifier = "player.setCover"
         playButton.accessibilityIdentifier = "player.playPause"
         currentLabel.accessibilityIdentifier = "player.currentTime"
         seekBar.accessibilityIdentifier = "player.seekBar"
@@ -66,6 +77,7 @@ final class PlayerControlsView: PassthroughView {
         centerStack.alignment = .center
         centerStack.spacing = 44
 
+        topRightStack.addArrangedSubview(coverButton)
         topRightStack.addArrangedSubview(pipButton)
         topRightStack.addArrangedSubview(rotateButton)
         topRightStack.axis = .horizontal
@@ -95,6 +107,7 @@ final class PlayerControlsView: PassthroughView {
             topRightStack.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
             topRightStack.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
             rotateButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
+            coverButton.heightAnchor.constraint(equalToConstant: 34),
             pipButton.widthAnchor.constraint(equalToConstant: 36),
             pipButton.heightAnchor.constraint(equalToConstant: 34),
 
@@ -132,6 +145,15 @@ final class PlayerControlsView: PassthroughView {
         let config = UIImage.SymbolConfiguration(pointSize: 32, weight: .semibold)
         playButton.setImage(UIImage(systemName: playing ? "pause.fill" : "play.fill", withConfiguration: config), for: .normal)
         playButton.accessibilityLabel = playing ? "暂停" : "播放"
+        isPlaying = playing
+        refreshCoverButton()
+    }
+
+    private func refreshCoverButton() {
+        let hidden = isPlaying || !coverAvailable
+        if coverButton.isHidden != hidden {
+            coverButton.isHidden = hidden
+        }
     }
 
     func setTime(current: Double, duration: Double) {
@@ -181,6 +203,28 @@ final class PlayerControlsView: PassthroughView {
         config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 8, bottom: 7, trailing: 8)
         button.configuration = config
         button.accessibilityLabel = "小窗播放"
+    }
+
+    /// 「设为封面」：和小窗按钮一样的半透明胶囊，图标 + 文字。
+    private static func styleCoverButton(_ button: UIButton) {
+        var config = UIButton.Configuration.filled()
+        config.cornerStyle = .capsule
+        config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.45)
+        config.baseForegroundColor = .white
+        config.image = UIImage(
+            systemName: "photo",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        )
+        config.imagePadding = 5
+        config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 10, bottom: 7, trailing: 12)
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var outgoing = incoming
+            outgoing.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+            return outgoing
+        }
+        config.title = "设为封面"
+        button.configuration = config
+        button.accessibilityLabel = "把现在的画面设为封面"
     }
 
     private static func style(_ button: UIButton, symbol: String, pointSize: CGFloat, label: String) {
