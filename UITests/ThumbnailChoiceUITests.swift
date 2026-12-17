@@ -25,8 +25,10 @@ final class ThumbnailChoiceUITests: XCTestCase {
         ui.screenshot("重选缩略图")
 
         // 候选画面按时间从前往后，各不相同
-        let times = candidates.allElementsBoundByIndex.compactMap { Double($0.value as? String ?? "") }
-        XCTAssertEqual(times.count, candidates.count, "每张候选都应该带着第几秒")
+        // 1.3.5 起每张要在附近多截几帧，截得慢一些：一次读出现在有的几张再比（读的时候可能又多出来几张）
+        let shown = candidates.allElementsBoundByIndex
+        let times = shown.compactMap { Double($0.value as? String ?? "") }
+        XCTAssertEqual(times.count, shown.count, "每张候选都应该带着第几秒")
         XCTAssertEqual(times, times.sorted(), "候选画面应该按时间排")
         XCTAssertEqual(Set(times.map { Int(($0 * 100).rounded()) }).count, times.count, "候选画面不应该重复")
 
@@ -83,7 +85,7 @@ final class ThumbnailChoiceUITests: XCTestCase {
         let candidates = ui.app.buttons.matching(identifier: "thumbPick.candidate")
         waitUntil("推荐候选应该截出 6 张以上", timeout: 90, ui: ui) { candidates.count >= 6 }
         let probe = ui.app.descendants(matching: .any).matching(identifier: "thumbPick.probe").firstMatch
-        if probe.exists { print("实测 推荐候选：\(probe.label)") }
+        if probe.exists { print("实测探针 推荐候选：\(probe.label)") }
 
         let dragTab = ui.app.buttons["拖动选帧"]
         XCTAssertTrue(dragTab.waitForExistence(timeout: 5), "应该有「拖动选帧」")
@@ -96,7 +98,7 @@ final class ThumbnailChoiceUITests: XCTestCase {
             return picked.seconds >= 0
         }
         let first = picked
-        print("实测 拖动选帧 一开始：\(first)")
+        print("实测探针 拖动选帧 一开始：\(first)")
         ui.screenshot("拖动选帧")
 
         let slider = ui.app.sliders["thumbPick.timeline"]
@@ -108,7 +110,7 @@ final class ThumbnailChoiceUITests: XCTestCase {
         }
         XCTAssertEqual(picked.seconds, picked.position, accuracy: 0.55, "挑出来的帧应该在时间轴位置前后半秒里")
         let afterDrag = picked
-        print("实测 拖动选帧 拖到 70%：\(afterDrag)")
+        print("实测探针 拖动选帧 拖到 70%：\(afterDrag)")
 
         ui.app.buttons["+1秒"].tap()
         waitUntil("点「+1秒」后应该往后挪 1 秒再挑一帧", timeout: 30, ui: ui) {
@@ -116,7 +118,7 @@ final class ThumbnailChoiceUITests: XCTestCase {
             return picked.seconds >= 0 && abs(picked.position - (afterDrag.position + 1)) < 0.05
         }
         XCTAssertEqual(picked.seconds, picked.position, accuracy: 0.55, "+1秒后挑出来的帧应该在前后半秒里")
-        if probe.exists { print("实测 加上拖动选帧：\(probe.label)") }
+        if probe.exists { print("实测探针 加上拖动选帧：\(probe.label)") }
 
         let use = ui.app.buttons["thumbPick.useFrame"]
         if !use.isHittable { ui.app.swipeUp() }
@@ -158,7 +160,7 @@ final class ThumbnailChoiceUITests: XCTestCase {
         let start = ui.waitForPosition("前进两次以后应该在 15 秒以后", timeout: 10) { $0 >= 15 }
         Thread.sleep(forTimeInterval: 1)
         let position = ui.position()
-        print("实测 设为封面：跳到 \(start)，停在 \(position)")
+        print("实测探针 设为封面：跳到 \(start)，停在 \(position)")
         setCover.tap()
         let toast = ui.app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "已设为封面")).firstMatch
         XCTAssertTrue(toast.waitForExistence(timeout: 10), "按了以后应该提示「已设为封面」")
