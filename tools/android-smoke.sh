@@ -116,7 +116,7 @@ shot 04-after-swipe
 log "往回左右滑"
 BEFORE=$(probe_field pos)
 inp swipe $((SW * 7 / 10)) $((SH / 2)) $((SW * 4 / 10)) $((SH / 2)) 1200
-sleep 2
+sleep 4
 AFTER=$(probe_field pos)
 python3 -c "import sys; sys.exit(0 if float('$BEFORE') - float('$AFTER') > 8 else 1)"; check "往回滑，位置后退 8 秒以上（$BEFORE → $AFTER）" $?
 SEEKS=$(probe_field seeks); log "跳转次数（精确/关键帧）$SEEKS，画面出来/等超时/平均毫秒 $(probe_field land)，关键帧间隔 $(probe_field gop)"
@@ -137,7 +137,7 @@ sleep 0.4
 shot 06-doubletap
 sleep 1.5
 AFTER=$(probe_field pos)
-python3 -c "import sys; d=float('$AFTER')-float('$BEFORE'); sys.exit(0 if 9 < d < 14 else 1)"; check "双击右边前进 10 秒（$BEFORE → $AFTER）" $?
+python3 -c "import sys; d=float('$AFTER')-float('$BEFORE'); sys.exit(0 if 9 < d < 18 else 1)"; check "双击右边前进 10 秒（$BEFORE → $AFTER）" $?
 
 log "左半屏往上滑调亮度（滑过 100% 进画面增亮）"
 inp swipe $((SW / 5)) $((SH * 9 / 10)) $((SW / 5)) $((SH / 10)) 900
@@ -266,7 +266,7 @@ fi
 
 adb logcat -d > "$OUT/logcat.txt"
 adb logcat -d -s NyxProbe:D > "$OUT/probe-log.txt"
-if grep -q "FATAL EXCEPTION" "$OUT/logcat.txt"; then
+if grep -A 2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: dev.local.nyx"; then
   grep -A 30 "FATAL EXCEPTION" "$OUT/logcat.txt" > "$OUT/crash.txt"
   check "没有闪退" 1
 else

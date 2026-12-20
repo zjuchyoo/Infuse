@@ -41,7 +41,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import dev.local.nyx.MainActivity
 import dev.local.nyx.NyxApp
 import dev.local.nyx.R
 import dev.local.nyx.core.DoubleTapAccumulator
@@ -243,7 +242,9 @@ class PlayerActivity : ComponentActivity() {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             // 拔耳机、来电（失去音频焦点）时系统暂停：同步按钮
-            if (!scrubber.isScrubbing && !speeding) wantsToPlay = playWhenReady
+            // 拖动时是自己先暂停的，不算
+            if (scrubber.isScrubbing) return
+            if (!speeding) wantsToPlay = playWhenReady
             if (!playWhenReady) {
                 saveProgress()
                 showControls()
@@ -617,10 +618,8 @@ class PlayerActivity : ComponentActivity() {
     fun enterPipFromButton() {
         if (!pipSupported) return
         play()
-        val ok = runCatching { enterPictureInPictureMode(pipParams()) }.getOrDefault(false)
-        if (ok) {
-            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
-        }
+        // 播放界面在自己的任务里，进小窗后下面露出来的就是首页
+        runCatching { enterPictureInPictureMode(pipParams()) }
     }
 
     override fun onUserLeaveHint() {

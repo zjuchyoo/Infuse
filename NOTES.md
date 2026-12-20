@@ -271,6 +271,10 @@ gh workflow run ui-tests.yml --ref <分支>
      - 进度条能按到的范围上面多 14pt、下面多 8pt（以前按得偏上一点完全没反应）。
      播放、拖动的手感代码（`ScrubDriver`、`ScrubCore`、缓存）没动。
 
+- 安卓版 1.3.6（2026-12-20，分支 `claude/nyx-android`）：照 iOS 1.3.6 的功能用 Kotlin + Compose + Media3 重写，见 `android/README.md`。
+  `android/core` 从 `Core/` 照搬（排序、短片过滤、封面打分、拖动规则、亮度曲线），26 项测试。没搬：往回拖的已解码画面缓存（用 Media3 的 scrubbing mode 代替）。
+  模拟器冒烟测试 `tools/android-smoke.sh`（API 34）：首页、自动播放、横竖屏、左右滑、长按 2 倍速、双击、亮度 200%、重选缩略图、正式包（R8 压缩后）都过。
+
 ### 接下来
 
 - 等用户试 1.2.1 往回滑的手感（特别是滑的时候画面会糊一点、手机竖拍的视频方向对不对），以及 1.2 首页（封面、分享进来、添加文件夹）。
