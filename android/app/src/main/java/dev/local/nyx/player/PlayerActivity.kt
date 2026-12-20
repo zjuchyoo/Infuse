@@ -170,6 +170,10 @@ class PlayerActivity : ComponentActivity() {
         }
         ContextCompat.registerReceiver(this, actionReceiver, IntentFilter(ACTION_PIP), ContextCompat.RECEIVER_NOT_EXPORTED)
         actionReceiverRegistered = true
+        // 返回键 / 返回手势：存进度、关掉播放界面（不进小窗）
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = close()
+        })
         load(intent)
         startTicker()
     }
@@ -371,6 +375,10 @@ class PlayerActivity : ComponentActivity() {
 
     fun close() {
         saveProgress()
+        // 关的时候不要自动进小窗
+        wantsToPlay = false
+        player.pause()
+        updatePipParams()
         finish()
     }
 
