@@ -1,0 +1,3 @@
+event=tick pos=4.63 dur=180.0 ready=true playing=true wants=true speed=1.0 controls=false seeks=0/0 land=0/0/0 cost=30/100 gop=10.00 bright=-1 max=200 boost=false pip=false orient=LANDSCAPE dt=0 err=false
+event=tick pos=38.87 dur=180.0 ready=true playing=false wants=true speed=1.0 controls=false seeks=3/0 land=0/1/0 cost=30/100 gop=10.00 bright=-1 max=200 boost=false pip=false orient=LANDSCAPE dt=0 err=false
+event=tick pos=76.77 dur=180.0 ready=true playing=true wants=true speed=1.0 controls=false seeks=7/0 land=3/2/1632 cost=30/91 gop=10.00 bright=118 max=200 boost=true pip=false orient=LANDSCAPE dt=0 err=false
