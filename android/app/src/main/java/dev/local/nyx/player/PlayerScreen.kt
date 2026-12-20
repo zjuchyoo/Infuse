@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -318,7 +319,7 @@ private fun TimeText(text: String, modifier: Modifier = Modifier) {
         color = Color.White.copy(alpha = 0.9f),
         fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
-        fontFeatureSettings = "tnum",
+        style = TextStyle(fontFeatureSettings = "tnum"),
         modifier = modifier,
     )
 }
@@ -482,7 +483,7 @@ private fun ScrubHud(activity: PlayerActivity) {
                     }
                 },
                 fontSize = 15.sp,
-                fontFeatureSettings = "tnum",
+                style = TextStyle(fontFeatureSettings = "tnum"),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = top)
