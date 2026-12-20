@@ -57,9 +57,22 @@ jobs:
         run: |
           set -o pipefail
           chmod +x gradlew
-          ./gradlew --no-daemon --stacktrace \
-            -PnyxVersion="$VERSION" -PnyxBuild="${{ github.run_number }}" \
-            :core:test :app:assembleRelease :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/build.log"
+          # Maven Central 偶尔回「请求太多」（429）：下载失败就等一会儿再试，最多 3 次
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon --stacktrace \
+              -PnyxVersion="$VERSION" -PnyxBuild="${{ github.run_number }}" \
+              :core:test :app:assembleRelease :app:assembleDebug > "$RUNNER_TEMP/build.log" 2>&1; then
+              tail -40 "$RUNNER_TEMP/build.log"
+              exit 0
+            fi
+            tail -60 "$RUNNER_TEMP/build.log"
+            if grep -q "Could not resolve\|Could not GET\|Could not download" "$RUNNER_TEMP/build.log" && [ $attempt -lt 3 ]; then
+              echo "下载依赖失败，90 秒后重试（第 $attempt 次）"
+              sleep 90
+            else
+              exit 1
+            fi
+          done
 
       - name: 推到 android-build 分支
         if: always()
