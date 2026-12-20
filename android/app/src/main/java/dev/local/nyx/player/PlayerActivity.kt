@@ -253,6 +253,11 @@ class PlayerActivity : ComponentActivity() {
             updatePipParams()
         }
 
+        override fun onRenderedFirstFrame() {
+            // 跳转后第一帧画面出来了（拖动时等它再发下一次跳转）
+            scrubber.frameShown()
+        }
+
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             val current = item ?: return
             if ((current.width <= 0 || current.height <= 0) && videoSize.width > 0) {
@@ -331,7 +336,7 @@ class PlayerActivity : ComponentActivity() {
             "NyxProbe",
             "event=$event pos=${"%.2f".format(player.currentPosition / 1000.0)} dur=${"%.1f".format(duration)} ready=$isReady " +
                 "playing=${player.isPlaying} wants=$wantsToPlay speed=${player.playbackParameters.speed} controls=$controlsVisible " +
-                "seeks=${scrubber.exactSeeks}/${scrubber.keySeeks} cost=${"%.0f".format(scrubber.core.forwardSeekCost * 1000)}/${"%.0f".format(scrubber.core.backwardSeekCost * 1000)} " +
+                "seeks=${scrubber.exactSeeks}/${scrubber.keySeeks} land=${scrubber.landed}/${scrubber.timeouts}/${"%.0f".format(scrubber.averageLandMs)} cost=${"%.0f".format(scrubber.core.forwardSeekCost * 1000)}/${"%.0f".format(scrubber.core.backwardSeekCost * 1000)} " +
                 "gop=${"%.2f".format(scrubber.core.keyFrameInterval)} bright=${brightness.total} max=${brightness.maxTotal} boost=${brightness.isBoosting} " +
                 "pip=$inPip orient=$orientation dt=$doubleTapTotal err=${errorText != null}",
         )

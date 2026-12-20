@@ -119,7 +119,7 @@ inp swipe $((SW * 7 / 10)) $((SH / 2)) $((SW * 4 / 10)) $((SH / 2)) 1200
 sleep 2
 AFTER=$(probe_field pos)
 python3 -c "import sys; sys.exit(0 if float('$BEFORE') - float('$AFTER') > 8 else 1)"; check "往回滑，位置后退 8 秒以上（$BEFORE → $AFTER）" $?
-SEEKS=$(probe_field seeks); log "跳转次数（精确/关键帧）$SEEKS，关键帧间隔 $(probe_field gop)"
+SEEKS=$(probe_field seeks); log "跳转次数（精确/关键帧）$SEEKS，画面出来/等超时/平均毫秒 $(probe_field land)，关键帧间隔 $(probe_field gop)"
 
 log "长按 2 倍速"
 inp swipe $((SW / 2)) $((SH / 2)) $((SW / 2)) $((SH / 2)) 3000 &
@@ -154,9 +154,10 @@ inp swipe $((SW / 5)) $((SH / 10)) $((SW / 5)) $((SH * 9 / 10)) 800
 sleep 1.5
 [ "$(probe_field err)" = "false" ]; check "增亮后视频照常（没有报错）" $?
 
-log "暂停、设为封面"
-if [ "$(probe_field controls)" = "false" ]; then inp tap $((SW / 2)) $((SH / 3)); sleep 0.5; fi
-if find pause "player.playPause"; then adb shell input tap "$FX" "$FY"; fi
+log "暂停、设为封面（播放 / 暂停按钮在屏幕正中间）"
+dismiss_dialogs
+if [ "$(probe_field controls)" = "false" ]; then adb shell input tap $((SW / 2)) $((SH / 3)); sleep 0.4; fi
+adb shell input tap $((SW / 2)) $((SH / 2))
 sleep 1.5
 [ "$(probe_field wants)" = "false" ]; check "点了暂停" $?
 shot 08-paused

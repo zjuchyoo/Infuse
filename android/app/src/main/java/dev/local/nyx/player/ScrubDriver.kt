@@ -70,10 +70,21 @@ class ScrubDriver(private val player: ExoPlayer) : Choreographer.FrameCallback {
     /** 播放器线程：一帧画面要显示了 */
     fun onFrameAboutToRender(): Boolean = awaitingFrame.getAndSet(false)
 
+    /** 统计：跳转后画面出来的次数、等超时的次数、平均等了多久（毫秒） */
+    var landed = 0
+        private set
+    var timeouts = 0
+        private set
+    private var landedTotal = 0.0
+    val averageLandMs: Double get() = if (landed > 0) landedTotal / landed * 1000 else 0.0
+
     /** 主线程：跳转后的画面出来了 */
     fun frameShown() {
         if (seekSentAt == 0L) return
+        awaitingFrame.set(false)
         val elapsed = (SystemClock.elapsedRealtimeNanos() - seekSentAt) / 1e9
+        landed++
+        landedTotal += elapsed
         seekSentAt = 0L
         if (seekExact) core.recordExactSeek(elapsed)
     }
@@ -82,6 +93,7 @@ class ScrubDriver(private val player: ExoPlayer) : Choreographer.FrameCallback {
         if (seekSentAt == 0L) return false
         // 半秒还没出画面（比如跳到同一帧不会再画）就不等了
         if (SystemClock.elapsedRealtimeNanos() - seekSentAt > 500_000_000L) {
+            timeouts++
             seekSentAt = 0L
             awaitingFrame.set(false)
             return false
