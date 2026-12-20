@@ -44,6 +44,11 @@ screen_size() { # 现在屏幕的宽高（转屏后会变）
 dismiss_dialogs() {
   adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
   adb pull /sdcard/ui.xml "$OUT/ui-dialog.xml" > /dev/null 2>&1
+  if grep -q 'text="Got it"' "$OUT/ui-dialog.xml" 2>/dev/null; then
+    local got
+    got=$($UI find "$OUT/ui-dialog.xml" "Got it" --text)
+    if [ -n "$got" ]; then read -r DX DY _ <<< "$got"; adb shell input tap "$DX" "$DY"; log "关掉了全屏说明"; sleep 1; fi
+  fi
   if grep -q "isn't responding\|keeps stopping" "$OUT/ui-dialog.xml" 2>/dev/null; then
     local result
     result=$($UI find "$OUT/ui-dialog.xml" "Wait" --text) || result=$($UI find "$OUT/ui-dialog.xml" "Close app" --text)
@@ -63,6 +68,8 @@ adb install -r -g "$APK" || { log "装不上"; exit 1; }
 adb shell pm grant $PKG android.permission.READ_MEDIA_VIDEO 2>/dev/null
 adb shell settings put system screen_brightness 102
 adb shell settings put global hide_error_dialogs 1
+# 第一次全屏时系统弹「Viewing full screen」说明，先标成看过了
+adb shell settings put secure immersive_mode_confirmations confirmed
 # 刚开机桌面程序忙，等它缓一缓
 sleep 20
 adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null 2>&1
