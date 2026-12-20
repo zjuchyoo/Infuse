@@ -94,6 +94,8 @@ class ScrubDriver(private val player: ExoPlayer) : Choreographer.FrameCallback {
         // 半秒还没出画面（比如跳到同一帧不会再画）就不等了
         if (SystemClock.elapsedRealtimeNanos() - seekSentAt > 500_000_000L) {
             timeouts++
+            // 精确跳转半秒还没出画面：至少要这么久，记进耗时（这样太慢的片子快速拖时会改用关键帧，画面跟得上手）
+            if (seekExact) core.recordExactSeek(0.5)
             seekSentAt = 0L
             awaitingFrame.set(false)
             return false
