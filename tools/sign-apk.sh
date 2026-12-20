@@ -8,5 +8,5 @@ if [ ! -f "$JAR" ]; then
   mkdir -p "$(dirname "$JAR")"
   curl -fsSL -o "$JAR" https://repo1.maven.org/maven2/com/android/tools/build/apksig/2.3.0/apksig-2.3.0.jar
 fi
-java -cp "$JAR" "$HERE/SignApk.java" "$1" "$2" "$3" "$4"
+java --add-exports java.base/sun.security.x509=ALL-UNNAMED --add-exports java.base/sun.security.pkcs=ALL-UNNAMED -cp "$JAR" "$HERE/SignApk.java" "$1" "$2" "$3" "$4"
 python3 "$HERE/check-apk-align.py" "$2"

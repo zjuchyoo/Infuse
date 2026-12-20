@@ -17,6 +17,7 @@ check() { # 描述 条件(0=通过)
 }
 shot() { adb exec-out screencap -p > "$OUT/$1.png" 2>/dev/null; log "截图 $1"; }
 dump() {
+  dismiss_dialogs
   adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
   adb pull /sdcard/ui.xml "$OUT/ui-$1.xml" > /dev/null 2>&1
 }
@@ -32,26 +33,38 @@ find() {
 probe() { adb logcat -d -s NyxProbe:D | grep "event=" | tail -1 | sed 's/.*event=/event=/'; }
 probe_field() { probe | tr ' ' '\n' | grep "^$1=" | head -1 | cut -d= -f2; }
 screen_size() { # 现在屏幕的宽高（转屏后会变）
+  read -r PW PH < <(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1 | tr 'x' ' ')
   dump size
-  read -r SW SH < <(python3 - "$OUT/ui-size.xml" <<'EOF'
-import re, sys, xml.etree.ElementTree as ET
-root = ET.parse(sys.argv[1]).getroot()
-best = (0, 0)
-for n in root.iter("node"):
-    m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds", ""))
-    if m:
-        x1, y1, x2, y2 = map(int, m.groups())
-        if (x2 - x1) * (y2 - y1) > best[0] * best[1]:
-            best = (x2 - x1, y2 - y1)
-print(best[0], best[1])
-EOF
-)
+  local rot
+  rot=$(grep -o 'rotation="[0-9]"' "$OUT/ui-size.xml" | head -1 | grep -o '[0-9]')
+  if [ "${rot:-0}" = "1" ] || [ "${rot:-0}" = "3" ]; then SW=$PH; SH=$PW; else SW=$PW; SH=$PH; fi
 }
+# 模拟器上桌面程序有时卡住弹「isn't responding」，挡住界面：点「Wait」关掉
+dismiss_dialogs() {
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
+  adb pull /sdcard/ui.xml "$OUT/ui-dialog.xml" > /dev/null 2>&1
+  if grep -q "isn't responding\|keeps stopping" "$OUT/ui-dialog.xml" 2>/dev/null; then
+    local result
+    result=$($UI find "$OUT/ui-dialog.xml" "Wait" --text) || result=$($UI find "$OUT/ui-dialog.xml" "Close app" --text)
+    if [ -n "$result" ]; then
+      read -r DX DY _ <<< "$result"
+      adb shell input tap "$DX" "$DY"
+      log "关掉了系统的「没有响应」提示"
+      sleep 1
+    fi
+  fi
+}
+
+inp() { dismiss_dialogs; adb shell input "$@"; }
 
 log "安装 $APK"
 adb install -r -g "$APK" || { log "装不上"; exit 1; }
 adb shell pm grant $PKG android.permission.READ_MEDIA_VIDEO 2>/dev/null
 adb shell settings put system screen_brightness 102
+adb shell settings put global hide_error_dialogs 1
+# 刚开机桌面程序忙，等它缓一缓
+sleep 20
+adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null 2>&1
 for f in "$VIDEOS"/*.mp4; do adb push "$f" /sdcard/Movies/ > /dev/null; done
 for f in "$VIDEOS"/*.mp4; do
   adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///sdcard/Movies/$(basename "$f")" > /dev/null
@@ -70,7 +83,7 @@ find home3 "video:720x1280"; check "首页有竖拍的测试视频" $?
 find home4 "video:640x360"; R=$?; check "3 秒短片默认不显示" $((R == 0 ? 1 : 0))
 
 log "打开横的视频（10 秒一个关键帧）"
-if find open "video:1280x720"; then adb shell input tap "$FX" "$FY"; fi
+if find open "video:1280x720"; then inp tap "$FX" "$FY"; fi
 sleep 6
 shot 02-player
 P=$(probe); echo "$P" >> "$OUT/probes.txt"
@@ -85,7 +98,7 @@ log "屏幕 ${SW}x${SH}"
 
 log "往前左右滑"
 BEFORE=$(probe_field pos)
-adb shell input swipe $((SW * 3 / 10)) $((SH / 2)) $((SW * 7 / 10)) $((SH / 2)) 1200
+inp swipe $((SW * 3 / 10)) $((SH / 2)) $((SW * 7 / 10)) $((SH / 2)) 1200
 sleep 2
 AFTER=$(probe_field pos)
 probe >> "$OUT/probes.txt"
@@ -94,14 +107,14 @@ shot 04-after-swipe
 
 log "往回左右滑"
 BEFORE=$(probe_field pos)
-adb shell input swipe $((SW * 7 / 10)) $((SH / 2)) $((SW * 4 / 10)) $((SH / 2)) 1200
+inp swipe $((SW * 7 / 10)) $((SH / 2)) $((SW * 4 / 10)) $((SH / 2)) 1200
 sleep 2
 AFTER=$(probe_field pos)
 python3 -c "import sys; sys.exit(0 if float('$BEFORE') - float('$AFTER') > 8 else 1)"; check "往回滑，位置后退 8 秒以上（$BEFORE → $AFTER）" $?
 SEEKS=$(probe_field seeks); log "跳转次数（精确/关键帧）$SEEKS，关键帧间隔 $(probe_field gop)"
 
 log "长按 2 倍速"
-adb shell input swipe $((SW / 2)) $((SH / 2)) $((SW / 2)) $((SH / 2)) 3000 &
+inp swipe $((SW / 2)) $((SH / 2)) $((SW / 2)) $((SH / 2)) 3000 &
 sleep 1.8
 shot 05-speed
 [ "$(probe_field speed)" = "2.0" ]; check "长按时 2 倍速" $?
@@ -111,7 +124,7 @@ sleep 1.2
 
 log "双击右边快进"
 BEFORE=$(probe_field pos)
-adb shell "input tap $((SW * 4 / 5)) $((SH / 2)); input tap $((SW * 4 / 5)) $((SH / 2))"
+dismiss_dialogs; adb shell "input tap $((SW * 4 / 5)) $((SH / 2)); input tap $((SW * 4 / 5)) $((SH / 2))"
 sleep 0.4
 shot 06-doubletap
 sleep 1.5
@@ -119,7 +132,7 @@ AFTER=$(probe_field pos)
 python3 -c "import sys; d=float('$AFTER')-float('$BEFORE'); sys.exit(0 if 9 < d < 14 else 1)"; check "双击右边前进 10 秒（$BEFORE → $AFTER）" $?
 
 log "左半屏往上滑调亮度（滑过 100% 进画面增亮）"
-adb shell input swipe $((SW / 5)) $((SH * 9 / 10)) $((SW / 5)) $((SH / 10)) 1500 &
+inp swipe $((SW / 5)) $((SH * 9 / 10)) $((SW / 5)) $((SH / 10)) 1500 &
 sleep 1.2
 shot 07-brightness
 wait
@@ -127,24 +140,24 @@ sleep 1.5
 probe >> "$OUT/probes.txt"
 B=$(probe_field bright); log "亮度 $B%，上限 $(probe_field max)%，增亮 $(probe_field boost)"
 [ "${B:-0}" -gt 100 ] 2>/dev/null; check "亮度调到 100% 以上（$B%）" $?
-adb shell input swipe $((SW / 5)) $((SH / 10)) $((SW / 5)) $((SH * 9 / 10)) 800
+inp swipe $((SW / 5)) $((SH / 10)) $((SW / 5)) $((SH * 9 / 10)) 800
 sleep 1.5
 [ "$(probe_field err)" = "false" ]; check "增亮后视频照常（没有报错）" $?
 
 log "暂停、设为封面"
-adb shell input tap $((SW / 2)) $((SH / 3))
+inp tap $((SW / 2)) $((SH / 3))
 sleep 1
 if find pause "player.playPause"; then adb shell input tap "$FX" "$FY"; fi
 sleep 1.5
 [ "$(probe_field wants)" = "false" ]; check "点了暂停" $?
 shot 08-paused
 find cover "player.setCover"; check "暂停时有「设为封面」" $?
-if [ -n "$FX" ]; then adb shell input tap "$FX" "$FY"; sleep 2.5; shot 09-cover-toast; fi
+if [ -n "$FX" ]; then inp tap "$FX" "$FY"; sleep 2.5; shot 09-cover-toast; fi
 
 log "拖进度条"
 if find bar "player.seekBar"; then
   W=$((X2 - X1))
-  adb shell input swipe $((X1 + W / 5)) "$FY" $((X1 + W * 3 / 5)) "$FY" 1000
+  inp swipe $((X1 + W / 5)) "$FY" $((X1 + W * 3 / 5)) "$FY" 1000
   sleep 2
   POS=$(probe_field pos)
   python3 -c "import sys; p=float('$POS'); sys.exit(0 if 35 < p < 55 else 1)"; check "进度条拖到 3/5 左右（$POS 秒，片长 75）" $?
@@ -161,16 +174,16 @@ if find bar "player.seekBar"; then
 fi
 
 log "小窗"
-if find play "player.playPause"; then adb shell input tap "$FX" "$FY"; fi
+if find play "player.playPause"; then inp tap "$FX" "$FY"; fi
 sleep 1
 if find pip "player.pip"; then
-  adb shell input tap "$FX" "$FY"
+  inp tap "$FX" "$FY"
   sleep 4
   shot 12-pip
   [ "$(probe_field pip)" = "true" ]; check "点小窗按钮进了小窗" $?
   [ "$(probe_field playing)" = "true" ]; check "小窗里接着播" $?
   log "首页再点同一个视频，回到播放界面"
-  if find again "video:1280x720"; then adb shell input tap "$FX" "$FY"; fi
+  if find again "video:1280x720"; then inp tap "$FX" "$FY"; fi
   sleep 4
   shot 13-restored
   [ "$(probe_field pip)" = "false" ]; check "小窗回到全屏" $?
@@ -181,43 +194,43 @@ fi
 log "返回首页"
 adb shell input tap $((SW / 2)) $((SH / 3))
 sleep 1
-if find close "player.close"; then adb shell input tap "$FX" "$FY"; else adb shell input keyevent 4; fi
+if find close "player.close"; then adb shell input tap "$FX" "$FY"; else inp keyevent 4; fi
 sleep 3
 shot 14-home-after
 
 log "长按卡片 → 重选缩略图"
 if find card "video:1280x720"; then
-  adb shell input swipe "$FX" "$FY" "$FX" "$FY" 1200
+  inp swipe "$FX" "$FY" "$FX" "$FY" 1200
   sleep 1.5
   shot 15-card-menu
   if find menu "重选缩略图" --text; then
-    adb shell input tap "$FX" "$FY"
+    inp tap "$FX" "$FY"
     sleep 15
     shot 16-thumb-choices
     find cand "thumb.candidate.2"; check "重选缩略图里有推荐候选" $?
     if find drag "thumb.tab.drag"; then
-      adb shell input tap "$FX" "$FY"
+      inp tap "$FX" "$FY"
       sleep 8
       shot 17-thumb-drag
       find use "thumb.useFrame"; check "拖动选帧页有「用这张当封面」" $?
-      if [ -n "$FX" ]; then adb shell input tap "$FX" "$FY"; sleep 2; fi
+      if [ -n "$FX" ]; then inp tap "$FX" "$FY"; sleep 2; fi
     fi
   else
     check "长按菜单里有「重选缩略图」" 1
   fi
 fi
 shot 18-home-cover
-adb shell input keyevent 4 > /dev/null 2>&1
+inp keyevent 4 > /dev/null 2>&1
 sleep 1
 
 log "打开竖拍视频"
 adb shell am start -W -n $PKG/dev.local.nyx.MainActivity > /dev/null
 sleep 2
-if find portrait "video:720x1280"; then adb shell input tap "$FX" "$FY"; fi
+if find portrait "video:720x1280"; then inp tap "$FX" "$FY"; fi
 sleep 5
 shot 19-portrait
 [ "$(probe_field orient)" = "PORTRAIT" ]; check "竖拍视频竖屏" $?
-adb shell input keyevent 4
+inp keyevent 4
 sleep 2
 
 adb logcat -d > "$OUT/logcat.txt"

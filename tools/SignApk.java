@@ -1,4 +1,4 @@
-// 给安卓安装包签名（v1 + v2），用 Maven Central 上的 apksig 库，不需要安卓开发包。
+// 给安卓安装包签名（v2，最低安卓 8 用不到 v1），用 Maven Central 上的 apksig 库，不需要安卓开发包。
 // 用法：java -cp apksig.jar tools/SignApk.java <没签名.apk> <输出.apk> <签名文件.p12> <密码文件>
 import com.android.apksig.ApkSigner;
 import com.android.apksig.ApkVerifier;
@@ -27,7 +27,7 @@ public class SignApk {
             .setInputApk(in)
             .setOutputApk(out)
             .setMinSdkVersion(26)
-            .setV1SigningEnabled(true)
+            .setV1SigningEnabled(false) // 安卓 7 起只看 v2；老的 v1 签名代码在新版 Java 上跑不了
             .setV2SigningEnabled(true)
             .setCreatedBy("Nyx")
             .build()
