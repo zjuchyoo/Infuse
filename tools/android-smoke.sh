@@ -140,7 +140,9 @@ AFTER=$(probe_field pos)
 python3 -c "import sys; d=float('$AFTER')-float('$BEFORE'); sys.exit(0 if 9 < d < 14 else 1)"; check "双击右边前进 10 秒（$BEFORE → $AFTER）" $?
 
 log "左半屏往上滑调亮度（滑过 100% 进画面增亮）"
-inp swipe $((SW / 5)) $((SH * 9 / 10)) $((SW / 5)) $((SH / 10)) 1500 &
+inp swipe $((SW / 5)) $((SH * 9 / 10)) $((SW / 5)) $((SH / 10)) 900
+sleep 0.3
+adb shell input swipe $((SW / 5)) $((SH * 9 / 10)) $((SW / 5)) $((SH / 10)) 1500 &
 sleep 1.2
 shot 07-brightness
 wait
@@ -153,8 +155,7 @@ sleep 1.5
 [ "$(probe_field err)" = "false" ]; check "增亮后视频照常（没有报错）" $?
 
 log "暂停、设为封面"
-inp tap $((SW / 2)) $((SH / 3))
-sleep 1
+if [ "$(probe_field controls)" = "false" ]; then inp tap $((SW / 2)) $((SH / 3)); sleep 0.5; fi
 if find pause "player.playPause"; then adb shell input tap "$FX" "$FY"; fi
 sleep 1.5
 [ "$(probe_field wants)" = "false" ]; check "点了暂停" $?
@@ -168,7 +169,8 @@ if find bar "player.seekBar"; then
   inp swipe $((X1 + W / 5)) "$FY" $((X1 + W * 3 / 5)) "$FY" 1000
   sleep 2
   POS=$(probe_field pos)
-  python3 -c "import sys; p=float('$POS'); sys.exit(0 if 35 < p < 55 else 1)"; check "进度条拖到 3/5 左右（$POS 秒，片长 75）" $?
+  DUR=$(probe_field dur)
+  python3 -c "import sys; p=float('$POS')/float('$DUR'); sys.exit(0 if 0.5 < p < 0.7 else 1)"; check "进度条拖到 3/5 左右（$POS 秒，片长 $DUR）" $?
   shot 10-seekbar
   log "进度条精调（手指往上移）"
   adb shell input motionevent DOWN $((X1 + W / 2)) "$FY"
@@ -181,9 +183,7 @@ if find bar "player.seekBar"; then
   sleep 1
 fi
 
-log "小窗"
-if find play "player.playPause"; then inp tap "$FX" "$FY"; fi
-sleep 1
+log "小窗（暂停时控制栏一直在，小窗按钮会先开始播放）"
 if find pip "player.pip"; then
   inp tap "$FX" "$FY"
   sleep 4
@@ -200,8 +200,7 @@ else
 fi
 
 log "返回首页"
-adb shell input tap $((SW / 2)) $((SH / 3))
-sleep 1
+if [ "$(probe_field controls)" = "false" ]; then adb shell input tap $((SW / 2)) $((SH / 3)); sleep 0.5; fi
 if find close "player.close"; then adb shell input tap "$FX" "$FY"; else inp keyevent 4; fi
 sleep 3
 shot 14-home-after

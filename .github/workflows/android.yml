@@ -114,8 +114,8 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
           mkdir -p "$RUNNER_TEMP/videos"
           cd "$RUNNER_TEMP/videos"
-          # 1280×720、75 秒、10 秒一个关键帧（像网上下载的片子）
-          ffmpeg -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=30" -f lavfi -i "sine=frequency=440" -t 75 \
+          # 1280×720、3 分钟、10 秒一个关键帧（像网上下载的片子）
+          ffmpeg -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=30" -f lavfi -i "sine=frequency=440" -t 180 \
             -c:v libx264 -g 300 -keyint_min 300 -sc_threshold 0 -pix_fmt yuv420p -c:a aac -shortest sparse.mp4
           # 竖拍 720×1280、20 秒
           ffmpeg -loglevel error -f lavfi -i "testsrc=size=720x1280:rate=30" -t 20 -c:v libx264 -g 30 -pix_fmt yuv420p portrait.mp4

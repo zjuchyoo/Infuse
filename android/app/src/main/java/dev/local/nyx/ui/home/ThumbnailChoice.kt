@@ -55,6 +55,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,6 +101,7 @@ private class GrabberLane(context: android.content.Context, item: VideoItem) {
  * - 拖动选帧：拖时间轴看画面，松手在前后 0.5 秒里挑最清楚的那帧放大给看，点「用这张当封面」才存。
  * 选过的一直记住；「恢复自动挑选」回到自动挑的。
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun ThumbnailChoiceDialog(item: VideoItem, onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -112,6 +115,7 @@ fun ThumbnailChoiceDialog(item: VideoItem, onDismiss: () -> Unit) {
         Column(
             Modifier
                 .fillMaxSize()
+                .semantics { testTagsAsResourceId = true }
                 .background(Palette.background)
                 .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
