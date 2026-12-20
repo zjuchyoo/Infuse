@@ -90,6 +90,17 @@ jobs:
           git commit -q -m "安卓编译结果（$SOURCE $SHA，run ${{ github.run_id }}）"
           git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" android-build
 
+      - name: 正式包用临时签名签一下（只给模拟器测试用，测压缩混淆后的包能不能跑）
+        if: ${{ github.event_name == 'push' || inputs.emulator }}
+        run: |
+          set -euo pipefail
+          SIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          keytool -genkeypair -keystore "$RUNNER_TEMP/test.p12" -storetype PKCS12 -storepass testtest -keypass testtest \
+            -alias test -keyalg RSA -keysize 2048 -validity 30 -dname "CN=test" > /dev/null 2>&1
+          "$SIGNER" sign --ks "$RUNNER_TEMP/test.p12" --ks-pass pass:testtest \
+            --out "$RUNNER_TEMP/release-test.apk" android/app/build/outputs/apk/release/app-release-unsigned.apk
+          ls -la "$RUNNER_TEMP/release-test.apk"
+
       - name: 打开 KVM
         if: ${{ github.event_name == 'push' || inputs.emulator }}
         run: |
@@ -122,7 +133,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: bash tools/android-smoke.sh android/app/build/outputs/apk/debug/app-debug.apk "${{ runner.temp }}/videos" "${{ runner.temp }}/smoke"
+          script: bash tools/android-smoke.sh android/app/build/outputs/apk/debug/app-debug.apk "${{ runner.temp }}/videos" "${{ runner.temp }}/smoke" "${{ runner.temp }}/release-test.apk"
 
       - name: 推到 screens-android 分支
         if: ${{ always() && (github.event_name == 'push' || inputs.emulator) }}

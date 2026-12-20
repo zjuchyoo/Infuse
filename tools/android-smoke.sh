@@ -6,6 +6,7 @@ set -u
 APK="$1"
 VIDEOS="$2"
 OUT="$3"
+RELEASE_APK="${4:-}"
 mkdir -p "$OUT"
 PKG=dev.local.nyx.debug
 UI="python3 tools/android-ui.py"
@@ -232,6 +233,29 @@ shot 19-portrait
 [ "$(probe_field orient)" = "PORTRAIT" ]; check "竖拍视频竖屏" $?
 inp keyevent 4
 sleep 2
+
+if [ -n "$RELEASE_APK" ] && [ -f "$RELEASE_APK" ]; then
+  log "装正式包（压缩混淆过的）试一下"
+  adb install -r -g "$RELEASE_APK" > /dev/null && check "正式包装得上" 0 || check "正式包装得上" 1
+  adb shell pm grant dev.local.nyx android.permission.READ_MEDIA_VIDEO 2>/dev/null
+  adb shell am start -W -n dev.local.nyx/dev.local.nyx.MainActivity > /dev/null
+  sleep 10
+  shot 20-release-home
+  if find rhome "video:1280x720"; then
+    check "正式包首页有视频" 0
+    adb shell input tap "$FX" "$FY"
+    sleep 6
+    shot 21-release-player
+    inp swipe $((SW * 3 / 10)) $((SH / 2)) $((SW * 6 / 10)) $((SH / 2)) 1000
+    sleep 2
+    shot 22-release-swipe
+    inp keyevent 4
+    sleep 2
+  else
+    check "正式包首页有视频" 1
+  fi
+  if adb shell pidof dev.local.nyx > /dev/null; then check "正式包还在运行（没闪退）" 0; else check "正式包还在运行（没闪退）" 1; fi
+fi
 
 adb logcat -d > "$OUT/logcat.txt"
 adb logcat -d -s NyxProbe:D > "$OUT/probe-log.txt"
