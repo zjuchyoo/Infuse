@@ -596,6 +596,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     /// 关掉播放界面。`completion`：完全退出后再做的事（1.2：别的 App 分享进来一个视频时，先关掉正在放的再打开新的）。
     func close(then completion: (() -> Void)? = nil) {
         guard !isClosing else { return }
+        #if DEBUG
+        OrientationLog.shared.mark("close")
+        #endif
         scrubber.endScrubbing(at: nil)
         saveProgress()
         isClosing = true
@@ -618,6 +621,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             applyOrientation()
         }
         dismiss(animated: completion == nil) {
+            #if DEBUG
+            OrientationLog.shared.mark("dismissed")
+            #endif
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             completion?()
         }
@@ -1182,6 +1188,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     /// 点按钮打开小窗后：收起播放界面回到首页，小窗接着播。播放器和这个界面都留着，还原时原样弹回来。
     private func hideForPictureInPicture() {
         guard !isClosing, presentingViewController != nil else { return }
+        #if DEBUG
+        OrientationLog.shared.mark("pipHide")
+        #endif
         pipHidden = true
         PictureInPictureKeeper.hidden = self
         saveProgress()
