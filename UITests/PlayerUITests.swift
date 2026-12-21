@@ -259,6 +259,9 @@ final class PlayerUITests: XCTestCase {
         ui.openVideo(AppDriver.landscapeVideo)
         ui.waitForProbe("横屏视频打开后应该自动转成横屏", timeout: 8) { $0["orient"] == "landscape" }
         ui.setControls(visible: true)
+        // 1.3.7：关掉时首页跟着手机的方向。模拟器在 App 强制转屏后可能把模拟的手机方向也改掉，点之前摆回竖着拿
+        XCUIDevice.shared.orientation = .portrait
+        Thread.sleep(forTimeInterval: 1)
         ui.app.buttons["player.close"].tap()
         ui.waitForHome("关掉横屏播放后，首页应该回到竖屏") { $0 == "orient=portrait" }
     }

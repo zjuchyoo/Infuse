@@ -859,12 +859,16 @@ private extension View {
     func homeTestProbe() -> some View {
         #if DEBUG
         background(
-            GeometryReader { proxy in
-                Color.clear
-                    .frame(width: 2, height: 2)
-                    .accessibilityElement()
-                    .accessibilityLabel(proxy.size.width > proxy.size.height ? "orient=landscape" : "orient=portrait")
-                    .accessibilityIdentifier("home.probe")
+            ZStack(alignment: .topLeading) {
+                GeometryReader { proxy in
+                    Color.clear
+                        .frame(width: 2, height: 2)
+                        .accessibilityElement()
+                        .accessibilityLabel(proxy.size.width > proxy.size.height ? "orient=landscape" : "orient=portrait")
+                        .accessibilityIdentifier("home.probe")
+                }
+                // 1.3.7：逐帧的方向记录（数回首页时转了几次）
+                OrientationLogProbe()
             }
         )
         #else

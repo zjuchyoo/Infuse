@@ -59,8 +59,12 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private var orientation: PlayerOrientation
     /// 用户点过横竖屏按钮：之后不再自动改方向。
     private var userChoseOrientation = false
-    /// 打开播放界面之前首页的方向，关掉时转回去。
+    /// 打开播放界面之前首页的方向。关掉时手机平放、读不出手机方向就转回这个。
     private var homeOrientation: PlayerOrientation?
+    /// 1.3.7：正在转向首页的方向，转完要做的事（退出播放界面）
+    private var afterReturnTurn: (() -> Void)?
+    /// 打开了手机方向通知（要在收尾时关掉）
+    private var watchingDeviceOrientation = false
 
     private var panMode = PanMode.none
     /// 这次滑动手指按下的位置（用来判断是左右滑还是上下滑）
@@ -121,6 +125,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // 1.3.7：关掉时要知道手机现在是横着还是竖着拿的（首页跟着手机转）
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        watchingDeviceOrientation = true
         view.backgroundColor = .black
         player.actionAtItemEnd = .pause
         playerView.player = player
@@ -255,6 +262,49 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         controls.setRotateTitle(currentOrientation.buttonTitle)
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        guard afterReturnTurn != nil else { return }
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            self?.finishReturnTurn()
+        }
+    }
+
+    /// 1.3.7：回首页后首页会是什么方向。首页横竖都支持、跟着手机转，所以按手机现在怎么拿；
+    /// 手机平放或读不出来时，按打开播放界面之前首页的方向。
+    private var returnOrientation: PlayerOrientation? {
+        switch UIDevice.current.orientation {
+        case .landscapeLeft, .landscapeRight: return .landscape
+        case .portrait: return .portrait
+        default: return homeOrientation
+        }
+    }
+
+    /// 1.3.7：退出播放界面前，先把屏幕转到首页会用的方向，转完再退。
+    ///
+    /// 以前是转回「打开前首页的方向」并且同时开始退出：手机已经横过来拿时，先转成竖屏，
+    /// 首页出来后又跟着手机转回横屏；转动和退出动画叠在一起时还会多抖几下。
+    /// 现在目标就是手机的方向（首页出来不会再转），而且等转完才退，所以最多转一次。
+    private func turnToReturnOrientation(then action: @escaping () -> Void) {
+        guard !isPad, let target = returnOrientation, target != currentOrientation else {
+            action()
+            return
+        }
+        orientation = target
+        afterReturnTurn = action
+        applyOrientation()
+        // 万一系统没转（请求失败、已经在转），最多等 1 秒就照样退出
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            self?.finishReturnTurn()
+        }
+    }
+
+    private func finishReturnTurn() {
+        guard let action = afterReturnTurn else { return }
+        afterReturnTurn = nil
+        action()
     }
 
     /// 把屏幕转到 `orientation`。iOS 16 以后，播放界面只支持横屏时系统不会自己转过去，要主动请求。
@@ -596,6 +646,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     /// 关掉播放界面。`completion`：完全退出后再做的事（1.2：别的 App 分享进来一个视频时，先关掉正在放的再打开新的）。
     func close(then completion: (() -> Void)? = nil) {
         guard !isClosing else { return }
+        #if DEBUG
+        OrientationLog.shared.mark("close")
+        #endif
+        afterReturnTurn = nil // 收成小窗的转动还没完就关掉：不再执行那次收起
         scrubber.endScrubbing(at: nil)
         saveProgress()
         isClosing = true
@@ -612,14 +666,15 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             completion?()
             return
         }
-        // iPhone：转回打开前首页的方向再退出（横屏看完回到竖着的首页）
-        if !isPad, let homeOrientation, homeOrientation != currentOrientation {
-            orientation = homeOrientation
-            applyOrientation()
-        }
-        dismiss(animated: completion == nil) {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            completion?()
+        // iPhone：先转到首页会用的方向（跟着手机），转完再退出
+        turnToReturnOrientation { [weak self] in
+            self?.dismiss(animated: completion == nil) {
+                #if DEBUG
+                OrientationLog.shared.mark("dismissed")
+                #endif
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                completion?()
+            }
         }
     }
 
@@ -630,6 +685,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         }
         cancellables.removeAll()
         frameCache.shutDown()
+        if watchingDeviceOrientation {
+            UIDevice.current.endGeneratingDeviceOrientationNotifications()
+            watchingDeviceOrientation = false
+        }
         pipController?.canStartPictureInPictureAutomaticallyFromInline = false
         pipController?.delegate = nil
         if PictureInPictureKeeper.hidden === self {
@@ -1182,17 +1241,20 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     /// 点按钮打开小窗后：收起播放界面回到首页，小窗接着播。播放器和这个界面都留着，还原时原样弹回来。
     private func hideForPictureInPicture() {
         guard !isClosing, presentingViewController != nil else { return }
+        #if DEBUG
+        OrientationLog.shared.mark("pipHide")
+        #endif
         pipHidden = true
         PictureInPictureKeeper.hidden = self
         saveProgress()
         hideControlsTask?.cancel()
         brightness.restoreScreen(currentScreen)
-        if !isPad, let homeOrientation, homeOrientation != currentOrientation {
-            orientationBeforePipHide = orientation
-            orientation = homeOrientation
-            applyOrientation()
+        // 还原时转回现在的方向（没转的话就是原样）
+        orientationBeforePipHide = orientation
+        turnToReturnOrientation { [weak self] in
+            guard let self, self.pipHidden, !self.isClosing, self.presentingViewController != nil else { return }
+            self.dismiss(animated: true)
         }
-        dismiss(animated: true)
     }
 
     /// 把收起的播放界面弹回来（小窗上点「还原」，或在首页又点了同一个视频）。
@@ -1204,6 +1266,17 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         pipHidden = false
         if PictureInPictureKeeper.hidden === self {
             PictureInPictureKeeper.hidden = nil
+        }
+        // 1.3.7：还在转向首页方向、还没退出就点了还原：不退了，转回原来的方向
+        if presentingViewController != nil {
+            afterReturnTurn = nil
+            if let saved = orientationBeforePipHide {
+                orientation = saved
+                orientationBeforePipHide = nil
+                applyOrientation()
+            }
+            completion()
+            return
         }
         guard let presenter = PlayerLauncher.topViewController() else {
             completion()
