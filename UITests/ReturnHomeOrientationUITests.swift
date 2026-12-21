@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 /// 1.3.7 的反馈：从播放页回到首页时，屏幕在横屏和竖屏之间快速变化好几次。
 ///
@@ -8,6 +9,8 @@ import XCTest
 final class ReturnHomeOrientationUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
+        // iPad 上播放界面不强制横竖屏、一直跟着设备转，这几项是按 iPhone 写的
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "iPad 不强制横竖屏")
     }
 
     override func tearDown() {
