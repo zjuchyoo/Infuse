@@ -219,6 +219,8 @@ gh workflow run ui-tests.yml --ref <分支>
   测量工具（Debug）：`App/Support/OrientationLog.swift` 用 `CADisplayLink` 逐帧看 `interfaceOrientation`，变化和 `close` / `pipHide` / `dismissed` 事件记成一串（`P@秒 R@秒 close@秒 …`），首页探针 `home.orientLog` 给测试读。
   新测试 `ReturnHomeOrientationUITests`（数点关闭后方向变了几次，≤1，且首页停在手机的方向）：转横手机后关、手机竖着关、手机横着开竖视频后关。
   旧代码 run 50886325838 三项都失败（3 次 / 3 次 / 停错方向），新代码 run 50886550279 三项都过（0 / 1 / 1 次）。
+  坑：模拟器上跑全量时，前面测试留下的模拟「手机方向」会让这几项停错方向（真手机的方向来自重力感应，不受影响），所以这些测试点关闭前用 `XCUIDevice` 再摆一次手机方向；方向记录里的 `d1`/`d3` 是系统报的手机方向。iPad 上跳过。
+  界面测试：全量 iPhone run 50890933497（除上面的坑外全过）、重跑回首页 3 项 run 50899519599 和播放页全部 run 50899523709 都过；iPad 全量 run 50890937285（横竖屏几项本来按 iPhone 写），iPad 小窗重跑 run 50903935429 过。发布 run 50908161526（编译号 22）。
 - 1.3.6（修重选缩略图点错位，2026-12-17）：用户装了 1.3.5 说少数视频在「重选缩略图」点「拖动选帧」实际点中了推荐右上角那张，点推荐画面也错位，大多数视频没事。
   原因：候选格子是 16:9，图片 `.scaledToFill()` 放在 `.overlay` 里，竖拍视频铺满时上下各超出一大截；`clipShape` 只裁画面不裁点按范围，超出的部分盖住了上面的分段按钮和上一排（后画的在上面）。1.3.2 起就有，1.3.5 上面加了分段按钮才容易碰到。首页卡片早有 `.contentShape(Rectangle())`，没事。
   修法：图片 `.allowsHitTesting(false)`，卡片 `.contentShape(圆角框)`；「现在的封面」小图也不接点按。
