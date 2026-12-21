@@ -24,7 +24,7 @@ final class ReturnHomeOrientationUITests: XCTestCase {
         ui.waitForProbe("横屏视频打开后应该自动转成横屏", timeout: 8) { $0["orient"] == "landscape" }
         XCUIDevice.shared.orientation = .landscapeLeft
         Thread.sleep(forTimeInterval: 2)
-        let changes = closeAndCountTurns(ui)
+        let changes = closeAndCountTurns(ui, holding: .landscapeLeft)
         XCTAssertLessThanOrEqual(changes, 1, "回首页时界面方向变了 \(changes) 次")
         ui.waitForHome("手机横着拿，回到首页应该是横屏") { $0 == "orient=landscape" }
     }
@@ -36,7 +36,7 @@ final class ReturnHomeOrientationUITests: XCTestCase {
         ui.openVideo(AppDriver.landscapeVideo)
         ui.waitForProbe("横屏视频打开后应该自动转成横屏", timeout: 8) { $0["orient"] == "landscape" }
         Thread.sleep(forTimeInterval: 1)
-        let changes = closeAndCountTurns(ui)
+        let changes = closeAndCountTurns(ui, holding: .portrait)
         XCTAssertLessThanOrEqual(changes, 1, "回首页时界面方向变了 \(changes) 次")
         ui.waitForHome("手机竖着拿，回到首页应该是竖屏") { $0 == "orient=portrait" }
     }
@@ -50,7 +50,7 @@ final class ReturnHomeOrientationUITests: XCTestCase {
         ui.openVideo(AppDriver.portraitVideo)
         ui.waitForProbe("竖屏视频应该竖着播", timeout: 8) { $0["orient"] == "portrait" }
         Thread.sleep(forTimeInterval: 1)
-        let changes = closeAndCountTurns(ui)
+        let changes = closeAndCountTurns(ui, holding: .landscapeLeft)
         XCTAssertLessThanOrEqual(changes, 1, "回首页时界面方向变了 \(changes) 次")
         ui.waitForHome("手机横着拿，回到首页应该是横屏") { $0 == "orient=landscape" }
     }
@@ -58,9 +58,14 @@ final class ReturnHomeOrientationUITests: XCTestCase {
     // MARK: - 小工具
 
     /// 点关闭，等转动和退出动画都结束，返回点关闭之后界面方向变了几次。
+    ///
+    /// `holding`：点关闭时手机怎么拿。模拟器在 App 强制转屏后，可能把模拟的「手机方向」也跟着改掉
+    /// （真手机不会），所以点之前再摆一次。
     @MainActor
-    private func closeAndCountTurns(_ ui: AppDriver) -> Int {
+    private func closeAndCountTurns(_ ui: AppDriver, holding: UIDeviceOrientation) -> Int {
         ui.setControls(visible: true)
+        XCUIDevice.shared.orientation = holding
+        Thread.sleep(forTimeInterval: 1)
         ui.app.buttons["player.close"].tap()
         ui.waitForHome("点关闭后应该回到首页", timeout: 15) { _ in true }
         Thread.sleep(forTimeInterval: 4)

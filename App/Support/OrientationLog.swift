@@ -7,18 +7,21 @@ import UIKit
 ///
 /// 1.3.7：用户说从播放页回首页时屏幕「横竖屏快速变化几次」。界面测试读一次界面要好几秒，
 /// 看不到一闪而过的转动，所以由 App 自己逐帧记下来，首页探针 `home.orientLog` 把整串交给测试数。
-/// 记法：P 竖屏、L / R 两种横屏，`@秒数` 是 App 启动后的时间；`close`、`pipHide`、`dismissed` 是播放界面的事件。
+/// 记法：P 竖屏、L / R 两种横屏，`@秒数` 是 App 启动后的时间；`close`、`pipHide`、`dismissed` 是播放界面的事件；
+/// `d1`～`d6` 是系统报的手机方向（`UIDeviceOrientation` 的数值：1 竖、3 / 4 横、5 / 6 平放）。
 @MainActor
 final class OrientationLog: NSObject, ObservableObject {
     static let shared = OrientationLog()
 
     @Published private(set) var text = ""
     private var last: String?
+    private var lastDevice: UIDeviceOrientation?
     private var link: CADisplayLink?
     private let start = CACurrentMediaTime()
 
     func startIfNeeded() {
         guard link == nil else { return }
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         let link = CADisplayLink(target: self, selector: #selector(tick))
         link.add(to: .main, forMode: .common)
         self.link = link
@@ -29,6 +32,11 @@ final class OrientationLog: NSObject, ObservableObject {
     }
 
     @objc private func tick() {
+        let device = UIDevice.current.orientation
+        if device != lastDevice {
+            lastDevice = device
+            append("d\(device.rawValue)")
+        }
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene }).first
         else { return }

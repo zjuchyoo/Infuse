@@ -211,6 +211,14 @@ gh workflow run ui-tests.yml --ref <分支>
      出版本前：iPhone 全部 21 项（首页截图那项没演示视频时跳过、画中画 2 项在 iPhone 上跳过）run 48996550000 + 重跑超时的 1 项 run 48999721686 都过；
      iPad 上画中画 2 项过（run 48996557689）。那次 iPad 上播放测试的横竖屏几项本来就是按 iPhone 写的（iPad 不强制横竖屏），不算问题。
 
+- 1.3.7（修回首页时横竖屏来回跳，2026-12-21）：用户说从播放页返回首页时，横屏和竖屏快速变化几次。只改 iOS。
+  原因（模拟器上逐帧记录复现）：`close()` 把方向设成「打开前首页的方向」`homeOrientation`、`requestGeometryUpdate`，**同时**马上 `dismiss`。转动和退出动画叠在一起，
+  手机一直竖着拿时也是 竖→横→竖 3 次（P→R→P）；手机横着拿时目标方向和手机不一致：首页（iPhone 支持竖和横、跟着手机转）出来后又被手机方向拉回去（R→P→R），或者干脆停在竖屏。
+  修法：`turnToReturnOrientation`——目标是手机现在的方向（`UIDevice.current.orientation`，横的两种算横屏；平放、读不出来时才用 `homeOrientation`），和现在一样就直接退；
+  不一样就先转，`viewWillTransition` 的转场结束后才 `dismiss`（最多等 1 秒兜底）。收成小窗回首页（`hideForPictureInPicture`）同样处理；转动没完就点「还原」则不退了、转回原方向；转动中点关闭会取消那次收起。iPad 不变（不强制方向）。
+  测量工具（Debug）：`App/Support/OrientationLog.swift` 用 `CADisplayLink` 逐帧看 `interfaceOrientation`，变化和 `close` / `pipHide` / `dismissed` 事件记成一串（`P@秒 R@秒 close@秒 …`），首页探针 `home.orientLog` 给测试读。
+  新测试 `ReturnHomeOrientationUITests`（数点关闭后方向变了几次，≤1，且首页停在手机的方向）：转横手机后关、手机竖着关、手机横着开竖视频后关。
+  旧代码 run 50886325838 三项都失败（3 次 / 3 次 / 停错方向），新代码 run 50886550279 三项都过（0 / 1 / 1 次）。
 - 1.3.6（修重选缩略图点错位，2026-12-17）：用户装了 1.3.5 说少数视频在「重选缩略图」点「拖动选帧」实际点中了推荐右上角那张，点推荐画面也错位，大多数视频没事。
   原因：候选格子是 16:9，图片 `.scaledToFill()` 放在 `.overlay` 里，竖拍视频铺满时上下各超出一大截；`clipShape` 只裁画面不裁点按范围，超出的部分盖住了上面的分段按钮和上一排（后画的在上面）。1.3.2 起就有，1.3.5 上面加了分段按钮才容易碰到。首页卡片早有 `.contentShape(Rectangle())`，没事。
   修法：图片 `.allowsHitTesting(false)`，卡片 `.contentShape(圆角框)`；「现在的封面」小图也不接点按。
