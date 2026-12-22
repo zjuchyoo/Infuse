@@ -132,9 +132,8 @@ jobs:
         if: inputs.compare != ''
         run: |
           set -o pipefail
-          # 两边用同一份测试，才是同一种量法、同一种测法
-          rm -rf other/UITests
-          cp -R UITests other/UITests
+          # 实测和首页的测试两边用同一份，才是同一种量法、同一种测法。别的测试用到了新版才有的东西，拷过去编不过
+          cp UITests/SwipeMeasureUITests.swift UITests/HomeUITests.swift other/UITests/
           cd other
           xcodegen generate
           xcodebuild build-for-testing \
