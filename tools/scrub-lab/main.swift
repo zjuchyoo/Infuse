@@ -843,6 +843,34 @@ func speedAndPlayback(_ url: URL) {
         spin(timeout: 1) { ScrubFiller.runningNow == 0 }
     }
 
+    // 跳到新地方停 1 秒（后台马上开始备这里），手指按下 0.1 秒后慢慢往前滑：头一下、后面几下播放器各要跳多久
+    for (name, fills) in [("旁边没有备画面", false), ("正在备、手指按下就让开", true)] {
+        var firsts: [Double] = []
+        var others: [Double] = []
+        for place in [33.47, 14.2, 53.9] {
+            let shelf = LabShelf(asset: asset, track: track, duration: duration, keyFrameInterval: 10.4, recipe: recipe)
+            var running = true
+            _ = seek(place)
+            if fills {
+                func next() {
+                    guard running else { return }
+                    _ = shelf.startNext(anchor: place, reach: 60, finish: { next() })
+                }
+                next()
+            }
+            spin(timeout: 1) { false }
+            if fills { shelf.filler.setPace(.paused) }
+            spin(timeout: 0.1) { false }
+            firsts.append(seek(place + 0.35))
+            for step in 2...6 { others.append(seek(place + 0.35 * Double(step))) }
+            running = false
+            shelf.filler.stop()
+            spin(timeout: 1) { ScrubFiller.runningNow == 0 }
+        }
+        print("刚跳到新地方就往前滑 · \(name)：头一下 \(firsts.map { ms($0) }.joined(separator: " / ")) 毫秒，"
+            + "后面每下平均 \(ms(others.reduce(0, +) / Double(others.count)))，最慢 \(ms(others.max() ?? 0))")
+    }
+
     // 叫停、让开要多久真正停下来
     let shelf = LabShelf(asset: asset, track: track, duration: duration, keyFrameInterval: 10.4, recipe: recipe)
     var stops: [Double] = []
