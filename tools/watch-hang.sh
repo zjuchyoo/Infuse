@@ -8,6 +8,7 @@ every=${3:-5}
 last=-1
 quiet=0
 taken=0
+report="${TMPDIR:-/tmp}/watch-hang-$$.txt"
 
 # 主线程那一段：从「Call graph:」后面的第一个线程，到第二个线程之前
 main_thread() {
@@ -37,8 +38,15 @@ while sleep "$every"; do
     pids=$(pgrep -x "$name")
     [ -n "$pids" ] || echo "◆ $name 没在运行"
     for pid in $pids; do
-      echo "◆ $name（$pid）主线程停在："
-      sudo sample "$pid" 1 -mayDie 2>&1 | main_thread | sed 's/^/◆   /'
+      # 变量名后面紧跟中文括号时要加花括号：Mac 自带的旧版 bash 会把括号当成名字的一部分
+      echo "◆ ${name}（${pid}）主线程停在："
+      rm -f "$report"
+      message=$(sudo sample "$pid" 1 -mayDie -file "$report" 2>&1)
+      if grep -aq '^Call graph:' "$report" 2>/dev/null; then
+        main_thread < "$report" | sed 's/^/◆   /'
+      else
+        echo "◆   取不到：$(echo "$message" | tail -n 3 | tr '\n' ' ' | cut -c1-300)"
+      fi
     done
   done
   quiet=0

@@ -9,7 +9,9 @@ pid=$!
   sleep "$limit"
   if kill -0 "$pid" 2>/dev/null; then
     echo "✘ $limit 秒还没跑完，卡在："
-    sudo sample "$pid" 1 -mayDie 2>&1 | sed -n '1,160p'
+    report="${TMPDIR:-/tmp}/with-limit-$$.txt"
+    sudo sample "$pid" 1 -mayDie -file "$report"
+    sed -n '1,160p' "$report"
     kill -9 "$pid"
   fi
 ) &
