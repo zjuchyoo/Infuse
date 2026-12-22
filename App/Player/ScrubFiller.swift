@@ -37,7 +37,7 @@ final class ScrubFiller: @unchecked Sendable {
     let packer: PicturePacker
     private let asset: AVAsset
     private let track: AVAssetTrack
-    private let queue = DispatchQueue(label: "dev.local.infuse.scrub-fill", qos: .utility)
+    private let queue = DispatchQueue(label: "dev.local.infuse.scrub-fill", qos: .default)
     private let decoder = SourceDecoder()
     private lazy var keyFrames = KeyFrameFinder(track: track)
 
@@ -66,6 +66,7 @@ final class ScrubFiller: @unchecked Sendable {
     }
 
     /// 解一段。`deliver`、`finish` 都在主线程调用，`finish` 一定在最后，只调用一次。
+    /// `urgent`：暂停着，用户随时会滑，快点备；播放中优先级放低一档，但不能最低，不然处理器忙的时候一直排不上队。
     func start(
         _ job: Job,
         urgent: Bool,
@@ -79,7 +80,7 @@ final class ScrubFiller: @unchecked Sendable {
         gate.set(pace)
         lock.unlock()
         let mailbox = PictureMailbox(deliver: deliver)
-        queue.async(qos: urgent ? .userInitiated : .utility, flags: .enforceQoS) { [self] in
+        queue.async(qos: urgent ? .userInitiated : .default, flags: .enforceQoS) { [self] in
             Self.counted {
                 Self.running += 1
                 Self.peak = max(Self.peak, Self.running)

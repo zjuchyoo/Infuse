@@ -93,6 +93,7 @@ final class ScrubDriver: NSObject {
     /// 1.4：手指刚按下、还没开始拖：先把当前位置前后几张解开，一拖就能换。
     func fingerDown() {
         guard !isScrubbing else { return }
+        frameCache?.fingerDown()
         frameCache?.open(at: currentTime, velocity: 0)
     }
 

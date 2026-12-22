@@ -76,7 +76,8 @@ final class ScrubFrameCache {
 
     private var captureLink: CADisplayLink?
     private var captureBusy = false
-    private let captureQueue = DispatchQueue(label: "dev.local.infuse.scrub-capture", qos: .utility)
+    /// 优先级不能低：播放中处理器忙的时候，低优先级的排不上队，一张都抄不到（1.4 模拟器上量到的）
+    private let captureQueue = DispatchQueue(label: "dev.local.infuse.scrub-capture", qos: .userInitiated)
 
     private struct Job {
         let id: Int
@@ -276,12 +277,17 @@ final class ScrubFrameCache {
         plan()
     }
 
+    /// 手指刚按下、还没开始拖：后台先让开，等会儿第一跳、第一张换图不用排在它手上那几张后面。
+    func fingerDown() {
+        fingerMoved()
+        updatePace()
+    }
+
     func scrubbingBegan(at position: Double) {
         isScrubbing = true
-        fingerMoving = false
-        fingerRestTask?.cancel()
         heading = .none
         anchor = position
+        fingerMoved()
         updateCapture()
         plan()
     }
@@ -290,17 +296,22 @@ final class ScrubFrameCache {
         guard position.isFinite else { return }
         if isScrubbing {
             if position != anchor { heading = position > anchor ? .forward : .backward }
-            fingerMoving = true
-            fingerRestTask?.cancel()
-            fingerRestTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                guard !Task.isCancelled, let self else { return }
-                self.fingerMoving = false
-                self.plan()
-            }
+            fingerMoved()
         }
         anchor = position
         plan()
+    }
+
+    /// 手指在动；0.25 秒没有新动静才算停下。
+    private func fingerMoved() {
+        fingerMoving = true
+        fingerRestTask?.cancel()
+        fingerRestTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.fingerMoving = false
+            self.plan()
+        }
     }
 
     func scrubbingEnded(at position: Double?) {
@@ -560,7 +571,7 @@ final class ScrubFrameCache {
         let spare = keyFrameInterval + chunk
         filler.start(
             ScrubFiller.Job(range: range, keep: max(anchor - reach - spare, 0)...(anchor + reach + spare), existing: index),
-            urgent: isScrubbing,
+            urgent: !isPlaying,
             deliver: { [weak self] batch in
                 MainActor.assumeIsolated {
                     guard let self, token == self.generation else { return }
