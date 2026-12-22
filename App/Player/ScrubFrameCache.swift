@@ -107,6 +107,13 @@ final class ScrubFrameCache {
     private(set) var jobsStarted = 0
     /// 同时在跑的后台解码最多有几个（界面测试的探针里显示）。
     var peakRunningJobs: Int { ScrubFiller.peakRunning }
+    /// 1.4：慢慢备的时候一批（4 张）平均忙多少、歇多少毫秒、催过解码器几次（界面测试的探针里显示）。
+    var fillingPace: String {
+        let times = ScrubFiller.batchTimes
+        guard times.count > 0 else { return "-" }
+        let each = 1000 / Double(times.count)
+        return "\(times.count):\(Int(times.busy * each)):\(Int(times.rest * each)):\(filler?.nudges ?? 0)"
+    }
     /// 1.3.4：现在有几个后台解码在跑（滑动成绩单用）。
     nonisolated static var runningJobs: Int { ScrubFiller.runningNow }
     /// 一共占多少内存（字节，界面测试的探针里显示）。

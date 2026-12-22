@@ -69,6 +69,41 @@ final class SwipeMeasureUITests: XCTestCase {
         }
     }
 
+    /// 1.4：边播边备慢在哪：同一台机器上轮流换开关，各播 10 秒，看存下几张、后台一批（4 张）忙多久、歇多久。
+    @MainActor
+    func testMeasureFillingWhilePlayingSmallVideo() throws {
+        try measureFilling(AppDriver.portraitVideo, "360×640")
+    }
+
+    @MainActor
+    func testMeasureFillingWhilePlayingSparseVideo() throws {
+        try measureFilling(SwipeMeasure.sparseVideo, "1280×720")
+    }
+
+    @MainActor
+    private func measureFilling(_ video: String, _ film: String) throws {
+        let small = "-uiTestingSmallPictures", plain = "-uiTestingPlainPictures"
+        for (name, arguments) in [
+            ("压缩的小图", [small]), ("没压缩", [plain]),
+            ("压缩的小图、后台不备", [small, "-uiTestingNoFill"]), ("压缩的小图、不抄画面", [small, "-uiTestingNoCapture"]),
+            ("没压缩、后台不备", [plain, "-uiTestingNoFill"]),
+        ] {
+            let ui = AppDriver(test: self, startPaused: false, extraArguments: arguments)
+            guard ui.app.buttons.matching(identifier: video).firstMatch.waitForExistence(timeout: 30) else {
+                throw XCTSkip("首页没有 \(video)（关键帧稀疏的视频只有云端流程勾了 sparse 才有）")
+            }
+            ui.openVideo(video)
+            let first = ui.probe()
+            // 中间不读探针：读一次也要费不少处理器
+            Thread.sleep(forTimeInterval: 10)
+            let last = ui.probe()
+            let played = (Double(last["pos"] ?? "") ?? 0) - (Double(first["pos"] ?? "") ?? 0)
+            print("实测探针（边播边备 \(film) \(name)）播了 \(String(format: "%.1f", played)) 秒：存下 \(first["cache"] ?? "-") → \(last["cache"] ?? "-") 张，"
+                + "前后备好 \(last["around"] ?? "-") 秒，后台「几批:忙:歇:催」\(last["fill"] ?? "-")，跟不上 \(last["slow"] ?? "-")，解码 \(last["jobs"] ?? "-")")
+            ui.app.terminate()
+        }
+    }
+
     /// 播放中的几项打开视频就播（模拟器上播放中点按钮会让测试一直等 App 空闲，所以不点播放键）。
     @MainActor
     private func measure(_ video: String, _ name: String, playing: Bool, arguments: [String] = []) throws {
@@ -159,7 +194,8 @@ private struct SwipeMeasure {
         let line = "快进落地后：\(landed["pos"] ?? "?") 秒时前 15 秒有 \(landed["behind"] ?? "-") 张；"
             + "播了 \(String(format: "%.1f", played(later))) 秒后 \(later["behind"] ?? "-") 张（只靠顺手存约多 \(Int(played(later) * 15)) 张）；"
             + "播了 \(String(format: "%.1f", played(latest))) 秒后 \(latest["behind"] ?? "-") 张（约多 \(Int(played(latest) * 15)) 张）；解码 \(latest["jobs"] ?? "-")；"
-            + "前后备好 \(landed["around"] ?? "-") → \(later["around"] ?? "-") → \(latest["around"] ?? "-") 秒"
+            + "前后备好 \(landed["around"] ?? "-") → \(later["around"] ?? "-") → \(latest["around"] ?? "-") 秒，"
+            + "后台「几批:忙:歇:催」\(latest["fill"] ?? "-")，跟不上 \(latest["slow"] ?? "-")"
         print("实测探针（\(name)）\(line)")
         lines.append(line)
         Thread.sleep(forTimeInterval: 1)

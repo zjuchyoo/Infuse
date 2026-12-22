@@ -56,8 +56,14 @@ final class ScrubFiller: @unchecked Sendable {
     nonisolated(unsafe) private static var peak = 0
     static var runningNow: Int { counted { running } }
     static var peakRunning: Int { counted { peak } }
-    /// 等解码器交画面等太久、只好催一下的次数（正常是 0，底层试验里看）。
+    /// 等解码器交画面等太久、只好催一下的次数（正常是 0，底层试验和界面测试的探针里看）。
     var nudges: Int { decoder.nudges }
+    /// 备几张歇一会儿的时候：一共几批（4 张一批）、一共忙了多久、歇了多久（秒，探针里看）。
+    nonisolated(unsafe) private static var batches = (count: 0, busy: 0.0, rest: 0.0)
+    static var batchTimes: (count: Int, busy: Double, rest: Double) { counted { batches } }
+    fileprivate static func recordBatch(busy: Double, rest: Double) {
+        counted { batches = (batches.count + 1, batches.busy + busy, batches.rest + rest) }
+    }
 
     init(asset: AVAsset, track: AVAssetTrack, packer: PicturePacker) {
         self.asset = asset
@@ -710,6 +716,7 @@ private struct GentleRhythm {
         let end = now()
         count = 0
         began = end
+        ScrubFiller.recordBatch(busy: busy, rest: Double(end - start) / 1e9 - busy)
         // 没在播放时（手指在动、低电量模式），位置不会自己往前跑，慢一点也追得上
         guard pace == .alongside else { return true }
         return keepUp.keepsUp(pictures: Self.batch, seconds: Double(end - start) / 1e9)

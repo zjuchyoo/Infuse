@@ -730,8 +730,18 @@ func speedAndPlayback(_ url: URL) {
             + "一张 \(each / 1000) KB，前后各 60 秒约 \((each * 24 * 120) >> 20) MB\(plain ? "（没压缩！）" : "")；"
             + "解开一张：平均 \(ms(costs.reduce(0, +) / Double(max(costs.count, 1)))) 毫秒，95% 在 \(ms(costs.isEmpty ? 0 : costs[costs.count * 95 / 100])) 毫秒内，最慢 \(ms(costs.last ?? 0))")
         guard recipe.longEdge == 1280 else { continue }
-        // 滑动：每秒走 12、24 秒视频，旁边没有备 / 慢慢备 / 全速备
-        for (name, pace) in [("旁边没在备", ScrubFillPace?.none), ("旁边慢慢备", .gentle), ("旁边全速备（对照）", .full)] {
+        // 亮度 200%：解开以后还要调亮
+        let renderer = BoostRenderer()
+        var isReady = false
+        renderer.setStrength(1) { isReady = true }
+        spin(timeout: 5) { isReady }
+        // 滑动：每秒走 12、24 秒视频，旁边没有备 / 慢慢备 / 全速备；最后一种是亮度 200%
+        for (name, pace, tint) in [
+            ("旁边没在备", ScrubFillPace?.none, BoostRenderer?.none),
+            ("旁边慢慢备", .gentle, nil),
+            ("旁边全速备（对照）", .full, nil),
+            ("亮度 200%、旁边没在备", nil, renderer),
+        ] {
             let other = LabShelf(asset: asset, track: track, duration: duration, keyFrameInterval: 10.4, recipe: recipe)
             var running = true
             if let pace {
@@ -746,7 +756,14 @@ func speedAndPlayback(_ url: URL) {
             var parts: [String] = []
             for speed in [12.0, -12, 24, -24] {
                 let viewer = ScrubViewer()
-                let result = swipe(shelf, viewer, from: speed > 0 ? anchor - 10 : anchor + 10, speed: speed, seconds: 0.8)
+                let start = speed > 0 ? anchor - 10 : anchor + 10
+                if let tint {
+                    // 和 App 里一样：强度定下来以后，先把当前位置旁边的几张解开、调亮
+                    viewer.setTint(tint)
+                    viewer.want(shelf.wishes(at: start, velocity: 0))
+                    spin(timeout: 0.4) { false }
+                }
+                let result = swipe(shelf, viewer, from: start, speed: speed, seconds: 0.8)
                 parts.append("每秒走 \(Int(speed)) 秒→每秒换 \(Int(Double(result.pictures) / 0.8)) 张、最长 \(ms(result.longest)) 毫秒")
             }
             running = false

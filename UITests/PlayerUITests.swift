@@ -107,7 +107,8 @@ final class PlayerUITests: XCTestCase {
             let origin = Double(before["pos"] ?? "") ?? -1
             let hitsBefore = Int(before["hits"] ?? "") ?? 0
             ui.swipe(fromX: from, toX: to)
-            let moved = ui.waitForPosition("\(name)滑应该走约 12 秒（起点 \(origin) 秒）") { abs($0 - origin) >= 8 && abs($0 - origin) <= 16 }
+            // 正好滑屏幕的五分之一；认出是左右滑之前的那一小段不算，机器慢的时候能有 30 点（量到过 7.96 秒），所以下限放宽一点
+            let moved = ui.waitForPosition("\(name)滑应该走约 12 秒（起点 \(origin) 秒）") { abs($0 - origin) >= 6 && abs($0 - origin) <= 16 }
             XCTAssertEqual(moved > origin, to > from, "\(name)滑的方向不对：\(origin) → \(moved)")
             Thread.sleep(forTimeInterval: 0.8) // 等时间提示淡出
             let after = ui.probe()
@@ -165,8 +166,10 @@ final class PlayerUITests: XCTestCase {
         let ready = ui.waitForPrepared(behind: 10, ahead: 20)
         print("调亮并备好以后的探针：\(ready)")
         let hitsBefore = Int(ready["hits"] ?? "") ?? 0
-        ui.swipe(fromX: 0.4, toX: 0.6)
-        let moved = ui.waitForPosition("往前滑应该走约 12 秒") { $0 >= (Double(ready["pos"] ?? "") ?? 0) + 8 }
+        // 慢慢滑一秒多：这里看的是调亮的画面用没用上、颜色对不对。模拟器没有显卡，调亮一张偶尔要两三百毫秒，
+        // 一划而过（手指只动 0.13 秒）换不了几张；快不快在底层试验里量
+        ui.swipe(fromX: 0.4, toX: 0.6, velocity: 70)
+        let moved = ui.waitForPosition("往前滑应该走约 12 秒", timeout: 10) { $0 >= (Double(ready["pos"] ?? "") ?? 0) + 6 }
         Thread.sleep(forTimeInterval: 0.8)
         let after = ui.probe()
         print("亮度 \(brightness)% 往前滑之后的探针：\(after)")

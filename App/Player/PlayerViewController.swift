@@ -1425,6 +1425,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             "mem=\(frameCache.byteCount >> 20)" + (frameCache.usesPlainPictures ? "plain" : ""),
             // 1.4：播放时备得比播得慢，先停着
             "slow=" + (frameCache.fallsBehind ? "1" : "0"),
+            // 1.4：慢慢备的时候：几批（4 张一批）、一批平均忙 / 歇多少毫秒、催过解码器几次
+            "fill=" + frameCache.fillingPace,
             // 1.4：解开一张（调亮时连调亮一起）要多少毫秒：平均/最长
             "open=" + (frameCache.openingCost.map { String(format: "%.0f/%.0f", $0.average * 1000, $0.longest * 1000) } ?? "-"),
             // 1.3：画中画支不支持（没按钮就是 0）、现在能不能开、开过几次
