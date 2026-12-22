@@ -39,6 +39,36 @@ final class SwipeMeasureUITests: XCTestCase {
         try measure(SwipeMeasure.sparseVideo, "1280×720 十秒一个关键帧 压缩的小图", playing: true, arguments: ["-uiTestingSmallPictures"])
     }
 
+    /// 1.4：刚跳到新地方、旁边还没备好时，头两下滑动慢在哪：同一台机器上轮流关掉一样，看差多少。
+    /// 云端每台机器快慢差很多，只有同一轮里的才能互相比。
+    @MainActor
+    func testMeasureFirstSwipesAfterAJumpRoundOne() throws {
+        try measureFirstSwipes(round: 1)
+    }
+
+    @MainActor
+    func testMeasureFirstSwipesAfterAJumpRoundTwo() throws {
+        try measureFirstSwipes(round: 2)
+    }
+
+    @MainActor
+    private func measureFirstSwipes(round: Int) throws {
+        for (name, arguments) in [
+            ("都开着", []), ("后台不备", ["-uiTestingNoFill"]), ("不抄画面", ["-uiTestingNoCapture"]),
+            ("都关掉", ["-uiTestingNoFill", "-uiTestingNoCapture"]),
+        ] {
+            let ui = AppDriver(test: self, extraArguments: ["-uiTestingSmallPictures"] + arguments)
+            guard ui.app.buttons.matching(identifier: SwipeMeasure.sparseVideo).firstMatch.waitForExistence(timeout: 30) else {
+                throw XCTSkip("首页没有 \(SwipeMeasure.sparseVideo)（关键帧稀疏的视频只有云端流程勾了 sparse 才有）")
+            }
+            ui.openVideo(SwipeMeasure.sparseVideo)
+            Thread.sleep(forTimeInterval: 1)
+            ui.setControls(visible: false)
+            SwipeMeasure(ui: ui, name: "第 \(round) 轮 \(name)").runFirstSwipes()
+            ui.app.terminate()
+        }
+    }
+
     /// 播放中的几项打开视频就播（模拟器上播放中点按钮会让测试一直等 App 空闲，所以不点播放键）。
     @MainActor
     private func measure(_ video: String, _ name: String, playing: Bool, arguments: [String] = []) throws {
@@ -85,6 +115,15 @@ private struct SwipeMeasure {
             + "滑之前前后备好 \(before["around"] ?? "-") 秒、占 \(before["mem"] ?? "-") MB"
         print("实测探针（\(name)）\(line)")
         return line
+    }
+
+    func runFirstSwipes() {
+        _ = swipe("快进到中间", 0.1, 0.7, speed: 1500, record: false)
+        Thread.sleep(forTimeInterval: 1)
+        _ = swipe("慢往前", 0.3, 0.5, speed: 150)
+        _ = swipe("紧接着慢往回", 0.5, 0.3, speed: 150)
+        Thread.sleep(forTimeInterval: 3)
+        _ = swipe("等 3 秒再慢往回", 0.5, 0.35, speed: 150)
     }
 
     func runPaused() {

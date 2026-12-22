@@ -137,18 +137,23 @@ final class ScrubFrameCache {
         filler?.stop()
     }
 
-    private static func makePacker() -> PicturePacker {
+    /// 界面测试带了这个启动参数（正式安装包里永远是 false）：
+    /// - -uiTestingSmallPictures：存很小的压缩画面。模拟器没有编码芯片，按正常大小压缩太慢，会自动改存没压缩的；
+    /// - -uiTestingPlainPictures：存没压缩的；
+    /// - -uiTestingNoFill / -uiTestingNoCapture：后台不备 / 不从播放器抄（实测时对照用）。
+    private static func testing(_ argument: String) -> Bool {
         #if DEBUG
-        // 界面测试用（正式安装包里没有）。模拟器没有编码芯片，压缩太慢时会自动改存没压缩的：要测压缩的画面，就用很小的图
-        let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("-uiTestingSmallPictures") {
+        return ProcessInfo.processInfo.arguments.contains(argument)
+        #else
+        return false
+        #endif
+    }
+
+    private static func makePacker() -> PicturePacker {
+        if testing("-uiTestingSmallPictures") {
             return PicturePacker(recipe: .init(longEdge: 320, bytesPerPicture: 8_000, budget: 60 << 20), mode: .packed)
         }
-        if arguments.contains("-uiTestingPlainPictures") {
-            return PicturePacker(recipe: .forThisDevice(), mode: .plain)
-        }
-        #endif
-        return PicturePacker(recipe: .forThisDevice())
+        return PicturePacker(recipe: .forThisDevice(), mode: testing("-uiTestingPlainPictures") ? .plain : .automatic)
     }
 
     /// 视频能播放之后调用一次：确认能不能备，过一会儿开始备。
@@ -176,7 +181,9 @@ final class ScrubFrameCache {
             self.onRotationKnown?(self.rotation)
             // 从播放器抄来的 HDR 画面会被换算成普通亮度，和后台备的不一样：HDR 片子只用后台备的
             if !self.isHDR { self.playerItem.add(self.output) }
-            self.filler = ScrubFiller(asset: self.asset, track: track, packer: self.packer)
+            if !Self.testing("-uiTestingNoFill") {
+                self.filler = ScrubFiller(asset: self.asset, track: track, packer: self.packer)
+            }
             self.supported = true
             self.updateCapture()
             self.warmUp()
@@ -426,7 +433,7 @@ final class ScrubFrameCache {
     // MARK: - 播放 / 拖动时顺手存下播放器画出来的画面
 
     private func updateCapture() {
-        let wanted = isEnabled && !hasBoosted && !isHDR && (isPlaying || isScrubbing)
+        let wanted = isEnabled && !hasBoosted && !isHDR && (isPlaying || isScrubbing) && !Self.testing("-uiTestingNoCapture")
         if wanted, captureLink == nil {
             let link = CADisplayLink(target: CaptureTarget(self), selector: #selector(CaptureTarget.tick))
             link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
@@ -548,26 +555,14 @@ final class ScrubFrameCache {
             if !job.stopping, isUseless(job) { stopJob() }
             return
         }
-        guard pace != .paused else { return }
-        let chunk = ScrubPrefetch.chunkLength(keyFrameInterval: keyFrameInterval)
-        let reach = self.reach
-        guard let range = ScrubPrefetch.nextRange(
-            index: index,
-            anchor: anchor,
-            reach: reach,
-            chunk: chunk,
-            duration: duration,
-            heading: heading,
-            // 播放中位置一直往前走：前面空出一整段再备
-            patience: isPlaying ? min(chunk, reach / 2) : 0,
-            skipping: attempted
-        ) else { return }
+        guard pace != .paused, let range = nextRange() else { return }
 
         jobsStarted += 1
         let id = jobsStarted
         let token = generation
         job = Job(id: id, range: range)
         // 从关键帧解起、解到下一个关键帧，路上解出来的都留下（比 `reach` 稍远一点也留，不然过一会儿又要重解）
+        let reach = self.reach
         let spare = keyFrameInterval + chunk
         filler.start(
             ScrubFiller.Job(range: range, keep: max(anchor - reach - spare, 0)...(anchor + reach + spare), existing: index),
@@ -586,13 +581,29 @@ final class ScrubFrameCache {
         )
     }
 
-    /// 正在备的这一段没用了：离手指太远；或者手指停在没备好的地方，正在备的却是别处。
+    private var chunk: Double { ScrubPrefetch.chunkLength(keyFrameInterval: keyFrameInterval) }
+
+    /// 离手指最近、还没备好的一段；都备好了返回 nil。
+    private func nextRange() -> ClosedRange<Double>? {
+        let reach = self.reach
+        return ScrubPrefetch.nextRange(
+            index: index,
+            anchor: anchor,
+            reach: reach,
+            chunk: chunk,
+            duration: duration,
+            heading: heading,
+            // 播放中位置一直往前走：前面空出一整段再备
+            patience: isPlaying ? min(chunk, reach / 2) : 0,
+            skipping: attempted
+        )
+    }
+
+    /// 正在备的这一段先放下：离手指太远了；或者手指已经停在别处，手指旁边还没备好。
     private func isUseless(_ job: Job) -> Bool {
-        let distance = max(0, job.range.lowerBound - anchor, anchor - job.range.upperBound)
-        if distance > reach + 10 { return true }
-        return !fingerMoving && distance > 3
-            && index.nearest(to: anchor) == nil
-            && !attempted.contains { $0.contains(anchor) }
+        if ScrubPrefetch.distance(from: anchor, to: job.range) > reach + 10 { return true }
+        guard !fingerMoving, let nearest = nextRange() else { return false }
+        return ScrubPrefetch.shouldSwitch(from: job.range, to: nearest, anchor: anchor)
     }
 
     /// 叫停正在备的一段。它真正退出后（`jobFinished`）再开下一段，同一时间最多一段在解。

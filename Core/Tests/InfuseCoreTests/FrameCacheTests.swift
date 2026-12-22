@@ -274,6 +274,21 @@ final class FrameCacheTests: XCTestCase {
         XCTAssertEqual(next(.backward)?.upperBound ?? 0, 50, accuracy: 0.2, "正在往回拖：先备前面")
     }
 
+    /// 从 45 秒跳回 34 秒：不接着备 45 秒那边，马上换到 34 秒旁边；换过去以后不会又换回来。
+    func testPrefetchSwitchesToTheNewPlaceAfterAJump() {
+        let old = 40.0...50.0
+        var index = ScrubFrameIndex()
+        index.frameDuration = 1.0 / 24
+        for n in 0..<48 { index.insert(time: 40 + Double(n) / 24, id: n) }
+        let next = ScrubPrefetch.nextRange(index: index, anchor: 34, reach: 60, chunk: 10, duration: 75)!
+        XCTAssertEqual(ScrubPrefetch.distance(from: 34, to: next), 0, accuracy: 0.001)
+        XCTAssertTrue(ScrubPrefetch.shouldSwitch(from: old, to: next, anchor: 34))
+        XCTAssertFalse(ScrubPrefetch.shouldSwitch(from: next, to: old, anchor: 34))
+        // 只挪了一点点：手上这段照样有用，备完再说
+        XCTAssertFalse(ScrubPrefetch.shouldSwitch(from: old, to: 35...45, anchor: 38))
+        XCTAssertFalse(ScrubPrefetch.shouldSwitch(from: old, to: 42...50, anchor: 42), "正在备的就是手指下的")
+    }
+
     func testPrefetchClampsToVideoAndSkipsTriedParts() {
         let index = ScrubFrameIndex()
         // 片头、片尾：不会备到视频外面去

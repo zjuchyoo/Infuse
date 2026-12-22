@@ -321,6 +321,17 @@ enum ScrubPrefetch {
         return best?.range
     }
 
+    /// `position` 离这一段有多远（秒），在里面是 0。
+    static func distance(from position: Double, to range: ClosedRange<Double>) -> Double {
+        max(0, range.lowerBound - position, position - range.upperBound)
+    }
+
+    /// 正在备 `current` 时，要不要放下它、先去备 `nearest`（现在离手指最近的空档）。
+    /// 一下跳到别处以后，手指旁边的更要紧，不能等原来那一段备完。差不到 3 秒就不换：半路停下，从关键帧解过来的那一截就白解了。
+    static func shouldSwitch(from current: ClosedRange<Double>, to nearest: ClosedRange<Double>, anchor: Double) -> Bool {
+        distance(from: anchor, to: nearest) + 3 < distance(from: anchor, to: current)
+    }
+
     /// 现在该用多大力气备画面。
     /// - `playerSeeking`：播放器正在跳转，用户在等它出画面；
     /// - `fingerMoving`：手指在动（停下 0.25 秒才算停）；`ready`：手指前进方向上已经连着备好了多少秒；
