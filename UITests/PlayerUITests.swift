@@ -209,6 +209,12 @@ final class PlayerUITests: XCTestCase {
         ui.screenshot("滑动数据", intoLog: true)
     }
 
+    /// iPad 的播放界面不强制横竖屏、没有横竖屏按钮，一直跟着设备转：这几项只在 iPhone 上测。
+    @MainActor
+    private func skipOnPad() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "iPad 不强制横竖屏")
+    }
+
     // MARK: - 双击
 
     @MainActor
@@ -318,6 +324,7 @@ final class PlayerUITests: XCTestCase {
     /// 1.0 的反馈：横屏视频打开后没有自动横过来。
     @MainActor
     func testLandscapeVideoOpensInLandscape() throws {
+        try skipOnPad()
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.landscapeVideo)
         ui.waitForProbe("横屏视频打开后应该自动转成横屏", timeout: 8) { $0["orient"] == "landscape" }
@@ -335,6 +342,7 @@ final class PlayerUITests: XCTestCase {
     /// 1.0 的反馈：缺一个切到横屏的按钮。
     @MainActor
     func testRotateButtonSwitchesOrientation() throws {
+        try skipOnPad()
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.portraitVideo)
         ui.setControls(visible: true)
@@ -347,6 +355,7 @@ final class PlayerUITests: XCTestCase {
 
     @MainActor
     func testClosingLandscapePlayerReturnsHomeToPortrait() throws {
+        try skipOnPad()
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.landscapeVideo)
         ui.waitForProbe("横屏视频打开后应该自动转成横屏", timeout: 8) { $0["orient"] == "landscape" }
