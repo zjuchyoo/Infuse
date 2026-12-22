@@ -22,8 +22,8 @@
 | `逻辑测试`（`.github/workflows/core-tests.yml`） | ubuntu-24.04（自带 Swift 6.x） | 推送 `Core/` 下的改动时自动跑 | `swift test --package-path Core` |
 | `iOS 安装包`（`.github/workflows/ios.yml`） | `runner` 输入：macos-26（苹果芯片，默认）或 macos-26-intel；都是 Xcode 26.6 / iOS 26.5 SDK | 只手动触发 | XcodeGen 生成工程 → 编译不签名的 IPA → 上传；`publish=true` 时发 Release |
 | `编译检查`（`.github/workflows/app-compile.yml`，1.4 起） | macos-26-intel | 推到 `claude/**`、改了 `App/`、`Core/Sources/`、`UITests/` 时自动跑 | 直接用编译器编 App 和界面测试（模拟器、Debug），两三分钟出结果，出错原因原样印在日志里 |
-| `底层试验`（`.github/workflows/scrub-lab.yml`，1.4 起） | macos-26-intel | 推到 `claude/**`、改了备画面的底层文件时自动跑（约 7 分钟，新的一次会顶掉旧的） | 把 `tools/scrub-lab/main.swift` 和 App 里备画面的几个文件编成命令行小程序，在真的系统解码器上测对不对、快不快、抢不抢播放 |
-| `界面自动测试`（`.github/workflows/ui-tests.yml`） | macos-26-intel（默认） | 只手动触发；改了手势、横竖屏、控制栏后、出版本前跑 | 生成两段测试视频放进模拟器相册 → 在 iPhone（或 `device=ipad` 时 iPad）模拟器上跑 `UITests/`；截图和日志在产物 `ui-test-results` 里；`demo=true` 时首页截图另推到 `screens-<device>` 分支 |
+| `底层试验`（`.github/workflows/scrub-lab.yml`，1.4 起） | macos-26-intel | 推到 `claude/**`、改了备画面的底层文件时自动跑（约 7 分钟，新的一次会顶掉旧的） | 把 `tools/scrub-lab/main.swift` 和 App 里备画面的几个文件编成命令行小程序，在真的系统解码器上测对不对、快不快、抢不抢播放。每一步有时限（`with-limit.sh`）：卡住了先记下卡在哪一行，再停掉 |
+| `界面自动测试`（`.github/workflows/ui-tests.yml`） | macos-26-intel（默认） | 只手动触发；改了手势、横竖屏、控制栏后、出版本前跑 | 生成两段测试视频放进模拟器相册 → 在 iPhone（或 `device=ipad` 时 iPad）模拟器上跑 `UITests/`；截图和日志在产物 `ui-test-results` 里；`demo=true` 时首页截图另推到 `screens-<device>` 分支；`compare=main`（或某个提交）时两个版本在同一台机器上轮流各跑两遍，机器快慢差很多，比快慢只能这样比 |
 
 手动出包（在装了 gh 的电脑上）：
 
@@ -53,7 +53,7 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/InfuseApp.swift` | 入口；音频会话设为 `.playback`（静音模式下也有声音） |
 | `App/Home/` | 首页（`HomeView`：排序、「…」菜单、长按菜单、多选、添加文件夹、分享进来）、视频卡片（`VideoCard`、`ThumbnailView`）、`HomeSheets`（详细信息、已隐藏的视频、添加的文件夹） |
 | `App/Library/` | 视频来源：相册（`PhotoSource`）、Nyx 文件夹和添加的文件夹（`FolderSource`，书签存在 `AddedFolders`，Application Support/folders.json）、智能缩略图（`ThumbnailLoader`，缓存在 Caches/Thumbnails）、首页设置（`LibrarySettings`：排序、短片过滤、已隐藏）、详细信息（`VideoDetails`）、删除和分享进来（`VideoLibrary`） |
-| `App/Playback/` | 打开视频（`PlayerItemLoader`）、弹出播放界面（`PlayerLauncher`）、观看进度（`PlaybackStore`，存在 Application Support/playback.json） |
+| `App/Playback/` | 打开视频（`PlayerItemLoader`）、弹出播放界面、关掉后核对首页方向（`PlayerLauncher`、`HomeLayout`）、观看进度（`PlaybackStore`，存在 Application Support/playback.json） |
 | `App/Player/PlayerViewController.swift` | 播放界面（纯 UIKit）：手势、控制栏、续播、自动暂停、横竖屏、转圈、画中画（1.3，`PictureInPictureKeeper` 也在这个文件里） |
 | `App/Player/ScrubDriver.swift` | 拖动跳转：CADisplayLink（最高 120Hz）每帧问 Core 的 `ScrubCore` 要不要跳；跳转没完成时只追最新目标（QA1820） |
 | `App/Player/ScrubFrameCache.swift` | 拖动用的「提前备好的画面」总管（1.2.1 起；1.4 重写：当前位置前后各 60 秒，压缩着存）：安排备哪里、用多大力气、内存满了扔哪些。规则在 Core 的 `FrameCache.swift` |
@@ -68,7 +68,7 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/Resources/Assets.xcassets` | 图标（1.1.3 起是「Nyx」斜体字标，源文件 `tools/icon/nyx-icon.svg`，做法写在文件开头；用户签名时会换成自己的图）、强调色、启动背景色 |
 | `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`FrameCache`（往回拖缓存的目录、先解哪段、内存满了扔哪些）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting`、`Library`（排序、短片过滤、重名、缩略图缓存名）、`Thumbnails`（挑封面：候选时间点和打分） |
 | `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条（`PlayerUITests`）；画中画（`PipUITests`，只能在 iPad 模拟器上跑，iPhone 上跳过）；首页长按菜单、隐藏/恢复、排序、多选、短片过滤（`HomeUITests`）。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
-| `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；`scrub-lab/`（1.4 底层试验：小程序 `main.swift` 和 16 段各种毛病的短片）；`screens-from-log.py`（把界面测试日志里的截图还原出来）；1.1.2 的拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上 |
+| `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；`scrub-lab/`（1.4 底层试验：小程序 `main.swift`、16 段各种毛病的短片、给命令加时限的 `with-limit.sh`）；`screens-from-log.py`（把界面测试日志里的截图还原出来）；1.1.2 的拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上 |
 | `release-notes/` | 每个版本的中文更新说明（发布 Release 时用） |
 
 ## 版本记录
@@ -251,7 +251,8 @@ gh workflow run ui-tests.yml --ref <分支>
   5. **顺手修：回首页偶尔停在转之前的方向**。界面测试里，横着看完关掉，方向记录显示系统已经转成竖屏，首页却还按横屏排版（1.3.7 的 run 50890933497 就有过两次，当时以为是模拟器留下的手机方向）。
      原因：`turnToReturnOrientation` 最多等 1 秒；机器很忙、转一次要 1 秒多时，转到一半就 `dismiss`，首页按转之前的大小排版。现在系统已经开始转（`viewWillTransition` 来过）就等它转完再退。
      兜底（系统没转、转了没消息）是半秒看一眼：没开始转看 3 眼，在转看 10 眼。数看了几眼、不数过了几秒：主线程一卡好几秒时，按秒数一醒来就「超时」，其实还没转完。
-     云端一台特别慢的机器上，原来「最多 4 秒」的兜底先到、转到一半就退，首页整个横躺在屏幕上（run 51149742828）；`testClosingWaitsForASlowTurn` 用 `-uiTestingSlowTurn` 照着卡 5 秒。
+     云端一台特别慢的机器上，原来「最多 4 秒」的兜底先到、转到一半就退，首页整个横躺在屏幕上（run 51149742828）；`testClosingWaitsForASlowTurn` 用 `-uiTestingSlowTurn` 照着卡 5 秒：
+     同机轮流各跑两次（run 51167083574），旧写法两次首页都横着，新写法两次都对。
      同一台慢机器上轮流实测（run 51114541343，转屏四项）：1.3.7 跑 16 次有 10 次首页方向不对，改完跑 10 次还剩 1 次——屏幕转完、播放界面也退了，首页还是没重新排版。
      所以又加了一道：转动收拾完的下一轮再退；首页报告自己是横着排还是竖着排（`HomeLayout.isLandscape`），退出时核对三次，和窗口对不上才让每一层重新铺满、重新量一遍。
      改完同样四项各跑 4 次（run 51132961125）16 次全过；核对那一道一次也没用上（方向记录里没有 `stale`），留着防万一。
