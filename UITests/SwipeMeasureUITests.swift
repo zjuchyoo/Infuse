@@ -104,6 +104,19 @@ final class SwipeMeasureUITests: XCTestCase {
         }
     }
 
+    /// 1.4：边播边滑，松手后多久停好、接着播。主要看落点离前一个关键帧多远（播放器要从关键帧一张张解过来），
+    /// 所以把落点也打出来，两个版本按同样远的比。
+    @MainActor
+    func testMeasureLandingWhilePlaying() throws {
+        let ui = AppDriver(test: self, startPaused: false)
+        guard ui.app.buttons.matching(identifier: SwipeMeasure.sparseVideo).firstMatch.waitForExistence(timeout: 30) else {
+            throw XCTSkip("首页没有 \(SwipeMeasure.sparseVideo)（关键帧稀疏的视频只有云端流程勾了 sparse 才有）")
+        }
+        ui.openVideo(SwipeMeasure.sparseVideo)
+        ui.waitForProbe("播放 4 秒后控制栏应该自动隐藏", timeout: 15) { $0["controls"] == "hidden" }
+        SwipeMeasure(ui: ui, name: "边播边滑 松手后").runLandings()
+    }
+
     /// 播放中的几项打开视频就播（模拟器上播放中点按钮会让测试一直等 App 空闲，所以不点播放键）。
     @MainActor
     private func measure(_ video: String, _ name: String, playing: Bool, arguments: [String] = []) throws {
@@ -177,6 +190,47 @@ private struct SwipeMeasure {
         lines.append(swipe("备好以后快往前", 0.3, 0.6, speed: 1500))
         lines.append(swipe("备好以后快往回", 0.6, 0.3, speed: 1500))
         print("实测探针汇总（\(name)）：" + lines.compactMap { $0 }.joined(separator: " ｜ "))
+    }
+
+    /// 播放中慢慢滑十次（往回八次、往前两次），每次打出落点、离前一个关键帧多远、松手后多久停好。
+    func runLandings() {
+        drag(0.2, 0.55, speed: 1500)
+        for n in 1...10 {
+            Thread.sleep(forTimeInterval: 2)
+            // 片子只有 75 秒：快放完、太靠前就先挪回中间，不然后面几次都不是边播边滑
+            let position = Double(ui.probe()["pos"] ?? "") ?? 0
+            if position > 58 {
+                drag(0.75, 0.3, speed: 1500)
+                Thread.sleep(forTimeInterval: 1.5)
+            } else if position < 16 {
+                drag(0.2, 0.55, speed: 1500)
+                Thread.sleep(forTimeInterval: 1.5)
+            }
+            let before = ui.probe()
+            let isForward = n % 5 == 0
+            if isForward { drag(0.3, 0.45, speed: 150) } else { drag(0.5, n % 2 == 0 ? 0.4 : 0.33, speed: 150) }
+            // 播放器还没跳到时，pos 就是手指最后指的地方；已经跳到了就看最后盖上的那张画面的时间
+            var target: Double?
+            var after = ui.probe()
+            let deadline = Date().addingTimeInterval(8)
+            while (after["land"] ?? "-") == "-", Date() < deadline {
+                target = Double(after["pos"] ?? "")
+                Thread.sleep(forTimeInterval: 0.05)
+                after = ui.probe()
+            }
+            let landed = target ?? Double(after["overlay"] ?? "")
+            let away = landed.map { String(format: "%.1f", $0.truncatingRemainder(dividingBy: 10)) } ?? "-"
+            print("实测探针（\(name)）第 \(n) 次\(isForward ? "往前" : "往回")：从 \(before["pos"] ?? "-") 附近滑到 "
+                + "\(landed.map { String(format: "%.2f", $0) } ?? "-")\(target == nil ? "（看画面估的）" : "")，离关键帧 \(away) 秒，"
+                + "停好 \(after["land"] ?? "-") 毫秒，sw=\(after["sw"] ?? "-")，"
+                + "前 15 秒 \(before["behind"] ?? "-") 张，前后备好 \(before["around"] ?? "-") 秒，解码 \(after["jobs"] ?? "-")")
+        }
+    }
+
+    private func drag(_ from: CGFloat, _ to: CGFloat, speed: CGFloat) {
+        let start = ui.app.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.62))
+        let end = ui.app.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.62))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(speed), thenHoldForDuration: 0.05)
     }
 
     func runPlaying() {

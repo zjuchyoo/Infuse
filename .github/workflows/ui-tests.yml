@@ -132,6 +132,8 @@ jobs:
         if: inputs.compare != ''
         run: |
           set -o pipefail
+          # 两边用同一份实测脚本，量法才一样
+          cp UITests/SwipeMeasureUITests.swift other/UITests/SwipeMeasureUITests.swift
           cd other
           xcodegen generate
           xcodebuild build-for-testing \
