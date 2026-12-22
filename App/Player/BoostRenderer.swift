@@ -57,21 +57,22 @@ final class BoostRenderer: @unchecked Sendable {
 
     /// 每一帧都会调用（在后台线程）。
     private func render(_ request: AVAsynchronousCIImageFilteringRequest) {
+        request.finish(with: brightened(request.sourceImage) ?? request.sourceImage, context: nil)
+    }
+
+    /// 按现在的强度调亮；强度是 0 时返回 nil（不用调）。可以在任意线程调用。
+    /// 播放器的画面和拖动时用的小图（1.4，见 ScrubViewer）都走这里，两边颜色一样。
+    func brightened(_ source: CIImage) -> CIImage? {
         lock.lock()
         let data = cube
         lock.unlock()
-        let source = request.sourceImage
-        guard let data, let filter = CIFilter(name: "CIColorCubeWithColorSpace") else {
-            request.finish(with: source, context: nil)
-            return
-        }
+        guard let data, let filter = CIFilter(name: "CIColorCubeWithColorSpace") else { return nil }
         filter.setValue(source, forKey: kCIInputImageKey)
         filter.setValue(Self.dimension, forKey: "inputCubeDimension")
         filter.setValue(data, forKey: "inputCubeData")
         if let colorSpace {
             filter.setValue(colorSpace, forKey: "inputColorSpace")
         }
-        let output = filter.outputImage?.cropped(to: source.extent) ?? source
-        request.finish(with: output, context: nil)
+        return filter.outputImage?.cropped(to: source.extent)
     }
 }

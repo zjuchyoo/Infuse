@@ -56,6 +56,36 @@ final class FrameCacheTests: XCTestCase {
         XCTAssertTrue(index.uncovered(in: 0...10).isEmpty)
     }
 
+    /// 60 帧、有 B 帧的片子：不管解码顺序怎么跳，都是整整齐齐隔一帧一张，慢慢滑才匀。
+    func testHighFrameRatePicksEverySecondFrameWhateverTheDecodeOrder() {
+        for order in [[4, 2, 1, 3], [1, 2, 3, 4], [3, 1, 2, 4], [4, 1, 2, 3]] {
+            var index = ScrubFrameIndex()
+            index.frameDuration = 1.0 / 60
+            var id = 0
+            index.insert(time: 0, id: id, bytes: 1)
+            for group in 0..<150 {
+                for offset in order {
+                    id += 1
+                    index.insert(time: Double(group * 4 + offset) / 60, id: id, bytes: 1)
+                }
+            }
+            XCTAssertEqual(index.count, 301, "解码顺序 \(order)")
+            for (a, b) in zip(index.entries, index.entries.dropFirst()) {
+                XCTAssertEqual(b.time - a.time, 1.0 / 30, accuracy: 1e-6, "解码顺序 \(order)")
+            }
+        }
+    }
+
+    /// 写着 60 帧、其实有一段每秒只有 15 帧，而且都落在单数帧上：也要存，不能留下空档。
+    func testUnevenFrameRateLeavesNoHoles() {
+        var index = ScrubFrameIndex()
+        index.frameDuration = 1.0 / 60
+        for n in 0..<150 {
+            index.insert(time: Double(n * 4 + 1) / 60, id: n, bytes: 1)
+        }
+        XCTAssertTrue(index.uncovered(in: 0...9.8).isEmpty)
+    }
+
     func testRejectsBadTimes() {
         var index = ScrubFrameIndex()
         XCTAssertFalse(index.insert(time: .nan, id: 1))
@@ -90,6 +120,22 @@ final class FrameCacheTests: XCTestCase {
         // 那一帧没备到：用最近的
         XCTAssertEqual(index.picture(at: 20.2)?.time ?? 0, 20, accuracy: 1e-9)
         XCTAssertNil(index.picture(at: 21))
+    }
+
+    /// 播放时顺手存：屏幕上这一帧存过了就不再抄；旁边一帧存过、这一帧没存，要抄。
+    func testHoldsTheFrameBeingPlayed() {
+        var index = ScrubFrameIndex()
+        index.frameDuration = 1.0 / 24
+        XCTAssertFalse(index.holds(5))
+        index.insert(time: 5, id: 1)
+        XCTAssertTrue(index.holds(5))
+        XCTAssertTrue(index.holds(5.03))
+        XCTAssertFalse(index.holds(5 + 1.0 / 24 + 0.001), "已经是下一帧了")
+        XCTAssertFalse(index.holds(4.99))
+        // 60 帧的片子隔一帧存一张：中间那帧不用存
+        index.frameDuration = 1.0 / 60
+        XCTAssertTrue(index.holds(5 + 1.0 / 60 + 0.002))
+        XCTAssertFalse(index.holds(5 + 2.0 / 60 + 0.002))
     }
 
     func testLowFrameRateVideoIsNotFullOfHoles() {
@@ -151,6 +197,19 @@ final class FrameCacheTests: XCTestCase {
         XCTAssertEqual(index.evict(toBytes: 0, around: 25).count, 300)
         XCTAssertTrue(index.isEmpty)
         XCTAssertEqual(index.byteCount, 0)
+    }
+
+    func testRemoveOnePicture() {
+        var index = ScrubFrameIndex()
+        index.frameDuration = 1.0 / 24
+        var id = 0
+        let stored = fill(&index, 0...2, nextID: &id, fps: 24)
+        let victim = index.picture(at: 1)!
+        index.remove(id: victim.id)
+        index.remove(id: 99_999)
+        XCTAssertEqual(index.count, stored - 1)
+        XCTAssertEqual(index.byteCount, (stored - 1) * 50_000)
+        XCTAssertNotEqual(index.picture(at: 1)?.id, victim.id)
     }
 
     func testRemoveAllReturnsEveryID() {
@@ -233,6 +292,38 @@ final class FrameCacheTests: XCTestCase {
         ))
     }
 
+    /// 播放中：位置一直往前走。备满以后要等前面空出一整段才再备，每个关键帧之间的画面只解一遍。
+    func testPlaybackFillsOneWholeSegmentAtATime() {
+        for (gop, chunk) in [(10.0, 10.0), (2, 4), (5, 5)] {
+            var index = ScrubFrameIndex()
+            index.frameDuration = 1.0 / 24
+            var id = 0
+            var decoded = 0.0
+            var jobs = 0
+            var position = 100.0
+            var shortest = Double.infinity
+            while position < 220 { // 播 2 分钟
+                while let range = ScrubPrefetch.nextRange(
+                    index: index, anchor: position, reach: 60, chunk: chunk, duration: 600, patience: chunk
+                ) {
+                    jobs += 1
+                    XCTAssertLessThan(jobs, 120)
+                    if jobs >= 120 { return }
+                    let part = decode(range, keyFrames: gop, duration: 600)
+                    decoded += part.upperBound - part.lowerBound
+                    fill(&index, part.lowerBound...(part.upperBound - 1.0 / 24), nextID: &id, fps: 24)
+                }
+                if position > 100 {
+                    shortest = min(shortest, index.ready(from: position, forward: true, limit: 60))
+                }
+                position += 0.5
+            }
+            XCTAssertGreaterThan(shortest, 60 - chunk - 0.6, "前面一直有这么多秒（关键帧 \(gop) 秒）")
+            // 位置从 100 走到 220，前后 60 秒：40～280 一共 240 秒
+            XCTAssertLessThan(decoded, 240 + 4 * gop + 2 * chunk, "每一段只解一遍（关键帧 \(gop) 秒，解了 \(decoded) 秒）")
+        }
+    }
+
     func testReachShrinksWhenMemoryIsShort() {
         // 220MB、一张 48KB、每秒 24 张：60 秒绰绰有余
         XCTAssertEqual(ScrubPrefetch.reach(budget: 220 << 20, bytesPerPicture: 48_000, picturesPerSecond: 24), 60)
@@ -270,11 +361,55 @@ final class FrameCacheTests: XCTestCase {
         }
         // 手指在动
         XCTAssertEqual(pace(moving: true, ready: 0), .paused, "在没备好的地方拖，画面全靠播放器跳：不添乱")
-        XCTAssertEqual(pace(moving: true, ready: 5), .full, "快拖到备好的边上了：抓紧")
+        XCTAssertEqual(pace(moving: true, ready: 5), .gentle, "快拖到备好的边上了：接着备，但不和换图抢")
         XCTAssertEqual(pace(moving: true, ready: 30), .paused, "前面还有很多：不急")
         // 省电模式、手机很烫
         XCTAssertEqual(pace(playing: true, save: true), .paused)
         XCTAssertEqual(pace(save: true), .gentle)
+    }
+
+    /// 播放中备画面：快的机器用一半的时间，慢的机器、费力的片子少用。
+    func testRestWhilePlaying() {
+        func share(_ cost: Double, fps: Double) -> Double {
+            let rest = ScrubPrefetch.rest(afterBusy: cost * 4, pictures: 4, frameDuration: 1 / fps)
+            return cost * 4 / (cost * 4 + rest)
+        }
+        XCTAssertEqual(share(0.003, fps: 24), 0.5, accuracy: 0.01, "手机解 1080p 一张两三毫秒")
+        XCTAssertEqual(share(0.006, fps: 60), 0.24, accuracy: 0.01, "4K 60 帧：播放器自己就要用掉三成多")
+        XCTAssertEqual(share(0.015, fps: 24), 0.24, accuracy: 0.01)
+        XCTAssertLessThan(share(0.040, fps: 24), 0.27, "解不动的机器")
+        XCTAssertEqual(ScrubPrefetch.rest(afterBusy: 0, pictures: 4, frameDuration: 1.0 / 24), 0)
+        XCTAssertLessThanOrEqual(ScrubPrefetch.rest(afterBusy: 3, pictures: 4, frameDuration: 1.0 / 24), 0.5, "最多歇半秒，好随时换快慢")
+    }
+
+    // MARK: - 换图：先解开哪几张、换哪一张
+
+    func testLookAheadOpensThePictureUnderTheFingerFirst() {
+        // 每秒 24 秒视频、120Hz：一次刷新走 0.2 秒，跨过四五张，中间的不解
+        XCTAssertEqual(ScrubLookAhead.times(target: 10, velocity: 24, spacing: 1.0 / 24).map { ($0 * 10).rounded() / 10 },
+                       [10, 10.2, 10.4, 10.6, 10.8, 11])
+        XCTAssertEqual(ScrubLookAhead.times(target: 10, velocity: -24, spacing: 1.0 / 24).map { ($0 * 10).rounded() / 10 },
+                       [10, 9.8, 9.6, 9.4, 9.2, 9])
+        // 走得慢：一张一张来
+        XCTAssertEqual(ScrubLookAhead.times(target: 10, velocity: 1, spacing: 0.04)[1], 10.04, accuracy: 1e-9)
+        // 刚按下：两边都解，手指下的最先
+        let start = ScrubLookAhead.times(target: 10, velocity: 0, spacing: 0.04)
+        XCTAssertEqual(start.count, 1 + 2 * ScrubLookAhead.count)
+        XCTAssertEqual(start[0], 10)
+        XCTAssertEqual(start[1], 10.04, accuracy: 1e-9)
+        XCTAssertEqual(start[2], 9.96, accuracy: 1e-9)
+        // 片头前面没有画面
+        XCTAssertTrue(ScrubLookAhead.times(target: 0.05, velocity: -24, spacing: 0.04).allSatisfy { $0 >= 0 })
+        XCTAssertTrue(ScrubLookAhead.times(target: .nan, velocity: 0, spacing: 0.04).isEmpty)
+    }
+
+    func testOnlyChangesToAPictureCloserToTheFinger() {
+        // 手指在 10 秒，屏幕上是 9.5 秒的画面
+        XCTAssertEqual(ScrubLookAhead.better(among: [9.0, 9.8, 10.4], target: 10, shown: 9.5), 9.8)
+        XCTAssertNil(ScrubLookAhead.better(among: [9.0, 10.6], target: 10, shown: 9.5), "没有更近的就不换，不来回跳")
+        XCTAssertNil(ScrubLookAhead.better(among: [10], target: 10, shown: 10), "已经是这一张")
+        XCTAssertEqual(ScrubLookAhead.better(among: [12], target: 10, shown: nil), 12)
+        XCTAssertNil(ScrubLookAhead.better(among: [], target: 10, shown: nil))
     }
 
     // MARK: - ScrubCore 什么时候用备好的画面

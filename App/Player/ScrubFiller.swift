@@ -11,7 +11,7 @@ import VideoToolbox
 /// 解码自己用 VideoToolbox 做：
 /// - 随时能停在两张画面之间：播放器要跳转时马上让开，跳完接着解，不用重来；
 /// - 从关键帧解起、解到下一个关键帧之前，路上解出来的都留下，一段只解一遍；
-/// - 播放中只用四分之一的力气（解一会儿、歇三倍的时间），机器快慢都适用。
+/// - 播放中解一会儿、歇一会儿，歇多久按这台机器解一张要多久来定（ScrubPrefetch.rest）。
 ///
 /// 一个串行队列，同一时间最多一段在解（1.3.3：几个后台解码叠在一起会把播放器的跳转拖慢好几倍）。
 /// 这个文件不碰界面，云端 Mac 上的底层试验（tools/scrub-lab）直接编译它来测。
@@ -150,9 +150,10 @@ final class ScrubFiller: @unchecked Sendable {
 
     private func runWithToolbox(_ job: Job, gate: FillGate, mailbox: PictureMailbox) -> Ending {
         guard let reader = try? AVAssetReader(asset: asset) else { return .failed }
-        // outputSettings 为 nil：原样读出压缩着的画面，按解码顺序，从这一段之前最近的关键帧开始
+        // outputSettings 为 nil：原样读出压缩着的画面，按解码顺序，从这一段之前最近的关键帧开始。
+        // 下面要改画面上的标记，所以让系统给一份自己的（压缩着的数据很小，不费事）
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-        output.alwaysCopiesSampleData = false
+        output.alwaysCopiesSampleData = true
         guard reader.canAdd(output) else { return .failed }
         reader.add(output)
         // 停在哪里自己决定（下一个关键帧之前），所以不设终点
@@ -169,8 +170,10 @@ final class ScrubFiller: @unchecked Sendable {
 
         var planned = job.existing
         var firstKey: Double?
+        /// 这一段后面的那个关键帧
+        var closingKey: Double?
         var alreadyThere = 0
-        var rhythm = GentleRhythm()
+        var rhythm = GentleRhythm(frameDuration: job.existing.frameDuration)
         decoder.begin()
         // 关键帧间隔特别长的片子：最多比要的这一段多解这么久就停
         let hardEnd = job.range.upperBound + 12
@@ -186,14 +189,22 @@ final class ScrubFiller: @unchecked Sendable {
                     return reader.status == .failed ? .failed : .end
                 }
                 guard CMSampleBufferGetNumSamples(sample) > 0 else { return .next }
-                let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                // 直接读出来的画面，PresentationTimeStamp 是文件内部的时间；OutputPresentationTimeStamp 才是播放器用的那条时间线。
+                // 很多下载的片子两者差两三帧（底层试验里量出来的），用错了松手时画面会跳一下
+                let time = CMSampleBufferGetOutputPresentationTimeStamp(sample).seconds
                 guard time.isFinite else { return .next }
                 let traits = SampleTraits(sample)
                 if traits.isKey {
-                    // 下一个关键帧已经在这一段后面：前面的都解完了
-                    if firstKey != nil, time >= job.range.upperBound { return .end }
-                    if firstKey == nil { firstKey = time }
+                    if firstKey == nil {
+                        firstKey = time
+                    } else if closingKey != nil {
+                        return .end
+                    } else if time >= job.range.upperBound {
+                        // 到这一段后面的关键帧了。有的片子（开放式片段）还有几张画面排在它后面、时间却在它前面，解完那几张再停
+                        closingKey = time
+                    }
                 }
+                if let closingKey, time > closingKey { return .end }
                 // 关键帧之前的、开放式片段开头要靠上一段才能解的：跳过
                 guard let firstKey, time >= firstKey else { return .next }
                 if time > hardEnd { return .end }
@@ -205,8 +216,9 @@ final class ScrubFiller: @unchecked Sendable {
                 }
                 // 不要它、也没有别的画面靠它：不用解
                 if !wanted, !traits.neededByOthers { return .next }
+                if wanted { SampleTraits.markVisible(sample) }
                 let packer = self.packer
-                let ok = decoder.decode(sample, wanted: wanted) { buffer in
+                let ok = decoder.decode(sample, wanted: wanted, gentle: gate.isGentle) { buffer in
                     guard let buffer else { return }
                     packer.pack(buffer) { picture in
                         if let picture {
@@ -256,7 +268,7 @@ final class ScrubFiller: @unchecked Sendable {
             }
         }
         var planned = job.existing
-        var rhythm = GentleRhythm()
+        var rhythm = GentleRhythm(frameDuration: job.existing.frameDuration)
         var ending = Ending.done
         loop: while true {
             guard gate.pass() else {
@@ -335,9 +347,10 @@ private final class SourceDecoder: @unchecked Sendable {
     }
 
     /// 解一张。`wanted` 为 false：只是后面的画面要参考它，不用交出来。返回 false：解码器用不了。
-    func decode(_ sample: CMSampleBuffer, wanted: Bool, output: @escaping (CVPixelBuffer?) -> Void) -> Bool {
+    /// `gentle`：手上最多放两张，播放器、换图要用解码器时不用排长队。
+    func decode(_ sample: CMSampleBuffer, wanted: Bool, gentle: Bool, output: @escaping (CVPixelBuffer?) -> Void) -> Bool {
         guard let session = session(for: sample) else { return false }
-        enter()
+        enter(limit: gentle ? 2 : capacity)
         var flags: VTDecodeFrameFlags = [._EnableAsynchronousDecompression]
         if !wanted {
             flags.insert(._DoNotOutputFrame)
@@ -404,9 +417,9 @@ private final class SourceDecoder: @unchecked Sendable {
         return created
     }
 
-    private func enter() {
+    private func enter(limit: Int) {
         condition.lock()
-        while inFlight >= capacity {
+        while inFlight >= limit {
             // 万一系统漏交了一张，最多等 2 秒，不会一直卡住
             if !condition.wait(until: Date(timeIntervalSinceNow: 2)) {
                 inFlight = 0
@@ -459,6 +472,15 @@ struct SampleTraits {
         isKey = !((first.object(forKey: kCMSampleAttachmentKey_NotSync) as? Bool) ?? false)
         neededByOthers = (first.object(forKey: kCMSampleAttachmentKey_IsDependedOnByOthers) as? Bool) ?? true
     }
+
+    /// 从关键帧解到要的那一段，路上的画面被系统标成「不用显示」。我们顺路也要留下它们，把标记去掉，
+    /// 不然没有别的画面靠它的那些（HEVC 片子里占三四成），解码器会直接跳过不解。
+    static func markVisible(_ sample: CMSampleBuffer) {
+        guard let raw = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false),
+              let first = (raw as NSArray).firstObject as? NSMutableDictionary
+        else { return }
+        first.removeObject(forKey: kCMSampleAttachmentKey_DoNotDisplay)
+    }
 }
 
 // MARK: - 快慢、收发
@@ -508,11 +530,16 @@ private final class FillGate: @unchecked Sendable {
     }
 }
 
-/// 播放中的节奏：解 4 张，量量花了多久，再歇三倍的时间。快的机器一眨眼就解完，慢的机器也不会把播放挤卡。
+/// 播放中的节奏：解 4 张，量量花了多久，再歇一会儿（歇多久见 ScrubPrefetch.rest）。
 private struct GentleRhythm {
     private static let batch = 4
+    private let frameDuration: Double
     private var count = 0
     private var began = DispatchTime.now().uptimeNanoseconds
+
+    init(frameDuration: Double) {
+        self.frameDuration = frameDuration
+    }
 
     mutating func tick(gate: FillGate, drain: () -> Void) {
         guard gate.isGentle else {
@@ -524,7 +551,7 @@ private struct GentleRhythm {
         guard count >= Self.batch else { return }
         drain()
         let busy = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e9
-        gate.rest(min(busy * 3, 0.5))
+        gate.rest(ScrubPrefetch.rest(afterBusy: busy, pictures: Self.batch, frameDuration: frameDuration))
         count = 0
         began = DispatchTime.now().uptimeNanoseconds
     }

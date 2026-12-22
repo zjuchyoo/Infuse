@@ -51,13 +51,25 @@ struct ScrubFrameIndex {
         return low
     }
 
+    /// 帧率高的片子（50、60 帧）隔几帧存一张。
+    private var stride: Int {
+        guard frameDuration > 0 else { return 1 }
+        return max(1, Int((spacing / frameDuration).rounded()))
+    }
+
     /// 这个时间的画面值不值得存：离已有的画面太近（不到间隔的 3/4）就不存。
+    ///
+    /// 50、60 帧的片子按「第几帧」挑（60 帧的只要双数帧）：有 B 帧的片子解码顺序是跳着来的，先到先得会挑得忽密忽疏，
+    /// 慢慢滑时一顿一顿的。附近（0.2 秒内）一张都没有时不管单双，免得帧率忽高忽低的片子留下空档。
     func wants(_ time: Double) -> Bool {
         guard time.isFinite, time >= 0 else { return false }
-        let limit = spacing * 0.75
         let index = lowerBound(time)
-        if index < entries.count, entries[index].time - time < limit { return false }
-        if index > 0, time - entries[index - 1].time < limit { return false }
+        var distance = Double.infinity
+        if index < entries.count { distance = entries[index].time - time }
+        if index > 0 { distance = min(distance, time - entries[index - 1].time) }
+        if distance < spacing * 0.75 { return false }
+        let stride = self.stride
+        if stride > 1, distance < 0.2, Int((time / frameDuration).rounded()) % stride != 0 { return false }
         return true
     }
 
@@ -94,6 +106,12 @@ struct ScrubFrameIndex {
             return entries[index - 1]
         }
         return nearest(to: time)
+    }
+
+    /// 播放到 `time` 时屏幕上的那一帧已经存着了：播放时不用再从播放器抄一份。
+    func holds(_ time: Double) -> Bool {
+        let index = lowerBound(time + 0.001)
+        return index > 0 && time - entries[index - 1].time < max(frameDuration, spacing) - 0.002
     }
 
     /// `range` 里没备好的几段（从早到晚）。每张画面管它前后各半个 `maxGap`。
@@ -166,6 +184,13 @@ struct ScrubFrameIndex {
         return removed
     }
 
+    /// 拿掉一张（存着的画面坏了、解不开）。
+    mutating func remove(id: Int) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        byteCount -= entries[index].bytes
+        entries.remove(at: index)
+    }
+
     /// 全部清空，返回所有编号。
     mutating func removeAll() -> [Int] {
         let ids = entries.map(\.id)
@@ -186,10 +211,44 @@ enum ScrubHeading: Equatable {
 enum ScrubFillPace: Equatable {
     /// 先让开（解码器让给播放器，或者没必要备）
     case paused
-    /// 播放中：只用一小部分力气，不和播放抢
+    /// 播放中、手指在动：只用一小部分力气，不和播放、换图抢
     case gentle
     /// 暂停、手指停着：全速
     case full
+}
+
+/// 拖动时换图：备好的画面是压缩着的，要先解开才能显示（在后台解，一张几毫秒）。
+enum ScrubLookAhead {
+    /// 除了手指下这一张，再往前多解几张：手指走到时已经解好，马上能换。
+    static let count = 5
+
+    /// 按先后列出要解开哪些时间的画面。
+    /// - `velocity`：手指每秒走多少秒视频（往回是负的）；`spacing`：相邻两张备好的画面隔多久；
+    /// - `refresh`：屏幕多久刷新一次。手指走得快，一次刷新就跨过好几张，中间的不会显示，不用解。
+    static func times(target: Double, velocity: Double, spacing: Double, refresh: Double = 1.0 / 120) -> [Double] {
+        guard target.isFinite, spacing > 0 else { return [] }
+        var result = [target]
+        if velocity == 0 {
+            // 刚按下，还不知道往哪边走：两边都解几张
+            for n in 1...Self.count {
+                result.append(target + Double(n) * spacing)
+                result.append(target - Double(n) * spacing)
+            }
+        } else {
+            let step = max(abs(velocity) * refresh, spacing) * (velocity < 0 ? -1 : 1)
+            for n in 1...Self.count {
+                result.append(target + Double(n) * step)
+            }
+        }
+        return result.filter { $0 >= 0 }
+    }
+
+    /// 解开了的几张里换哪一张：要比屏幕上现在的更靠近手指才换，免得画面来回跳。没有更好的返回 nil。
+    static func better(among opened: [Double], target: Double, shown: Double?) -> Double? {
+        guard let best = opened.min(by: { abs($0 - target) < abs($1 - target) }) else { return nil }
+        guard let shown else { return best }
+        return abs(best - target) < abs(shown - target) - 0.0005 ? best : nil
+    }
 }
 
 /// 后台下一段该备哪里、什么时候备。
@@ -215,7 +274,9 @@ enum ScrubPrefetch {
 
     /// 要让 `anchor`（手指 / 播放位置）前后各 `reach` 秒都备好，下一段备哪里；都有了返回 nil。
     /// 先备离 `anchor` 近的，一样近时先备后面的；手指正往一个方向走时，另一个方向按两倍距离算，往后排。
-    /// `skipping`：备过但还是没出画面的地方（坏的片段、片头之前），不再反复备。
+    /// - `patience`：离边上不到这么多秒的空档先不管。播放中位置一直往前走，边上每时每刻都露出一点新的，
+    ///   等攒够一段再备；不然每次都要从很远的关键帧解起，只为了备一点点。
+    /// - `skipping`：备过但还是没出画面的地方（坏的片段、片头之前），不再反复备。
     static func nextRange(
         index: ScrubFrameIndex,
         anchor: Double,
@@ -223,6 +284,7 @@ enum ScrubPrefetch {
         chunk: Double,
         duration: Double,
         heading: ScrubHeading = .none,
+        patience: Double = 0,
         skipping attempted: [ClosedRange<Double>] = []
     ) -> ClosedRange<Double>? {
         guard anchor.isFinite, reach > 0, chunk > 0 else { return nil }
@@ -238,6 +300,7 @@ enum ScrubPrefetch {
 
         var best: (cost: Double, range: ClosedRange<Double>)?
         func consider(_ range: ClosedRange<Double>, distance: Double, against: ScrubHeading) {
+            guard distance <= max(reach - patience, 0) else { return }
             let cost = distance * (heading == against ? 2 : 1)
             if best == nil || cost < best!.cost {
                 best = (cost, range)
@@ -272,11 +335,23 @@ enum ScrubPrefetch {
         // 1.3.3 的教训：后台解码和播放器的跳转抢解码器，进度条就拖不动。播放器在跳时一律让开
         if playerSeeking { return .paused }
         if fingerMoving {
-            // 手指在没备好的地方动，画面全靠播放器跳，不添乱；前面还有富余，也不用急
-            return ready > 0 && ready < comfortable ? .full : .paused
+            // 手指在没备好的地方动，画面全靠播放器跳，不添乱；前面还有富余，也不用急。
+            // 快到备好的边上了就接着备，但不全速：手指下的画面也要用解码器解开，不能让它排队
+            return ready > 0 && ready < comfortable ? .gentle : .paused
         }
         if isPlaying { return savePower ? .paused : .gentle }
         return savePower ? .gentle : .full
+    }
+
+    /// 播放中的节奏：刚解了 `pictures` 张、花了 `busy` 秒，接下来歇多久再解（秒）。
+    ///
+    /// 播放器自己每秒也要解一秒的画面，先给它留足，剩下的才拿来备画面，最多用一半的时间。
+    /// 快的机器解一张一两毫秒，很快就备满；慢的机器、4K 60 帧这种费力的片子，歇得多。
+    static func rest(afterBusy busy: Double, pictures: Int, frameDuration: Double) -> Double {
+        guard busy > 0, pictures > 0, frameDuration > 0 else { return 0 }
+        let playerShare = busy / Double(pictures) / frameDuration
+        let share = min(max(0.6 - playerShare, 0.15), 0.5)
+        return min(busy * (1 / share - 1), 0.5)
     }
 
     /// `range` 去掉 `cut` 之后剩下的部分。

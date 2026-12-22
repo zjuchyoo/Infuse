@@ -110,7 +110,7 @@ def main():
     make(out / "mpeg4.mp4", "25", 20, [*BT709, "-c:v", "mpeg4", "-q:v", "4", "-g", "125", "-bf", "2", *FAST])
     # 13. 每帧间隔不一样（录屏、直播回放）
     make(out / "h264-vfr.mp4", "24", 30,
-         ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setpts='(N+0.35*sin(N*1.7))/24/TB'",
+         ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,settb=1/90000,setpts='(N+0.35*sin(N*1.7))/24/TB'",
           "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
           "-fps_mode", "passthrough", "-video_track_timescale", "90000", "-enc_time_base", "1/90000",
           "-c:v", "libx264", "-crf", "24", "-x264-params", f"keyint=200:scenecut=0:{film}", *FAST])
