@@ -726,7 +726,7 @@ func speedAndPlayback(_ url: URL) {
         print("备画面时占的内存：开始前 \(before) MB，最多 \(shelf.peakMemory) MB，其中存下的画面 \(shelf.index.byteCount >> 20) MB")
         let plain = shelf.pictures.values.contains { if case .plain = $0 { return true } else { return false } }
         let each = count > 0 ? shelf.index.byteCount / count : 0
-        print("长边 \(recipe.longEdge)：备 \(count) 张用了 \(String(format: "%.1f", seconds)) 秒（每秒 \(Int(Double(count) / seconds)) 张），分 \(shelf.jobs) 段，催了 \(shelf.filler.nudges) 次，"
+        print("长边 \(recipe.longEdge)：备 \(count) 张用了 \(String(format: "%.1f", seconds)) 秒（每秒 \(Int(Double(count) / seconds)) 张），分 \(shelf.jobs) 段，催了 \(shelf.filler.nudges) 次，压一张等 \(ms(shelf.filler.packer.measuredCost ?? 0)) 毫秒，"
             + "一张 \(each / 1000) KB，前后各 60 秒约 \((each * 24 * 120) >> 20) MB\(plain ? "（没压缩！）" : "")；"
             + "解开一张：平均 \(ms(costs.reduce(0, +) / Double(max(costs.count, 1)))) 毫秒，95% 在 \(ms(costs.isEmpty ? 0 : costs[costs.count * 95 / 100])) 毫秒内，最慢 \(ms(costs.last ?? 0))")
         guard recipe.longEdge == 1280 else { continue }
@@ -783,7 +783,7 @@ func speedAndPlayback(_ url: URL) {
         let seconds = CACurrentMediaTime() - began
         let plain = shelf.pictures.values.filter { if case .plain = $0 { return true } else { return false } }.count
         let holes = shelf.index.uncovered(in: (anchor - 12)...(anchor + 12)).count
-        print("自动改存没压缩的：试压一张 \(ms(shelf.filler.packer.measuredCost ?? 0)) 毫秒，\(shelf.filler.packer.usesPlainPictures ? "改了" : "没改")；"
+        print("自动改存没压缩的：压一张等 \(ms(shelf.filler.packer.measuredCost ?? 0)) 毫秒，\(shelf.filler.packer.usesPlainPictures ? "改了" : "没改")；"
             + "备 \(shelf.index.count) 张用了 \(String(format: "%.1f", seconds)) 秒，其中没压缩的 \(plain) 张，没盖到的空档 \(holes) 处")
         shelf.filler.release()
     }

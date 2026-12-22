@@ -517,6 +517,9 @@ final class ScrubFrameCache {
             // 没压缩的小图一张大十倍：隔远一点存，和 1.3.7 一样每秒 15 张。压缩失败时漏掉的那几段重新备
             index.spacing = 1.0 / 15
             attempted.removeAll()
+            // 不用压缩了，播放时可能就跟得上了：马上再试
+            fellBehind = 0
+            retryAt = 0
         }
         guard index.byteCount > budgetBytes else { return }
         for id in index.evict(toBytes: budgetBytes, around: anchor) {

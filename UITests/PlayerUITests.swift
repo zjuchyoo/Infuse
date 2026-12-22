@@ -127,9 +127,12 @@ final class PlayerUITests: XCTestCase {
     }
 
     /// 边播边备：播放不受影响，前后慢慢备起来；滑动时照样能用。
+    ///
+    /// 走平常的路（自动决定压不压）：模拟器没有编码芯片，播放时压一张要大半秒到一秒多，
+    /// App 应该自己发现、改存没压缩的（2026-12-22 强制压缩时，75 秒只备出 97 张）。
     @MainActor
     func testPreparesWhilePlaying() throws {
-        let ui = AppDriver(test: self, startPaused: false, extraArguments: ["-uiTestingSmallPictures"])
+        let ui = AppDriver(test: self, startPaused: false)
         ui.openVideo(AppDriver.portraitVideo)
         ui.waitForProbe("播放 4 秒后控制栏应该自动隐藏", timeout: 12) { $0["controls"] == "hidden" }
         let first = ui.probe()
@@ -140,7 +143,7 @@ final class PlayerUITests: XCTestCase {
         print("边播边备的探针：过了 \(String(format: "%.1f", Date().timeIntervalSince(begin))) 秒、播了 \(String(format: "%.1f", played)) 秒，\(ready)")
         XCTAssertEqual(last["playing"], "1", "备画面时应该一直在播")
         let hitsBefore = Int(last["hits"] ?? "") ?? 0
-        ui.swipe(fromX: 0.4, toX: 0.5)
+        ui.swipe(fromX: 0.4, toX: 0.5, velocity: 150)
         ui.waitForProbe("松手后应该接着播放") { $0["playing"] == "1" }
         let after = ui.probe()
         print("边播边滑之后的探针：\(after)")

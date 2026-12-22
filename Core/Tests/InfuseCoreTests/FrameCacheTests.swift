@@ -419,6 +419,44 @@ final class FrameCacheTests: XCTestCase {
         XCTAssertEqual((1...5).map(ScrubKeepUp.retryAfter), [10, 20, 40, 60, 60])
     }
 
+    /// 压缩太慢就改存没压缩的：一直量着，不只看开头。
+    func testStopsPackingOnlyWhenItStaysSlow() {
+        // 手机：一批 8 张、抄画面一张一张地压，都只要几毫秒
+        var phone = ScrubPackingSpeed()
+        for _ in 0..<500 {
+            XCTAssertTrue(phone.isWorthwhile(count: 8, time: 0.03))
+            XCTAssertTrue(phone.isWorthwhile(count: 1, time: 0.008))
+        }
+        XCTAssertEqual(phone.average ?? 0, 0.004, accuracy: 0.002)
+
+        // 一张一张地抄，编码器每次都要从头走到尾：30 毫秒也还跟得上（一秒抄 15～30 张），不改
+        var sleepy = ScrubPackingSpeed()
+        for _ in 0..<500 { XCTAssertTrue(sleepy.isWorthwhile(count: 1, time: 0.03)) }
+
+        // 没有编码芯片的机器：一张 40 毫秒，三批就改
+        var slow = ScrubPackingSpeed()
+        XCTAssertNil(slow.average)
+        XCTAssertEqual((1...3).map { _ in slow.isWorthwhile(count: 8, time: 0.32) }, [true, true, false])
+        XCTAssertEqual(slow.average ?? 0, 0.04, accuracy: 1e-9)
+
+        // 播放时一张要一秒：三张就改，不用等 24 秒
+        var crawling = ScrubPackingSpeed()
+        XCTAssertEqual((1...3).map { _ in crawling.isWorthwhile(count: 1, time: 1) }, [true, true, false])
+
+        // 碰巧卡了一下（切后台、手机正忙），后面又快了：不改
+        var hiccup = ScrubPackingSpeed()
+        for _ in 0..<20 {
+            XCTAssertTrue(hiccup.isWorthwhile(count: 1, time: 10))
+            XCTAssertTrue(hiccup.isWorthwhile(count: 8, time: 0.3))
+            XCTAssertTrue(hiccup.isWorthwhile(count: 8, time: 0.03))
+        }
+
+        // 开头快、后来慢（模拟器上量到的）：照样发现得了
+        var later = ScrubPackingSpeed()
+        for _ in 0..<50 { XCTAssertTrue(later.isWorthwhile(count: 8, time: 0.08)) }
+        XCTAssertEqual((1...3).map { _ in later.isWorthwhile(count: 8, time: 0.6) }, [true, true, false])
+    }
+
     /// 播放中备画面：快的机器用一半的时间，慢的机器、费力的片子少用。
     func testRestWhilePlaying() {
         func share(_ cost: Double, fps: Double) -> Double {

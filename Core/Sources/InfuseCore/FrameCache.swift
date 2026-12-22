@@ -291,6 +291,42 @@ struct ScrubKeepUp {
     }
 }
 
+/// 压缩一张小图实际要等多久，决定还压不压。
+///
+/// 手机有专门的编码芯片，一张几毫秒。全靠处理器硬算的机器（云端的模拟器）要几十毫秒，播放时更久，
+/// 备得越来越慢，还不如像 1.3.7 那样存没压缩的小图。
+/// 要一直量着，不能只在开头试几张：开头那一刻可能正好清闲，以为够快，后面就一直拖着（模拟器上量到过）。
+struct ScrubPackingSpeed {
+    /// 一张超过这么久就不划算（秒）。每收一次另外再给这么久：播放时一张一张地抄，
+    /// 每张都要等编码器从头走到尾，手机上也会比成批压的慢一些，不能算它不行。
+    static let slowest = 0.02
+    /// 连着几次算账都慢才改，免得碰巧那一刻手机忙。
+    static let patience = 3
+
+    /// 最近一次算账，一张平均多久（秒）；还没算过是 nil。
+    private(set) var average: Double?
+    private var pictures = 0
+    private var collections = 0
+    private var seconds = 0.0
+    private var slowTimes = 0
+
+    /// 又收了一次：压好 `count` 张，一共等了 `time` 秒。返回 false：太慢了，改存没压缩的。
+    mutating func isWorthwhile(count: Int, time: Double) -> Bool {
+        pictures += max(count, 0)
+        collections += 1
+        seconds += max(time, 0)
+        // 攒够 8 张算一次账；特别慢的不用等那么多，半秒就算
+        if pictures >= 8 || (pictures > 0 && seconds >= 0.5) {
+            average = seconds / Double(pictures)
+            slowTimes = seconds > Self.slowest * Double(pictures + collections) ? slowTimes + 1 : 0
+            pictures = 0
+            collections = 0
+            seconds = 0
+        }
+        return slowTimes < Self.patience
+    }
+}
+
 /// 后台下一段该备哪里、什么时候备。
 enum ScrubPrefetch {
     /// 当前位置前后各备多长（秒）：左右滑从屏幕一边划到另一边正好是 60 秒。

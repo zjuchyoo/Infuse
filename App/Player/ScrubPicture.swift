@@ -120,31 +120,30 @@ final class PicturePacker: @unchecked Sendable {
     private static let batch = 8
     private var handedIn = 0
 
-    /// 压缩划不划算：手机有专门的编码芯片，一张几毫秒。
-    /// 全靠 CPU 硬算的机器（云端的模拟器）一张要几十毫秒，会把播放和拖动一起拖慢，还不如像 1.3.7 那样存没压缩的小图。
-    private static let slowestWorthwhile = 0.02
     enum Mode {
-        /// 先试压几张：够快就压缩，太慢就存没压缩的小图
+        /// 一直量着压一张要多久：够快就压缩，太慢就改存没压缩的小图（规则见 Core 的 ScrubPackingSpeed）
         case automatic
         /// 只存压缩的 / 只存没压缩的（底层试验、界面测试专门测其中一种时用）
         case packed
         case plain
     }
     private let mode: Mode
-    private var speedKnown = false
-    private var slowTrials = 0
-    private var picturesUntilTrial = 0
+    private var speed = ScrubPackingSpeed()
+    /// 手上这一批，一共等了编码器多久（纳秒）
+    private var waited: UInt64 = 0
+    /// 编码器刚建好：头一批要热身，不算
+    private var isCold = true
 
     /// 失败次数单独一把锁：压缩好的画面在系统的线程里交回来，那时 `lock` 可能正被占着
     private let failureLock = NSLock()
     private var failures = 0
     private var givenUp = false
-    private var trialResult: Double?
-    /// 试压一张实测要多久（秒），还没试过是 nil。
+    private var latestCost: Double?
+    /// 压一张实际要等多久（秒，最近几张的平均），还没量过是 nil。
     var measuredCost: Double? {
         failureLock.lock()
         defer { failureLock.unlock() }
-        return trialResult
+        return latestCost
     }
     /// 压缩连着失败几次、或者太慢：改存没压缩的小图。
     var usesPlainPictures: Bool {
@@ -183,16 +182,15 @@ final class PicturePacker: @unchecked Sendable {
                 done(nil)
                 return
             }
-            if isWorthwhile(encoder, small) {
-                compress(small, with: encoder, look: look, done: done)
-                return
-            }
+            compress(small, with: encoder, look: look, done: done)
+            return
         }
         done(shrink(source, longEdge: Self.plainLongEdge, look: look).map { .plain($0) })
     }
 
     private func compress(_ small: CVPixelBuffer, with encoder: VTCompressionSession, look: PictureLook, done: @escaping (ScrubPicture?) -> Void) {
         let ticket = Ticket()
+        let began = DispatchTime.now().uptimeNanoseconds
         let status = encode(small, with: encoder) { [weak self] status, sample in
             guard ticket.use() else { return }
             let picture = status == noErr ? sample.flatMap { Self.picture(from: $0, look: look) } : nil
@@ -208,6 +206,7 @@ final class PicturePacker: @unchecked Sendable {
             return
         }
         handedIn += 1
+        waited += DispatchTime.now().uptimeNanoseconds - began
         if handedIn >= Self.batch {
             collect(from: encoder)
         }
@@ -225,48 +224,26 @@ final class PicturePacker: @unchecked Sendable {
         ) { status, _, sample in output(status, sample) }
     }
 
-    /// 让编码器把手上的都交出来（返回时都已经交了）。
+    /// 让编码器把手上的都交出来（返回时都已经交了），顺便看看这一批等了多久。
     private func collect(from encoder: VTCompressionSession) {
-        handedIn = 0
-        VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: .invalid)
-    }
-
-    /// 试压 4 张，看一张要多久。够快就再也不试；隔一阵试一次，三次都慢才改存没压缩的，免得碰巧那一刻手机忙。
-    private func isWorthwhile(_ encoder: VTCompressionSession, _ picture: CVPixelBuffer) -> Bool {
-        guard mode == .automatic, !speedKnown else { return true }
-        guard picturesUntilTrial == 0 else {
-            picturesUntilTrial -= 1
-            return true
-        }
-        // 压不了的话不算慢：接下来真压的时候会失败，走那边的处理
-        guard let cost = trialCost(encoder, picture) else { return true }
-        failureLock.lock()
-        trialResult = cost
-        failureLock.unlock()
-        if cost <= Self.slowestWorthwhile {
-            speedKnown = true
-            return true
-        }
-        slowTrials += 1
-        picturesUntilTrial = 8
-        guard slowTrials >= 3 else { return true }
-        NSLog("Nyx：这台机器压缩一张要 %.0f 毫秒，太慢，改存没压缩的小图", cost * 1000)
-        giveUp()
-        return false
-    }
-
-    /// 一张要压多久（秒）；压不了返回 nil。
-    private func trialCost(_ encoder: VTCompressionSession, _ picture: CVPixelBuffer) -> Double? {
-        collect(from: encoder)
-        // 第一张要热身，不算
-        guard encode(picture, with: encoder, output: { _, _ in }) == noErr else { return nil }
-        collect(from: encoder)
         let began = DispatchTime.now().uptimeNanoseconds
-        for _ in 0..<4 {
-            guard encode(picture, with: encoder, output: { _, _ in }) == noErr else { return nil }
+        VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: .invalid)
+        let count = handedIn
+        let time = Double(waited + DispatchTime.now().uptimeNanoseconds - began) / 1e9
+        handedIn = 0
+        waited = 0
+        guard !isCold else {
+            isCold = false
+            return
         }
-        collect(from: encoder)
-        return Double(DispatchTime.now().uptimeNanoseconds - began) / 1e9 / 4
+        let isWorthwhile = speed.isWorthwhile(count: count, time: time)
+        failureLock.lock()
+        latestCost = speed.average
+        failureLock.unlock()
+        guard mode == .automatic, !isWorthwhile, !usesPlainPictures else { return }
+        NSLog("Nyx：这台机器压缩一张要 %.0f 毫秒，太慢，改存没压缩的小图", (speed.average ?? 0) * 1000)
+        giveUp()
+        invalidate()
     }
 
     /// 等手上的都压缩完、交出来。
@@ -312,6 +289,7 @@ final class PicturePacker: @unchecked Sendable {
 
     private func invalidate() {
         handedIn = 0
+        waited = 0
         if let encoder {
             VTCompressionSessionInvalidate(encoder)
         }
@@ -396,6 +374,7 @@ final class PicturePacker: @unchecked Sendable {
             }
         }
         VTCompressionSessionPrepareToEncodeFrames(session)
+        isCold = true
         encoder = session
         encoderSize = (width, height)
         encoderLook = look
