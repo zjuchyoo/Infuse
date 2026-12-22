@@ -103,10 +103,14 @@ jobs:
       - name: 编译（模拟器、Debug）
         run: |
           set -o pipefail
-          xcodebuild build-for-testing \
+          if ! xcodebuild build-for-testing \
             -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build \
-            | xcbeautify --renderer github-actions
+            2>&1 | tee "$RUNNER_TEMP/build.log" | xcbeautify --renderer github-actions; then
+            # 有些错误 xcbeautify 认不出来、不显示（比如编译器自己崩溃），从完整日志里捞出来
+            grep -nE "error:|Stack dump|Assertion failed|PLEASE submit" -A 25 "$RUNNER_TEMP/build.log" | cut -c1-600 | head -200
+            exit 65
+          fi
 
       - name: 等模拟器启动好
         timeout-minutes: 15

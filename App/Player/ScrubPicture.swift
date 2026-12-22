@@ -92,7 +92,8 @@ final class PicturePacker: @unchecked Sendable {
             let gigabyte: UInt64 = 1 << 30
             // physicalMemory 比标称的小一点（8GB 的机器报 7.x），所以门槛都往下放一点
             if memory >= 7 * gigabyte {
-                return Recipe(longEdge: 1280, bytesPerPicture: 48_000, budget: 220 << 20)
+                // 前后各 60 秒：24 帧的片子约 150MB，30 帧的约 190MB；画面特别复杂的一张更大，留点余地
+                return Recipe(longEdge: 1280, bytesPerPicture: 48_000, budget: 260 << 20)
             }
             if memory >= 3 * gigabyte {
                 return Recipe(longEdge: 960, bytesPerPicture: 28_000, budget: 120 << 20)
