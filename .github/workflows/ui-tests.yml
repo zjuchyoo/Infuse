@@ -95,7 +95,9 @@ jobs:
           fi
 
       - name: 生成 Xcode 工程
-        run: xcodegen generate
+        run: |
+          xcodegen generate
+          python3 tools/no-screen-recording.py Infuse.xcodeproj
 
       - name: 生成测试视频
         run: swift tools/make-test-videos.swift "$MEDIA"
@@ -136,6 +138,7 @@ jobs:
           cp UITests/SwipeMeasureUITests.swift UITests/HomeUITests.swift other/UITests/
           cd other
           xcodegen generate
+          python3 ../tools/no-screen-recording.py Infuse.xcodeproj
           xcodebuild build-for-testing \
             -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build \
@@ -172,6 +175,15 @@ jobs:
           if [ -d "$RUNNER_TEMP/sparse" ]; then cp "$RUNNER_TEMP/sparse/"*.mp4 "$DATA/Documents/"; fi
           ls -l "$DATA/Documents"
           echo "准备完毕 $(date +%T)"
+          # 模拟器刚启动、刚放进视频，自己的后台服务（照片分析等）会忙一阵：等它闲下来再测，最多等 4 分钟
+          for _ in $(seq 1 24); do
+            load=$(sysctl -n vm.loadavg | awk '{ print int($2) }')
+            [ "$load" -ge 30 ] || break
+            sleep 10
+          done
+          echo "电脑现在排队的活：$load（$(date +%T)）。最忙的几个："
+          ps -Ao pcpu,comm -r | head -8 | sed 's|/.*/||' || true
+          grep -aE -A1 "AttachmentLifetime|ScreenCaptureFormat" build/Build/Products/*.xctestrun | head -12 || true
 
       - name: 两个版本轮流实测
         if: inputs.compare != ''
