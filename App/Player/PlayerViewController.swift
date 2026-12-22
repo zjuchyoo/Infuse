@@ -110,6 +110,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private var pipStartCount = 0
     /// 系统关小窗时把播放器停下了、Nyx 又接着播的次数
     private var pipResumeCount = 0
+    /// 播放中往前最多备好过几秒、备不过来停过几次
+    private var bestAheadWhilePlaying = 0.0
+    private var timesFellBehind = 0
+    private var wasFallingBehind = false
     #endif
 
     init(video: VideoItem, playerItem: AVPlayerItem) {
@@ -1435,6 +1439,11 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private func updateTestProbe() {
         let landscape = view.bounds.width > view.bounds.height
         let around = frameCache.readySeconds(around: scrubber.currentTime)
+        if player.rate > 0 {
+            bestAheadWhilePlaying = max(bestAheadWhilePlaying, around.ahead)
+        }
+        if frameCache.fallsBehind, !wasFallingBehind { timesFellBehind += 1 }
+        wasFallingBehind = frameCache.fallsBehind
         let parts = [
             "pos=" + String(format: "%.2f", scrubber.currentTime),
             "ready=" + (isReady ? "1" : "0"),
@@ -1464,6 +1473,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             "mem=\(frameCache.byteCount >> 20)" + (frameCache.usesPlainPictures ? "plain" : ""),
             // 1.4：播放时备得比播得慢，先停着
             "slow=" + (frameCache.fallsBehind ? "1" : "0"),
+            // 1.4：播放中往前最多备好过几秒、备不过来停过几次。App 自己记着：云端模拟器忙的时候，测试问一次探针要好几秒
+            "best=" + String(format: "%.1f", bestAheadWhilePlaying),
+            "gaveUp=\(timesFellBehind)",
             // 1.4：慢慢备的时候：几批（4 张一批）、一批平均忙 / 歇多少毫秒、催过解码器几次
             "fill=" + frameCache.fillingPace,
             // 1.4：解开一张（调亮时连调亮一起）要多少毫秒：平均/最长

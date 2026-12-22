@@ -96,10 +96,10 @@ final class PipUITests: XCTestCase {
         return [:]
     }
 
-    /// 测试视频只有 80 秒：云端模拟器太慢时，还没查到「还在播」片子就放完了（2026-12-22 新旧两版都碰到过），从头再来一次。
+    /// 云端模拟器太慢时，还没查到「还在播」片子就放完了（2026-12-22 测试视频只有 80 秒时新旧两版都碰到过），从头再来一次。
     @MainActor
     private func filmIsOver(_ probe: [String: String]) -> Bool {
-        guard (Double(probe["pos"] ?? "") ?? 0) >= 79 else { return false }
+        guard (Double(probe["pos"] ?? "") ?? 0) >= AppDriver.portraitSeconds - 1 else { return false }
         print("模拟器太慢，片子已经放完了（探针：\(probe)）")
         return true
     }

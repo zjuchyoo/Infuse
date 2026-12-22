@@ -4,7 +4,7 @@ import UIKit
 /// 界面自动测试：在云端 Mac 的 iPhone 模拟器上真的去点、去滑，检查播放界面的手势和横竖屏。
 ///
 /// 运行前，云端流程（.github/workflows/ui-tests.yml）会往模拟器相册里放两段测试视频
-/// （tools/make-test-videos.swift 生成）：横屏 640×360（1 分 30 秒）、竖屏 360×640（1 分 20 秒）。
+/// （tools/make-test-videos.swift 生成）：横屏 640×360（2 分 55 秒）、竖屏 360×640（2 分 50 秒）。
 ///
 /// Debug 编译的播放界面里有一个看不见的「探针」（player.probe），写着播放位置、横竖屏、控制栏状态，
 /// 测试读它来判断结果。正式安装包（Release 编译）里没有这个探针。
@@ -127,8 +127,9 @@ final class PlayerUITests: XCTestCase {
     }
 
     /// 边播边备：播放不受影响，前后慢慢备起来；滑动时照样能用。
+    /// 云端模拟器没有解码、编码芯片，太慢的机器播放中备不过来：那时 App 应该自己停下、不跟播放抢（探针 gaveUp）。
     ///
-    /// 走平常的路（自动决定压不压）：模拟器没有编码芯片，播放时压一张要大半秒到一秒多，
+    /// 走平常的路（自动决定压不压）：播放时压一张要大半秒到一秒多，
     /// App 应该自己发现、改存没压缩的（2026-12-22 强制压缩时，75 秒只备出 97 张）。
     @MainActor
     func testPreparesWhilePlaying() throws {
@@ -137,11 +138,21 @@ final class PlayerUITests: XCTestCase {
         ui.waitForProbe("播放 4 秒后控制栏应该自动隐藏", timeout: 12) { $0["controls"] == "hidden" }
         let first = ui.probe()
         let begin = Date()
-        let ready = ui.waitForPrepared(behind: 0, ahead: 10)
-        let last = ui.probe()
+        func best(_ probe: [String: String]) -> Double { Double(probe["best"] ?? "") ?? 0 }
+        func gaveUp(_ probe: [String: String]) -> Int { Int(probe["gaveUp"] ?? "") ?? 0 }
+        // 改存没压缩的以后会马上再试：第一次停下可能是压缩太慢，所以停过两次才算这台机器备不过来
+        let last = ui.waitForProbe("播放中应该往前备好 10 秒，或者发现备不过来、自己停下", timeout: 75) {
+            best($0) >= 10 || gaveUp($0) >= 2
+        }
         let played = (Double(last["pos"] ?? "") ?? 0) - (Double(first["pos"] ?? "") ?? 0)
-        print("边播边备的探针：过了 \(String(format: "%.1f", Date().timeIntervalSince(begin))) 秒、播了 \(String(format: "%.1f", played)) 秒，\(ready)")
+        print("边播边备的探针：过了 \(String(format: "%.1f", Date().timeIntervalSince(begin))) 秒、播了 \(String(format: "%.1f", played)) 秒，\(last)")
         XCTAssertEqual(last["playing"], "1", "备画面时应该一直在播")
+        guard best(last) >= 10 else {
+            print("边播边备：这台机器太慢、备不过来，App 自己停下了 \(gaveUp(last)) 次")
+            let before = ui.position()
+            ui.waitForPosition("停下不备以后应该照常往前播", timeout: 20) { $0 >= before + 3 }
+            return
+        }
         let hitsBefore = Int(last["hits"] ?? "") ?? 0
         ui.swipe(fromX: 0.4, toX: 0.5, velocity: 150)
         ui.waitForProbe("松手后应该接着播放") { $0["playing"] == "1" }
@@ -181,7 +192,16 @@ final class PlayerUITests: XCTestCase {
             XCTFail("没有显示过备好的画面（探针：\(after)）")
             return
         }
-        XCTAssertEqual(shown, moved, accuracy: 0.2, "最后盖上的画面应该就在手指下")
+        // 松手后播放器也在往手指下跳，谁先好用谁的。解开、调亮一张比播放器跳一次还慢的机器（云端模拟器没有显卡，
+        // 最慢量到过 558 毫秒），最后那张会来不及盖上，只要求没走过头；快的机器上必须就在手指下
+        let opening = Double((after["open"] ?? "").split(separator: "/").last ?? "") ?? 0
+        let landing = Double(after["land"] ?? "") ?? 0
+        if opening < landing {
+            XCTAssertEqual(shown, moved, accuracy: 0.2, "最后盖上的画面应该就在手指下")
+        } else {
+            print("这台机器解开、调亮一张最慢 \(opening) 毫秒，播放器 \(landing) 毫秒就跳好了")
+            XCTAssertTrue(shown > (Double(ready["pos"] ?? "") ?? 0) && shown <= moved + 0.2, "最后盖上的画面（\(shown) 秒）应该在手指走过的路上（探针：\(after)）")
+        }
         ui.checkScreenColor("亮度 \(brightness)% 时备好的画面", at: shown, brightness: brightness)
     }
 
@@ -276,15 +296,16 @@ final class PlayerUITests: XCTestCase {
         ui.setControls(visible: true)
         let bar = ui.app.descendants(matching: .any)["player.seekBar"]
         XCTAssertTrue(bar.waitForExistence(timeout: 3), "找不到进度条")
-        // 按在 10% 处（约 6 秒），往右拖半条（约 +42 秒）：应该停在 48 秒左右
+        // 按在 10% 处，往右拖半条，应该停在 60% 左右；要是同时触发了左右滑，会差得很远
+        let expected = AppDriver.portraitSeconds * 0.6
+        let near = (expected - 10)...(expected + 10)
         let start = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
         let end = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5))
         start.press(forDuration: 0.1, thenDragTo: end, withVelocity: XCUIGestureVelocity(500), thenHoldForDuration: 0.3)
-        ui.waitForPosition("拖进度条到一半多，应该停在 48 秒左右") { $0 > 42 && $0 < 55 }
+        ui.waitForPosition("拖进度条到一半多，应该停在 \(Int(expected)) 秒左右") { near.contains($0) }
         Thread.sleep(forTimeInterval: 0.5)
         let settled = ui.position()
-        XCTAssertGreaterThan(settled, 42, "松手后位置不对（\(settled) 秒）")
-        XCTAssertLessThan(settled, 55, "松手后位置不对（\(settled) 秒）")
+        XCTAssertTrue(near.contains(settled), "松手后位置不对（\(settled) 秒，应该在 \(near) 里）")
     }
 
     /// 1.3.3：用户反馈拖进度条「基本拖不动，停下后画面要过一会才跳到正确位置」。
@@ -306,7 +327,7 @@ final class PlayerUITests: XCTestCase {
             let start = bar.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.5))
             let end = bar.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.5))
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(speed), thenHoldForDuration: 0.05)
-            let expected = 80 * Double(to)
+            let expected = AppDriver.portraitSeconds * Double(to)
             ui.waitForPosition("第 \(index + 1) 次拖进度条后应该停在 \(Int(expected)) 秒附近", timeout: 8) { abs($0 - expected) < 10 }
             ui.waitForProbe("第 \(index + 1) 次松手后画面应该停好", timeout: 8) { $0["land"] != nil && $0["land"] != "-" }
             let probe = ui.probe()
@@ -379,6 +400,8 @@ final class PlayerUITests: XCTestCase {
 final class AppDriver {
     static let landscapeVideo = "video:640x360"
     static let portraitVideo = "video:360x640"
+    /// 竖屏测试视频多长（秒，见 tools/make-test-videos.swift）。
+    static let portraitSeconds = 170.0
 
     let app = XCUIApplication()
     private let test: XCTestCase

@@ -2,7 +2,7 @@ import XCTest
 
 /// 1.2 首页的界面测试：长按菜单、详细信息、不再显示 / 恢复、排序、多选、隐藏短片。
 ///
-/// 测试视频（横屏 640×360 1 分 30 秒、竖屏 360×640 1 分 20 秒）同时放在相册和 Nyx 文件夹里，所以首页每种各有两张卡片。
+/// 测试视频（横屏 640×360 2 分 55 秒、竖屏 360×640 2 分 50 秒）同时放在相册和 Nyx 文件夹里，所以首页每种各有两张卡片。
 /// 每个测试启动时都带 -uiTestingResetPlayback：观看记录和首页设置（排序、隐藏）都回到默认（只在 Debug 编译里生效）。
 final class HomeUITests: XCTestCase {
     override func setUpWithError() throws {
@@ -63,7 +63,7 @@ final class HomeUITests: XCTestCase {
         while first.identifier != AppDriver.landscapeVideo && Date() < deadline {
             Thread.sleep(forTimeInterval: 0.2)
         }
-        XCTAssertEqual(first.identifier, AppDriver.landscapeVideo, "按时长排，1 分 30 秒的横屏视频应该在最前面")
+        XCTAssertEqual(first.identifier, AppDriver.landscapeVideo, "按时长排，长一点的横屏视频应该在最前面")
     }
 
     @MainActor

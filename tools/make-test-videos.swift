@@ -1,7 +1,8 @@
 // 生成界面自动测试用的两段视频（在云端 Mac 上运行）：
 //   swift tools/make-test-videos.swift <输出文件夹> [sparse]
-// - landscape.mp4：横屏 640×360，1 分 30 秒
-// - portrait.mp4：竖屏 360×640，1 分 20 秒
+// - landscape.mp4：横屏 640×360，2 分 55 秒
+// - portrait.mp4：竖屏 360×640，2 分 50 秒
+//   （都不到 3 分钟：首页「隐藏 3 分钟以内的」那项测试要用；再短的话，云端模拟器慢的时候边播边测的几项还没测完就放完了）
 // - 带 sparse 参数时只生成 sparse.mp4：横屏 1280×720，1 分 15 秒，10 秒才一个关键帧（像用户从外面下载的片子），实测左右滑用
 // 画面：每秒换一种底色，一条白色竖条每秒从左扫到右（拖动时能看出画面在变）。
 import AVFoundation
@@ -25,8 +26,8 @@ let sparseOnly = CommandLine.arguments.dropFirst(2).contains("sparse")
 let specs = sparseOnly
     ? [VideoSpec(name: "sparse", width: 1280, height: 720, seconds: 75, keyFrameSeconds: 10, bitRate: 3_000_000)]
     : [
-        VideoSpec(name: "landscape", width: 640, height: 360, seconds: 90),
-        VideoSpec(name: "portrait", width: 360, height: 640, seconds: 80),
+        VideoSpec(name: "landscape", width: 640, height: 360, seconds: 175),
+        VideoSpec(name: "portrait", width: 360, height: 640, seconds: 170),
     ]
 
 let colors: [(CGFloat, CGFloat, CGFloat)] = [
