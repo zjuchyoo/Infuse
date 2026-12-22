@@ -132,8 +132,9 @@ jobs:
         if: inputs.compare != ''
         run: |
           set -o pipefail
-          # 两边用同一份实测脚本，量法才一样
-          cp UITests/SwipeMeasureUITests.swift other/UITests/SwipeMeasureUITests.swift
+          # 两边用同一份测试，才是同一种量法、同一种测法
+          rm -rf other/UITests
+          cp -R UITests other/UITests
           cd other
           xcodegen generate
           xcodebuild build-for-testing \
@@ -210,6 +211,10 @@ jobs:
               | grep --line-buffered -E "Test Case.*(passed|failed)|error:|探针" \
               | while IFS= read -r line; do echo "$(date +%T) 【$name】$line"; done
           }
+          # 卡住时记下 App 和模拟器各卡在哪
+          tools/watch-hang.sh "$RESULTS/compare.log" &
+          WATCH=$!
+          trap 'pkill -P $WATCH || true; kill $WATCH 2>/dev/null || true' EXIT
           for round in 1 2; do
             measure "第 $round 轮 ${{ inputs.compare }}" other $OLD
             measure "第 $round 轮 现在" . $NEW
@@ -226,6 +231,10 @@ jobs:
           ONLY=()
           for name in $ONLY_TESTS; do ONLY+=("-only-testing:$name"); done
           if [ "${REPEAT:-1}" -gt 1 ]; then ONLY+=(-test-iterations "$REPEAT"); fi
+          # 卡住时记下 App 和模拟器各卡在哪
+          tools/watch-hang.sh "$RESULTS/xcodebuild-test.log" &
+          WATCH=$!
+          trap 'pkill -P $WATCH || true; kill $WATCH 2>/dev/null || true' EXIT
           # 每个测试最多 5 分钟，卡住的那个会失败，不会拖垮整轮。
           # 边跑边打出每个测试的开始、结束和失败原因（xcbeautify 要整组跑完才打印，卡住时什么都看不到）。
           # 云端模拟器偶尔起不来测试（「Timed out while loading Accessibility」），这种情况重来一次。
