@@ -106,10 +106,10 @@ struct ScrubStats {
 
     /// 给用户看的几行字。`behind`、`ahead`：现在前后各备好了多少秒；`landing`：松手后多少毫秒停好；
     /// `megabytes`：备好的画面占多少内存；`packing`、`opening`：压缩、解开一张各要多少秒（还没量出来是 nil）；
-    /// `isPlain`：这台机器压缩太慢，存的是没压缩的小图。
+    /// `isPlain`：这台机器压缩太慢，存的是没压缩的小图；`fallsBehind`：播放时备得比播得慢，先停着。
     func report(
         behind: Double, ahead: Double, landing: Double?,
-        megabytes: Int, packing: Double?, opening: Double?, isPlain: Bool
+        megabytes: Int, packing: Double?, opening: Double?, isPlain: Bool, fallsBehind: Bool = false
     ) -> [String] {
         var lines: [String] = []
         if began > 0 {
@@ -120,6 +120,7 @@ struct ScrubStats {
             }
         }
         lines.append("备好前 \(Int(behind.rounded())) 秒、后 \(Int(ahead.rounded())) 秒")
+        if fallsBehind { lines.append("播放时备不过来，先停着") }
         lines.append("占 \(megabytes) MB" + (isPlain ? "，没压缩" : ""))
         var costs: [String] = []
         if !isPlain, let packing { costs.append("压一张 \(String(format: "%.1f", packing * 1000)) 毫秒") }

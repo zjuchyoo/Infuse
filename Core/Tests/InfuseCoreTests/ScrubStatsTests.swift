@@ -85,8 +85,8 @@ final class ScrubStatsTests: XCTestCase {
             ["备好前 3 秒、后 0 秒", "占 0 MB"], "还没滑过、还没试压"
         )
         XCTAssertEqual(
-            ScrubStats().report(behind: 3, ahead: 0, landing: nil, megabytes: 40, packing: 0.06, opening: 0.0001, isPlain: true).suffix(2),
-            ["占 40 MB，没压缩", "解一张 0.1 毫秒"], "压缩太慢的机器"
+            ScrubStats().report(behind: 3, ahead: 0, landing: nil, megabytes: 40, packing: 0.06, opening: 0.0001, isPlain: true, fallsBehind: true).suffix(3),
+            ["播放时备不过来，先停着", "占 40 MB，没压缩", "解一张 0.1 毫秒"], "压缩太慢、边播边备跟不上的机器"
         )
     }
 

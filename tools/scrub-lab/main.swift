@@ -790,7 +790,7 @@ func speedAndPlayback(_ url: URL) {
     }
 
     // 播放：什么都不做 / 慢慢备 / 全速备（全速只是对照，App 播放中不会这样）
-    for (name, pace) in [("不备画面", ScrubFillPace?.none), ("播放中慢慢备", .gentle), ("全速备（对照）", .full), ("不备画面（再来一次）", nil)] {
+    for (name, pace) in [("不备画面", ScrubFillPace?.none), ("播放中慢慢备", .alongside), ("全速备（对照）", .full), ("不备画面（再来一次）", nil)] {
         _ = seek(5)
         let shelf = LabShelf(asset: asset, track: track, duration: duration, keyFrameInterval: 10.4, recipe: recipe)
         var running = true
@@ -812,7 +812,8 @@ func speedAndPlayback(_ url: URL) {
         shelf.filler.stop()
         player.pause()
         let ready = shelf.index.ready(from: player.currentTime().seconds, forward: true, limit: 60)
-        print("播放 6 秒 · \(name)：换了 \(result.frames) 张（该有 \(Int(advanced * 24))），最长 \(ms(result.longest)) 毫秒没换；这段时间备了 \(shelf.index.count) 张，后面连着备好 \(String(format: "%.0f", ready)) 秒")
+        print("播放 6 秒 · \(name)：换了 \(result.frames) 张（该有 \(Int(advanced * 24))），最长 \(ms(result.longest)) 毫秒没换；这段时间备了 \(shelf.index.count) 张，后面连着备好 \(String(format: "%.0f", ready)) 秒"
+            + (shelf.endings.contains("tooSlow") ? "，跟不上、停了 \(shelf.endings.filter { $0 == "tooSlow" }.count) 次" : ""))
         spin(timeout: 1) { ScrubFiller.runningNow == 0 }
     }
 

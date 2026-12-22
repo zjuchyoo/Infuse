@@ -93,6 +93,11 @@ final class ScrubFrameCache {
     private var attempted: [ClosedRange<Double>] = []
     /// 连着几段都解不了：这个视频就不备了。
     private var failures = 0
+    /// 边播边备，备得比播得还慢的次数；下次什么时候再试（CACurrentMediaTime）。
+    private var fellBehind = 0
+    private var retryAt: Double = 0
+    /// 播放时先不备，只靠顺手抄（「显示滑动数据」和界面测试的探针里显示）。暂停了照样全速备。
+    var fallsBehind: Bool { CACurrentMediaTime() < retryAt }
     private var brokenPictures = 0
     private var observers: [NSObjectProtocol] = []
 
@@ -243,8 +248,9 @@ final class ScrubFrameCache {
     func playbackMoved(to position: Double) {
         guard isPlaying, !isScrubbing, !playerSeeking, position.isFinite else { return }
         anchor = position
-        // 离上次安排走了半秒才重新看一眼，平时不费力气
-        if job == nil, abs(position - lastPlanned) >= 0.5 {
+        // 离上次安排走了半秒才重新看一眼，平时不费力气。正在备的时候也要看：那一段可能已经播过去了；
+        // 也可能因为跟不上正停着，到时间该再试了
+        if abs(position - lastPlanned) >= 0.5 {
             plan()
         }
     }
@@ -549,7 +555,8 @@ final class ScrubFrameCache {
             playerSeeking: playerSeeking || isBuffering,
             fingerMoving: fingerMoving,
             ready: ready,
-            savePower: savePower
+            savePower: savePower,
+            cannotKeepUp: fallsBehind
         )
         filler?.setPace(pace)
         return pace
@@ -636,12 +643,16 @@ final class ScrubFrameCache {
         switch ending {
         case .done:
             failures = 0
+            if isPlaying { fellBehind = 0 }
             if !finished.evicted {
                 // 备完了还有空档：这里解不出画面，记下来不再备
                 attempted += index.uncovered(in: finished.range)
             }
         case .stopped:
             break
+        case .tooSlow:
+            fellBehind += 1
+            retryAt = CACurrentMediaTime() + ScrubKeepUp.retryAfter(times: fellBehind)
         case .failed:
             failures += 1
             if failures == 4 {

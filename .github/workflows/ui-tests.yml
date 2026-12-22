@@ -176,11 +176,21 @@ jobs:
         env:
           ONLY_TESTS: ${{ inputs.only }}
           REPEAT: ${{ inputs.repeat }}
+          PART: ${{ inputs.part }}
         run: |
           mkdir -p "$RESULTS"
           SUITE=InfuseUITests/SwipeMeasureUITests
-          OLD="$SUITE/testMeasureSwipeOnSparseVideoPaused $SUITE/testMeasureSwipeOnSparseVideoPlaying"
-          NEW="$SUITE/testMeasureSmallPicturesOnSparseVideoPaused $SUITE/testMeasureSmallPicturesOnSparseVideoPlaying"
+          # 现在的版本量两种：正常的（模拟器压缩太慢，会自动改存没压缩的）、存很小的压缩画面的（和真机走一样的路）
+          PAUSED="$SUITE/testMeasureSwipeOnSparseVideoPaused"
+          PLAYING="$SUITE/testMeasureSwipeOnSparseVideoPlaying"
+          SMALL_PAUSED="$SUITE/testMeasureSmallPicturesOnSparseVideoPaused"
+          SMALL_PLAYING="$SUITE/testMeasureSmallPicturesOnSparseVideoPlaying"
+          # part 里带 paused / playing 就只量那一半：拆成两次同时跑，快一倍
+          case "$PART" in
+            *paused*) OLD="$PAUSED"; NEW="$PAUSED $SMALL_PAUSED" ;;
+            *playing*) OLD="$PLAYING"; NEW="$PLAYING $SMALL_PLAYING" ;;
+            *) OLD="$PAUSED $PLAYING"; NEW="$PAUSED $PLAYING $SMALL_PAUSED $SMALL_PLAYING" ;;
+          esac
           if [ -n "$ONLY_TESTS" ]; then OLD="$ONLY_TESTS"; NEW="$ONLY_TESTS"; fi
           measure() { # measure <名字> <工程文件夹> <测试…>
             local name="$1" folder="$2"

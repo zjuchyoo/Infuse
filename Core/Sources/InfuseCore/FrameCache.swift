@@ -211,10 +211,15 @@ enum ScrubHeading: Equatable {
 enum ScrubFillPace: Equatable {
     /// 先让开（解码器让给播放器，或者没必要备）
     case paused
-    /// 播放中、手指在动：只用一小部分力气，不和播放、换图抢
+    /// 手指在动、省电的时候：只用一小部分力气，不和换图抢
     case gentle
+    /// 边播边备：也只用一小部分力气，不和播放抢。播放位置一直往前走，备得比播得还慢就是白费（见 ScrubKeepUp）
+    case alongside
     /// 暂停、手指停着：全速
     case full
+
+    /// 备几张、歇一会儿（歇多久见 ScrubPrefetch.rest）。
+    var takesRests: Bool { self == .gentle || self == .alongside }
 }
 
 /// 拖动时换图：备好的画面是压缩着的，要先解开才能显示（在后台解，一张几毫秒）。
@@ -248,6 +253,41 @@ enum ScrubLookAhead {
         guard let best = opened.min(by: { abs($0 - target) < abs($1 - target) }) else { return nil }
         guard let shown else { return best }
         return abs(best - target) < abs(shown - target) - 0.0005 ? best : nil
+    }
+}
+
+/// 边播边备，后台跟不跟得上。
+///
+/// 播放位置一直往前走。备一秒的画面（连歇着的时间）要是比播一秒还久，后台就永远追不上，备出来的都是已经播过去的，
+/// 费电，还和播放、抄画面抢处理器：不如先停下，只靠播放时顺手抄（1.3.7 的做法）。
+/// 真机一张几毫秒，碰不到；碰到的是特别费力的片子、很慢的机器。
+struct ScrubKeepUp {
+    /// 攒够这么久才算一次账（秒），免得碰巧那一刻手机忙就下结论。
+    static let window = 2.5
+
+    /// 第 `times` 次跟不上以后，隔多久再试（秒）。头一次可能只是碰巧手机忙，很快再试；一直跟不上就越隔越久。
+    static func retryAfter(times: Int) -> Double {
+        min(10 * pow(2, Double(max(times, 1) - 1)), 60)
+    }
+
+    let frameDuration: Double
+    private var film = 0.0
+    private var spent = 0.0
+
+    init(frameDuration: Double) {
+        self.frameDuration = frameDuration
+    }
+
+    /// 又往下走了 `pictures` 张，连歇着的一共花了 `seconds` 秒。返回 false：跟不上，播放时先别备了。
+    mutating func keepsUp(pictures: Int, seconds: Double) -> Bool {
+        guard frameDuration > 0 else { return true }
+        film += Double(pictures) * frameDuration
+        spent += max(seconds, 0)
+        guard spent >= Self.window else { return true }
+        let isAhead = film > spent * 1.1
+        film = 0
+        spent = 0
+        return isAhead
     }
 }
 
@@ -335,13 +375,15 @@ enum ScrubPrefetch {
     /// 现在该用多大力气备画面。
     /// - `playerSeeking`：播放器正在跳转，用户在等它出画面；
     /// - `fingerMoving`：手指在动（停下 0.25 秒才算停）；`ready`：手指前进方向上已经连着备好了多少秒；
-    /// - `savePower`：开着省电模式，或者手机已经很烫。
+    /// - `savePower`：开着省电模式，或者手机已经很烫；
+    /// - `cannotKeepUp`：刚试过，播放中备得比播得还慢（`ScrubKeepUp`）。
     static func pace(
         isPlaying: Bool,
         playerSeeking: Bool,
         fingerMoving: Bool,
         ready: Double,
-        savePower: Bool
+        savePower: Bool,
+        cannotKeepUp: Bool = false
     ) -> ScrubFillPace {
         // 1.3.3 的教训：后台解码和播放器的跳转抢解码器，进度条就拖不动。播放器在跳时一律让开
         if playerSeeking { return .paused }
@@ -350,7 +392,7 @@ enum ScrubPrefetch {
             // 快到备好的边上了就接着备，但不全速：手指下的画面也要用解码器解开，不能让它排队
             return ready > 0 && ready < comfortable ? .gentle : .paused
         }
-        if isPlaying { return savePower ? .paused : .gentle }
+        if isPlaying { return savePower || cannotKeepUp ? .paused : .alongside }
         return savePower ? .gentle : .full
     }
 

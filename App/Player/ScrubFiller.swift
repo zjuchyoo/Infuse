@@ -30,6 +30,8 @@ final class ScrubFiller: @unchecked Sendable {
         case done
         /// 半路被叫停
         case stopped
+        /// 边播边备，备得比播得还慢，自己停下了（ScrubKeepUp）
+        case tooSlow
         /// 解不了（文件读不出来、解码器用不了）
         case failed
     }
@@ -257,7 +259,7 @@ final class ScrubFiller: @unchecked Sendable {
                 break
             }
             let step = autoreleasepool { () -> Step in
-                pack(decoder.makeRoom(gentle: gate.isGentle))
+                pack(decoder.makeRoom(gentle: gate.currentPace.takesRests))
                 guard let sample = source.output.copyNextSampleBuffer() else {
                     return source.reader.status == .failed ? .failed : .end
                 }
@@ -291,7 +293,10 @@ final class ScrubFiller: @unchecked Sendable {
             }
             switch step {
             case .next:
-                rhythm.tick(gate: gate, collect: collect)
+                if !rhythm.tick(gate: gate, collect: collect) {
+                    ending = .tooSlow
+                    break loop
+                }
             case .end:
                 break loop
             case .failed:
@@ -351,7 +356,10 @@ final class ScrubFiller: @unchecked Sendable {
             }
             switch step {
             case .next:
-                rhythm.tick(gate: gate, collect: packer.finish)
+                if !rhythm.tick(gate: gate, collect: packer.finish) {
+                    ending = .tooSlow
+                    break loop
+                }
             case .end:
                 break loop
             case .failed:
@@ -609,6 +617,8 @@ private final class FillGate: @unchecked Sendable {
     private let condition = NSCondition()
     private var pace = ScrubFillPace.full
     private var stopped = false
+    /// 让开时等了多久（纳秒）
+    private var waited: UInt64 = 0
 
     func set(_ newPace: ScrubFillPace) {
         condition.lock()
@@ -628,10 +638,21 @@ private final class FillGate: @unchecked Sendable {
     func pass() -> Bool {
         condition.lock()
         defer { condition.unlock() }
-        while pace == .paused, !stopped {
-            condition.wait()
+        if pace == .paused, !stopped {
+            let began = DispatchTime.now().uptimeNanoseconds
+            while pace == .paused, !stopped {
+                condition.wait()
+            }
+            waited += DispatchTime.now().uptimeNanoseconds - began
         }
         return !stopped
+    }
+
+    /// 从开始到现在，一共让开了多久（纳秒）：量快慢时要扣掉。
+    var waitedSoFar: UInt64 {
+        condition.lock()
+        defer { condition.unlock() }
+        return waited
     }
 
     var isStopped: Bool {
@@ -640,10 +661,10 @@ private final class FillGate: @unchecked Sendable {
         return stopped
     }
 
-    var isGentle: Bool {
+    var currentPace: ScrubFillPace {
         condition.lock()
         defer { condition.unlock() }
-        return pace == .gentle
+        return pace
     }
 
     /// 歇一会儿；被叫停或者换了快慢，马上醒。
@@ -651,7 +672,7 @@ private final class FillGate: @unchecked Sendable {
         let end = Date(timeIntervalSinceNow: seconds)
         condition.lock()
         defer { condition.unlock() }
-        while pace == .gentle, !stopped, condition.wait(until: end) {}
+        while pace.takesRests, !stopped, condition.wait(until: end) {}
     }
 }
 
@@ -659,27 +680,39 @@ private final class FillGate: @unchecked Sendable {
 private struct GentleRhythm {
     private static let batch = 4
     private let frameDuration: Double
+    private var keepUp: ScrubKeepUp
     private var count = 0
-    private var began = DispatchTime.now().uptimeNanoseconds
+    /// 这一批从什么时候开始的（纳秒，让开的时间不算）；全速备时是 nil
+    private var began: UInt64?
 
     init(frameDuration: Double) {
         self.frameDuration = frameDuration
+        keepUp = ScrubKeepUp(frameDuration: frameDuration)
     }
 
     /// `collect`：把手上的都做完、交出去（这样量到的时间才是真的，做好的画面也不会压在手里）。
-    mutating func tick(gate: FillGate, collect: () -> Void) {
-        guard gate.isGentle else {
+    /// 返回 false：备得比播得还慢，追不上，别备了。
+    mutating func tick(gate: FillGate, collect: () -> Void) -> Bool {
+        func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds - gate.waitedSoFar }
+        let pace = gate.currentPace
+        guard pace.takesRests, let start = began else {
+            // 全速：不用歇，也不算账。刚慢下来：从现在开始量
             count = 0
-            began = DispatchTime.now().uptimeNanoseconds
-            return
+            began = pace.takesRests ? now() : nil
+            keepUp = ScrubKeepUp(frameDuration: frameDuration)
+            return true
         }
         count += 1
-        guard count >= Self.batch else { return }
+        guard count >= Self.batch else { return true }
         collect()
-        let busy = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e9
+        let busy = Double(now() - start) / 1e9
         gate.rest(ScrubPrefetch.rest(afterBusy: busy, pictures: Self.batch, frameDuration: frameDuration))
+        let end = now()
         count = 0
-        began = DispatchTime.now().uptimeNanoseconds
+        began = end
+        // 没在播放时（手指在动、低电量模式），位置不会自己往前跑，慢一点也追得上
+        guard pace == .alongside else { return true }
+        return keepUp.keepsUp(pictures: Self.batch, seconds: Double(end - start) / 1e9)
     }
 }
 

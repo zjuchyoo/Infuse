@@ -367,7 +367,7 @@ final class FrameCacheTests: XCTestCase {
             ScrubPrefetch.pace(isPlaying: playing, playerSeeking: seeking, fingerMoving: moving, ready: ready, savePower: save)
         }
         XCTAssertEqual(pace(), .full, "暂停着、没人动：全速")
-        XCTAssertEqual(pace(playing: true), .gentle, "播放中：慢慢来")
+        XCTAssertEqual(pace(playing: true), .alongside, "播放中：慢慢来")
         // 播放器在跳转：不管什么时候都让开（1.3.3 的教训）
         for playing in [false, true] {
             for moving in [false, true] {
@@ -381,6 +381,32 @@ final class FrameCacheTests: XCTestCase {
         // 省电模式、手机很烫
         XCTAssertEqual(pace(playing: true, save: true), .paused)
         XCTAssertEqual(pace(save: true), .gentle)
+    }
+
+    /// 边播边备：备得比播得快就接着备；慢的机器追不上，攒够 2.5 秒的账以后停下。
+    func testGivesUpWhilePlayingOnlyWhenItCannotKeepUp() {
+        let frame = 1.0 / 24
+        // 真机：4 张花 18 毫秒、再歇 18 毫秒
+        var fast = ScrubKeepUp(frameDuration: frame)
+        for _ in 0..<1000 { XCTAssertTrue(fast.keepsUp(pictures: 4, seconds: 0.036)) }
+
+        // 慢的机器：4 张连歇要 0.6 秒，片子才走 0.17 秒
+        var slow = ScrubKeepUp(frameDuration: frame)
+        var batches = 0
+        while slow.keepsUp(pictures: 4, seconds: 0.6) { batches += 1 }
+        XCTAssertEqual(batches, 4, "攒够 2.5 秒才下结论")
+
+        // 只是忙了一下（1 秒），后面又快了：不算
+        var hiccup = ScrubKeepUp(frameDuration: frame)
+        XCTAssertTrue(hiccup.keepsUp(pictures: 4, seconds: 1))
+        for _ in 0..<100 { XCTAssertTrue(hiccup.keepsUp(pictures: 4, seconds: 0.036)) }
+
+        // 跟不上时播放中停下，暂停了照样全速备
+        XCTAssertEqual(ScrubPrefetch.pace(isPlaying: true, playerSeeking: false, fingerMoving: false, ready: 0, savePower: false, cannotKeepUp: true), .paused)
+        XCTAssertEqual(ScrubPrefetch.pace(isPlaying: false, playerSeeking: false, fingerMoving: false, ready: 0, savePower: false, cannotKeepUp: true), .full)
+
+        // 隔一阵再试：越试越不行，隔得越久，最多一分钟
+        XCTAssertEqual((1...5).map(ScrubKeepUp.retryAfter), [10, 20, 40, 60, 60])
     }
 
     /// 播放中备画面：快的机器用一半的时间，慢的机器、费力的片子少用。
