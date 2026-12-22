@@ -23,7 +23,9 @@
 | `iOS 安装包`（`.github/workflows/ios.yml`） | `runner` 输入：macos-26（苹果芯片，默认）或 macos-26-intel；都是 Xcode 26.6 / iOS 26.5 SDK | 只手动触发 | XcodeGen 生成工程 → 编译不签名的 IPA → 上传；`publish=true` 时发 Release |
 | `编译检查`（`.github/workflows/app-compile.yml`，1.4 起） | macos-26-intel | 推到 `claude/**`、改了 `App/`、`Core/Sources/`、`UITests/` 时自动跑 | 直接用编译器编 App 和界面测试（模拟器、Debug），两三分钟出结果，出错原因原样印在日志里 |
 | `底层试验`（`.github/workflows/scrub-lab.yml`，1.4 起） | macos-26-intel | 推到 `claude/**`、改了备画面的底层文件时自动跑（约 7 分钟，新的一次会顶掉旧的） | 把 `tools/scrub-lab/main.swift` 和 App 里备画面的几个文件编成命令行小程序，在真的系统解码器上测对不对、快不快、抢不抢播放。每一步有时限（`with-limit.sh`）：卡住了先记下卡在哪一行，再停掉 |
-| `界面自动测试`（`.github/workflows/ui-tests.yml`） | macos-26-intel（默认） | 只手动触发；改了手势、横竖屏、控制栏后、出版本前跑 | 生成两段测试视频放进模拟器相册 → 在 iPhone（或 `device=ipad` 时 iPad）模拟器上跑 `UITests/`；截图和日志在产物 `ui-test-results` 里；`demo=true` 时首页截图另推到 `screens-<device>` 分支；`compare=main`（或某个提交）时两个版本在同一台机器上轮流各跑两遍，机器快慢差很多，比快慢只能这样比；测着测着一分钟没动静，`tools/watch-hang.sh` 会记下 App 和模拟器桌面的主线程各停在哪（日志里搜 ◆），分清是谁卡住 |
+| `界面自动测试`（`.github/workflows/ui-tests.yml`） | macos-26-intel（默认） | 只手动触发；改了手势、横竖屏、控制栏后、出版本前跑 | 生成两段测试视频放进模拟器相册 → 在 iPhone（或 `device=ipad` 时 iPad）模拟器上跑 `UITests/`；截图和日志在产物 `ui-test-results` 里；`demo=true` 时首页截图另推到 `screens-<device>` 分支；`compare=main`（或某个提交）时两个版本在同一台机器上轮流各跑两遍，机器快慢差很多，比快慢只能这样比；测着测着一分钟没动静，`tools/watch-hang.sh` 会记下 App 和模拟器桌面的主线程各停在哪（日志里搜 ◆），分清是谁卡住；不录屏（`tools/no-screen-recording.py`：Xcode 默认给每个测试从头录到尾，云端 Mac 没有编码芯片，录屏一项就占近两个核），放好视频后等电脑闲下来再开始测 |
+
+写工作流和脚本的坑：Mac 自带的 bash 是 3.2，变量名后面直接跟中文（比如 `$load（`、`$name】`）会把中文的头一个字节算进变量名，开着 `set -u` 就报 `unbound variable` 退出，一律写成 `${load}（`。推之前查一遍：`grep -nP '\$[A-Za-z_]\w*[^\x00-\x7F]' <文件>`。
 
 手动出包（在装了 gh 的电脑上）：
 
@@ -68,7 +70,7 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/Resources/Assets.xcassets` | 图标（1.1.3 起是「Nyx」斜体字标，源文件 `tools/icon/nyx-icon.svg`，做法写在文件开头；用户签名时会换成自己的图）、强调色、启动背景色 |
 | `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`FrameCache`（往回拖缓存的目录、先解哪段、内存满了扔哪些）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting`、`Library`（排序、短片过滤、重名、缩略图缓存名）、`Thumbnails`（挑封面：候选时间点和打分） |
 | `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条（`PlayerUITests`）；画中画（`PipUITests`，只能在 iPad 模拟器上跑，iPhone 上跳过）；首页长按菜单、隐藏/恢复、排序、多选、短片过滤（`HomeUITests`）。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
-| `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；`scrub-lab/`（1.4 底层试验：小程序 `main.swift`、16 段各种毛病的短片、给命令加时限的 `with-limit.sh`）；`screens-from-log.py`（把界面测试日志里的截图还原出来）；1.1.2 的拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上 |
+| `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；`scrub-lab/`（1.4 底层试验：小程序 `main.swift`、16 段各种毛病的短片、给命令加时限的 `with-limit.sh`）；`screens-from-log.py`（把界面测试日志里的截图还原出来）；`watch-hang.sh`（测试卡住时记下停在哪）、`no-screen-recording.py`（关掉测试录屏）；1.1.2 的拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上 |
 | `release-notes/` | 每个版本的中文更新说明（发布 Release 时用） |
 
 ## 版本记录
