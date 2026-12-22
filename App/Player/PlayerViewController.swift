@@ -290,6 +290,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         let token = returnTurnToken
         #if DEBUG
         OrientationLog.shared.mark("turning")
+        // 界面测试：照着手机特别忙时的样子，刚开始转就卡住 5 秒
+        if ProcessInfo.processInfo.arguments.contains("-uiTestingSlowTurn") {
+            DispatchQueue.main.async { Thread.sleep(forTimeInterval: 5) }
+        }
         #endif
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
             #if DEBUG

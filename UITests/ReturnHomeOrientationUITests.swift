@@ -58,6 +58,29 @@ final class ReturnHomeOrientationUITests: XCTestCase {
         ui.waitForHome("手机横着拿，回到首页应该是横屏") { $0 == "orient=landscape" }
     }
 
+    /// 1.4：手机正忙、转到一半卡住好几秒，也要等转完再退出。转到一半就退，首页会横躺在屏幕上
+    /// （云端一台特别慢的机器上碰到过，run 51149742828）。这里用启动参数让它每次转的时候都卡 5 秒。
+    @MainActor
+    func testClosingWaitsForASlowTurn() throws {
+        let ui = AppDriver(test: self, extraArguments: ["-uiTestingSlowTurn"])
+        // 手机竖着拿，关掉横屏视频：横 → 竖
+        ui.openVideo(AppDriver.landscapeVideo)
+        ui.waitForProbe("横屏视频打开后应该自动转成横屏", timeout: 8) { $0["orient"] == "landscape" }
+        Thread.sleep(forTimeInterval: 1)
+        _ = closeAndCountTurns(ui, holding: .portrait)
+        ui.waitForHome("手机竖着拿，转得慢的时候回到首页也应该是竖屏") { $0 == "orient=portrait" }
+        // 手机横着拿，关掉竖屏视频：竖 → 横
+        XCUIDevice.shared.orientation = .landscapeLeft
+        ui.waitForHome("手机横过来后首页应该是横屏") { $0 == "orient=landscape" }
+        ui.openVideo(AppDriver.portraitVideo)
+        ui.waitForProbe("竖屏视频应该竖着播", timeout: 8) { $0["orient"] == "portrait" }
+        Thread.sleep(forTimeInterval: 1)
+        _ = closeAndCountTurns(ui, holding: .landscapeLeft)
+        ui.waitForHome("手机横着拿，转得慢的时候回到首页也应该是横屏") { $0 == "orient=landscape" }
+        let log = ui.app.descendants(matching: .any).matching(identifier: "home.orientLog").firstMatch
+        XCTAssertFalse(log.label.contains("gaveUp"), "应该等转完，不该等不及先退出：\(log.label)")
+    }
+
     // MARK: - 小工具
 
     /// 点关闭，等转动和退出动画都结束，返回点关闭之后界面方向变了几次。
