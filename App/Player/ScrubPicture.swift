@@ -118,6 +118,13 @@ final class PicturePacker: @unchecked Sendable {
     private static let maxInFlight = 8
     private let flightCondition = NSCondition()
     private var inFlight = 0
+    private var nudgeCount = 0
+    /// 等编码器交画面等太久、只好催一下的次数（正常是 0）。
+    var nudges: Int {
+        flightCondition.lock()
+        defer { flightCondition.unlock() }
+        return nudgeCount
+    }
 
     /// 失败次数单独一把锁：压缩好的画面在系统的线程里交回来，那时 `lock` 可能正被占着
     private let failureLock = NSLock()
@@ -164,7 +171,7 @@ final class PicturePacker: @unchecked Sendable {
             return
         }
         ticks += 1
-        takeOff()
+        takeOff(encoder)
         let ticket = Ticket()
         let status = VTCompressionSessionEncodeFrame(
             encoder,
@@ -188,16 +195,19 @@ final class PicturePacker: @unchecked Sendable {
         }
     }
 
-    private func takeOff() {
+    private func takeOff(_ encoder: VTCompressionSession) {
         flightCondition.lock()
+        defer { flightCondition.unlock() }
         while inFlight >= Self.maxInFlight {
-            // 万一系统漏交了一张，最多等 2 秒，不会一直卡住
-            if !flightCondition.wait(until: Date(timeIntervalSinceNow: 2)) {
-                inFlight = 0
-            }
+            if flightCondition.wait(until: Date(timeIntervalSinceNow: 0.3)) { continue }
+            // 有的编码器喜欢攒够一批才交：催它把手上的都交了，不会一直卡住
+            nudgeCount += 1
+            flightCondition.unlock()
+            VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: .invalid)
+            flightCondition.lock()
+            inFlight = 0
         }
         inFlight += 1
-        flightCondition.unlock()
     }
 
     private func land() {
@@ -312,6 +322,8 @@ final class PicturePacker: @unchecked Sendable {
         set(session, kVTCompressionPropertyKey_AllowTemporalCompression, kCFBooleanFalse)
         set(session, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse)
         set(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel)
+        // 手上最多攒 3 张就要交出来，别等凑够一大批
+        set(session, kVTCompressionPropertyKey_MaxFrameDelayCount, 3 as CFNumber)
         set(session, kVTCompressionPropertyKey_ExpectedFrameRate, 30 as CFNumber)
         set(session, kVTCompressionPropertyKey_AverageBitRate, (bytes(width: width, height: height) * 8 * 30) as CFNumber)
         for (property, key) in [

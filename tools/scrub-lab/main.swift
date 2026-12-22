@@ -4,6 +4,7 @@
 //   swiftc -O -swift-version 5 -o lab tools/scrub-lab/main.swift App/Player/{ScrubFiller,ScrubPicture,ScrubViewer,BoostRenderer}.swift Core/Sources/InfuseCore/*.swift
 //   ./lab check tools/scrub-lab/films 0 3     对不对：每种结构的片子，备好的每张画面是不是那个时间该有的那一帧、有没有花、
 //                                            和播放器停下来的是不是同一帧、调亮以后颜色一不一样（分成 3 份跑，这是第 0 份）
+//   ./lab sharp                              清不清楚：拿照片当画面，和 1.3.7 的存法比，哪个更像原画
 //   ./lab make speed.mp4                     生成 1080p、10 秒一个关键帧的片子
 //   ./lab speed speed.mp4                    快不快：备一张要多久、一张多大、滑动时每秒能换几张；
 //                                            抢不抢：后台备画面时，播放掉不掉帧，播放器跳转慢不慢
@@ -333,6 +334,8 @@ func checkFilm(_ url: URL) {
         let lost = expected.entries.map(\.id).filter { !have.contains($0) }
         print("    漏掉 \(lost.count) 帧：" + lost.prefix(40).map(String.init).joined(separator: " "))
     }
+    checkKeyFrames(asset, track, duration: duration)
+    if shelf.filler.nudges > 0 { print("    等画面等太久、催了 \(shelf.filler.nudges) 次") }
     if !good {
         dumpSamples(asset, track, from: 0, count: 8)
         dumpSamples(asset, track, from: middle, count: 8)
@@ -342,6 +345,37 @@ func checkFilm(_ url: URL) {
     let turned = abs(track.preferredTransform.b) > 0.5
     compareBrightened(asset, player: player, item: item, shelf: shelf, at: [duration * 0.3, duration * 0.62],
                       turned: turned, isHDR: track.hasMediaCharacteristic(.containsHDRVideo))
+}
+
+/// 看目录找到的关键帧，和系统从半路读起时给的第一张，要是同一张。
+func checkKeyFrames(_ asset: AVAsset, _ track: AVAssetTrack, duration: Double) {
+    let finder = KeyFrameFinder(track: track)
+    var same = 0, total = 0
+    var different: [String] = []
+    for step in 1...9 {
+        let time = CMTime(seconds: duration * Double(step) / 10 + 0.013, preferredTimescale: 90_000)
+        guard let reader = try? AVAssetReader(asset: asset) else { continue }
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        output.alwaysCopiesSampleData = false
+        reader.add(output)
+        reader.timeRange = CMTimeRange(start: time, duration: CMTime(value: 1, timescale: 1000))
+        guard reader.startReading() else { continue }
+        var first: Double?
+        while let sample = output.copyNextSampleBuffer() {
+            if CMSampleBufferGetNumSamples(sample) > 0 { first = CMSampleBufferGetOutputPresentationTimeStamp(sample).seconds; break }
+        }
+        reader.cancelReading()
+        guard let first else { continue }
+        total += 1
+        let found = finder.last(before: time)?.seconds
+        // 片头之前藏着的关键帧：从片头读起是对的
+        if let found, abs(found - first) < 0.0005 || (first < 0 && found < 0.7) {
+            same += 1
+        } else {
+            different.append(String(format: "%.2f 秒：系统 %.3f，目录 %@", time.seconds, first, found.map { String(format: "%.3f", $0) } ?? "没找到"))
+        }
+    }
+    print("    \(same == total ? "✔" : "－") 看目录找关键帧：\(same)/\(total) 处和系统一样" + (different.isEmpty ? "" : "；" + different.prefix(4).joined(separator: "，")))
 }
 
 /// 漏画面时用：同一个片子换几种解码设置各解一遍，看哪些画面没交出来、系统给了什么理由。
@@ -609,6 +643,50 @@ func playback(_ player: AVPlayer, _ output: AVPlayerItemVideoOutput, seconds: Do
     return (times.count, longest)
 }
 
+/// 从半路读起：几种办法各要多久。再核对看目录找到的关键帧，和系统读文件时给的第一张是不是同一张。
+func measureOpening(_ asset: AVAsset, _ track: AVAssetTrack, duration: Double) {
+    let positions = (1...6).map { duration * Double($0) / 7 + 0.31 }
+    func average(_ values: [Double]) -> String { ms(values.reduce(0, +) / Double(max(values.count, 1))) }
+    var keys: [Double] = []
+    for (name, length) in [("一直读到片尾", CMTime.positiveInfinity), ("只读 1 毫秒", CMTime(value: 1, timescale: 1000)), ("只读 11 秒", CMTime(value: 11, timescale: 1))] {
+        var starts: [Double] = [], firsts: [Double] = [], stops: [Double] = []
+        for position in positions {
+            let begin = CACurrentMediaTime()
+            guard let reader = try? AVAssetReader(asset: asset) else { continue }
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            output.alwaysCopiesSampleData = false
+            reader.add(output)
+            reader.timeRange = CMTimeRange(start: CMTime(seconds: position, preferredTimescale: 90_000), duration: length)
+            guard reader.startReading() else { continue }
+            let started = CACurrentMediaTime()
+            var first: CMSampleBuffer?
+            while let sample = output.copyNextSampleBuffer() {
+                if CMSampleBufferGetNumSamples(sample) > 0 { first = sample; break }
+            }
+            let got = CACurrentMediaTime()
+            reader.cancelReading()
+            stops.append(CACurrentMediaTime() - got)
+            starts.append(started - begin)
+            firsts.append(got - started)
+            if length == .positiveInfinity, let first { keys.append(CMSampleBufferGetOutputPresentationTimeStamp(first).seconds) }
+        }
+        print("从半路打开 · \(name)：开始 \(average(starts)) 毫秒，第一张 \(average(firsts))，叫停 \(average(stops))（最慢 \(ms(stops.max() ?? 0))）")
+    }
+    let finder = KeyFrameFinder(track: track)
+    var costs: [Double] = []
+    var found: [Double?] = []
+    for position in positions {
+        let begin = CACurrentMediaTime()
+        let time = CMTime(seconds: position, preferredTimescale: 90_000)
+        let key = finder.last(before: time)
+        _ = finder.first(after: time)
+        costs.append(CACurrentMediaTime() - begin)
+        found.append(key?.seconds)
+    }
+    let same = zip(keys, found).filter { pair in pair.1.map { abs($0 - pair.0) < 0.0005 } ?? false }.count
+    print("看目录找前后两个关键帧：平均 \(average(costs)) 毫秒，最慢 \(ms(costs.max() ?? 0))；和系统给的一样的有 \(same)/\(keys.count) 处")
+}
+
 func speedAndPlayback(_ url: URL) {
     let asset = AVURLAsset(url: url)
     guard let track = asset.tracks(withMediaType: .video).first else { return }
@@ -616,6 +694,7 @@ func speedAndPlayback(_ url: URL) {
     let anchor = duration / 2
     let size = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.intValue ?? 0
     print(String(format: "片子：1920×1080、24 帧、%.0f 秒、每秒 %.1f 兆比特", duration, Double(size) * 8 / duration / 1e6))
+    measureOpening(asset, track, duration: duration)
 
     for recipe in [
         PicturePacker.Recipe(longEdge: 1280, bytesPerPicture: 48_000, budget: 220 << 20),
@@ -641,7 +720,7 @@ func speedAndPlayback(_ url: URL) {
         print("备画面时占的内存：开始前 \(before) MB，最多 \(shelf.peakMemory) MB，其中存下的画面 \(shelf.index.byteCount >> 20) MB")
         let plain = shelf.pictures.values.contains { if case .plain = $0 { return true } else { return false } }
         let each = count > 0 ? shelf.index.byteCount / count : 0
-        print("长边 \(recipe.longEdge)：备 \(count) 张用了 \(String(format: "%.1f", seconds)) 秒（每秒 \(Int(Double(count) / seconds)) 张），分 \(shelf.jobs) 段，"
+        print("长边 \(recipe.longEdge)：备 \(count) 张用了 \(String(format: "%.1f", seconds)) 秒（每秒 \(Int(Double(count) / seconds)) 张），分 \(shelf.jobs) 段，催了 \(shelf.filler.nudges) 次，"
             + "一张 \(each / 1000) KB，前后各 60 秒约 \((each * 24 * 120) >> 20) MB\(plain ? "（没压缩！）" : "")；"
             + "解开一张：平均 \(ms(costs.reduce(0, +) / Double(max(costs.count, 1)))) 毫秒，95% 在 \(ms(costs.isEmpty ? 0 : costs[costs.count * 95 / 100])) 毫秒内，最慢 \(ms(costs.last ?? 0))")
         guard recipe.longEdge == 1280 else { continue }
@@ -759,6 +838,95 @@ func speedAndPlayback(_ url: URL) {
     print("叫停后多久退出：平均 \(ms(stops.reduce(0, +) / Double(stops.count))) 毫秒，最慢 \(ms(stops.max() ?? 0))；同时最多 \(ScrubFiller.peakRunning) 段在解")
 }
 
+// MARK: - 4. 清不清楚
+
+/// 拿系统自带的照片当 1080p 画面，比两种存法哪个离原画近：1.3.7 的（长边 720、不压缩），和 1.4 的（长边 1280、压缩）。
+/// 都放大回 1080p 再比，用信噪比（分贝）：越高越像原画。
+func compareSharpness() {
+    let folder = URL(fileURLWithPath: "/System/Library/Desktop Pictures")
+    let files = (FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? [])
+        .filter { ["heic", "jpg", "jpeg", "png", "tiff"].contains($0.pathExtension.lowercased()) && !$0.path.contains("/.") }
+        .sorted { $0.path < $1.path }
+    let context = CIContext()
+    let space = CGColorSpace(name: CGColorSpace.itur_709)!
+    var transfer: VTPixelTransferSession?
+    VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transfer)
+    guard let transfer else { return }
+    func buffer(_ width: Int, _ height: Int) -> CVPixelBuffer {
+        var created: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [String: Any]()] as CFDictionary, &created)
+        return created!
+    }
+    func scaled(_ source: CVPixelBuffer, _ width: Int, _ height: Int) -> CVPixelBuffer {
+        let target = buffer(width, height)
+        CVBufferPropagateAttachments(source, target)
+        VTPixelTransferSessionTransferImage(transfer, from: source, to: target)
+        return target
+    }
+    /// 亮度的信噪比
+    func quality(_ a: CVPixelBuffer, _ b: CVPixelBuffer) -> Double {
+        CVPixelBufferLockBaseAddress(a, .readOnly)
+        CVPixelBufferLockBaseAddress(b, .readOnly)
+        defer {
+            CVPixelBufferUnlockBaseAddress(a, .readOnly)
+            CVPixelBufferUnlockBaseAddress(b, .readOnly)
+        }
+        let width = CVPixelBufferGetWidth(a), height = CVPixelBufferGetHeight(a)
+        let pa = CVPixelBufferGetBaseAddressOfPlane(a, 0)!.assumingMemoryBound(to: UInt8.self)
+        let pb = CVPixelBufferGetBaseAddressOfPlane(b, 0)!.assumingMemoryBound(to: UInt8.self)
+        let sa = CVPixelBufferGetBytesPerRowOfPlane(a, 0), sb = CVPixelBufferGetBytesPerRowOfPlane(b, 0)
+        var sum = 0
+        for y in 0..<height { for x in 0..<width {
+            let d = Int(pa[y * sa + x]) - Int(pb[y * sb + x])
+            sum += d * d
+        } }
+        let mean = max(Double(sum) / Double(width * height), 0.0001)
+        return 10 * log10(255 * 255 / mean)
+    }
+    let packer = PicturePacker(recipe: PicturePacker.Recipe(longEdge: 1280, bytesPerPicture: 48_000, budget: 1))
+    let unpacker = PictureUnpacker()
+    var old: [Double] = [], new: [Double] = [], bytes: [Int] = []
+    // 每张照片切几块不同的地方，按 1080p 的样子摆好；同一块连着压几张，让编码器稳下来，和真的片子一样
+    for url in files.prefix(12) {
+        guard let photo = CIImage(contentsOf: url), photo.extent.width >= 1920, photo.extent.height >= 1080 else { continue }
+        let scale = max(1920 / photo.extent.width, 1080 / photo.extent.height)
+        for zoom in [scale, min(scale * 2, 1)] {
+            let image = photo.transformed(by: CGAffineTransform(scaleX: zoom, y: zoom))
+            let center = CGRect(x: image.extent.midX - 960, y: image.extent.midY - 540, width: 1920, height: 1080)
+            let original = buffer(1920, 1080)
+            CVBufferSetAttachment(original, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+            CVBufferSetAttachment(original, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+            CVBufferSetAttachment(original, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+            context.render(image.transformed(by: CGAffineTransform(translationX: -center.minX, y: -center.minY)),
+                           to: original, bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080), colorSpace: space)
+            let lock = NSLock()
+            var result: ScrubPicture?
+            for _ in 0..<6 {
+                packer.pack(original) { picture in
+                    lock.lock()
+                    if let picture { result = picture }
+                    lock.unlock()
+                }
+            }
+            packer.finish()
+            lock.lock()
+            let packed = result
+            lock.unlock()
+            guard let packed, let opened = unpacker.unpack(packed) else { continue }
+            old.append(quality(original, scaled(scaled(original, 720, 404), 1920, 1080)))
+            new.append(quality(original, scaled(opened, 1920, 1080)))
+            bytes.append(packed.byteCount)
+        }
+    }
+    guard !old.isEmpty else { print("清不清楚：这台机器上没有照片可用（找到 \(files.count) 个文件）"); return }
+    let better = zip(old, new).filter { $0.1 > $0.0 }.count
+    func list(_ values: [Double]) -> String { values.map { String(format: "%.1f", $0) }.joined(separator: " ") }
+    print("清不清楚（\(old.count) 个画面，越高越像原画）：1.3.7 平均 \(String(format: "%.1f", old.reduce(0, +) / Double(old.count)))，"
+        + "1.4 平均 \(String(format: "%.1f", new.reduce(0, +) / Double(new.count)))；1.4 更像原画的有 \(better) 个，一张平均 \(bytes.reduce(0, +) / bytes.count / 1000) KB")
+    print("    1.3.7：\(list(old))\n    1.4：  \(list(new))\n    大小（KB）：\(bytes.map { String($0 / 1000) }.joined(separator: " "))")
+}
+
 // MARK: - 主程序
 
 let arguments = CommandLine.arguments
@@ -770,6 +938,8 @@ case "make":
         print("1080p 片子没生成出来：\(error)")
         exit(1)
     }
+case "sharp":
+    compareSharpness()
 case "speed":
     print("==== 快不快、抢不抢（虚拟机上的数字，只用来前后对比）====")
     speedAndPlayback(URL(fileURLWithPath: argument(2, "speed.mp4")))

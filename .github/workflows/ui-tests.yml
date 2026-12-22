@@ -156,7 +156,7 @@ jobs:
               -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 300 \
               "${ONLY[@]}" \
               2>&1 | tee "$RESULTS/xcodebuild-test.log" \
-              | grep --line-buffered -E "Test Case|error:|Executed|探针|failed to initialize" \
+              | grep --line-buffered -E "Test Case|error:|Executed|探针|截图数据|failed to initialize" \
               | while IFS= read -r line; do echo "$(date +%T) $line"; done || status=$?
             if [ "$status" -ne 0 ] && grep -q "failed to initialize for UI testing" "$RESULTS/xcodebuild-test.log" && [ "$attempt" -eq 1 ]; then
               echo "测试程序没起来，重来一次"

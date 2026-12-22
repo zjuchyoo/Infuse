@@ -39,6 +39,7 @@ final class ScrubFiller: @unchecked Sendable {
     private let track: AVAssetTrack
     private let queue = DispatchQueue(label: "dev.local.infuse.scrub-fill", qos: .utility)
     private let decoder = SourceDecoder()
+    private lazy var keyFrames = KeyFrameFinder(track: track)
 
     private let lock = NSLock()
     private var pace = ScrubFillPace.full
@@ -53,6 +54,8 @@ final class ScrubFiller: @unchecked Sendable {
     nonisolated(unsafe) private static var peak = 0
     static var runningNow: Int { counted { running } }
     static var peakRunning: Int { counted { peak } }
+    /// 等系统交画面等太久、只好催一下的次数（正常是 0，底层试验里看）。
+    var nudges: Int { decoder.nudges + packer.nudges }
 
     init(asset: AVAsset, track: AVAssetTrack, packer: PicturePacker) {
         self.asset = asset
@@ -154,19 +157,18 @@ final class ScrubFiller: @unchecked Sendable {
         case failed
     }
 
-    /// 从 `start` 起，把压缩着的画面原样读出来（不解码），按解码顺序。
+    /// 把一段压缩着的画面原样读出来（不解码），按解码顺序。
     private struct SourceReader {
         let reader: AVAssetReader
         let output: AVAssetReaderTrackOutput
 
-        init?(asset: AVAsset, track: AVAssetTrack, from start: CMTime) {
+        init?(asset: AVAsset, track: AVAssetTrack, range: CMTimeRange) {
             guard let reader = try? AVAssetReader(asset: asset) else { return nil }
             let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
             output.alwaysCopiesSampleData = false
             guard reader.canAdd(output) else { return nil }
             reader.add(output)
-            // 停在哪里自己决定（下一个关键帧之前），所以不设终点
-            reader.timeRange = CMTimeRange(start: start, duration: .positiveInfinity)
+            reader.timeRange = range
             guard reader.startReading() else { return nil }
             self.reader = reader
             self.output = output
@@ -187,27 +189,38 @@ final class ScrubFiller: @unchecked Sendable {
         CMSampleBufferGetOutputPresentationTimeStamp(sample)
     }
 
-    /// 从包含 `time` 的那个关键帧起读。
+    /// 从 `range` 开头之前的那个关键帧，读到 `range` 结尾之后的关键帧（再多一点）。
     ///
-    /// 系统会自动从前一个关键帧读起，但路上「反正不显示、也没有别的画面靠它」的画面，它直接就不给了
-    /// （HEVC 片子里一段少一成多，底层试验里查出来的）。所以先看一眼关键帧在哪，再正好从那里读，一张都不少。
-    private func openReader(at time: Double) -> SourceReader? {
-        let start = CMTime(seconds: max(time, 0), preferredTimescale: 90_000)
-        guard let first = SourceReader(asset: asset, track: track, from: start) else { return nil }
-        while let sample = first.output.copyNextSampleBuffer() {
+    /// 系统从半路读起时，会自动从前一个关键帧给起，但路上「反正不显示、也没有别的画面靠它」的画面，它直接就不给了
+    /// （HEVC 片子里一段少一成多，底层试验里查出来的）。正好从关键帧读起，就一张都不少。
+    /// 终点也要给：不给的话它会一直往片尾读，叫停要等好一会儿。
+    private func openReader(for range: ClosedRange<Double>) -> SourceReader? {
+        // 差不到 1 毫秒就当作正好在关键帧上，免得为了它从再前面一个关键帧解起
+        let lower = CMTime(seconds: max(range.lowerBound, 0) + 0.001, preferredTimescale: 90_000)
+        let upper = CMTime(seconds: range.upperBound, preferredTimescale: 90_000)
+        let start = keyFrames.last(before: lower) ?? probeKeyFrame(before: lower)
+        // 多读 1 秒：有的片子（开放式片段）有几张画面排在下一个关键帧后面，还要靠它才能解
+        let end = keyFrames.first(after: upper).map { CMTimeAdd($0, CMTime(value: 1, timescale: 1)) }
+        return SourceReader(asset: asset, track: track, range: CMTimeRange(start: start, end: end ?? .positiveInfinity))
+    }
+
+    /// 看不了目录的片子：打开读一下，系统给的第一张就是关键帧。
+    private func probeKeyFrame(before time: CMTime) -> CMTime {
+        let range = CMTimeRange(start: time, duration: CMTime(value: 1, timescale: 1000))
+        guard let probe = SourceReader(asset: asset, track: track, range: range) else { return time }
+        defer { probe.close() }
+        while let sample = probe.output.copyNextSampleBuffer() {
             guard CMSampleBufferGetNumSamples(sample) > 0 else { continue }
             let key = Self.time(of: sample)
-            guard key.isNumeric, key < start else { break }
-            first.close()
-            return SourceReader(asset: asset, track: track, from: key)
+            guard key.isNumeric, key < time else { break }
+            // 剪切过的片子，第一个关键帧可能藏在片头之前（时间是负的）：从头读就行，之前的本来就不显示
+            return CMTimeMaximum(key, .zero)
         }
-        // 正好就在关键帧上（或者读不出来）：重新打开，从头读
-        first.close()
-        return SourceReader(asset: asset, track: track, from: start)
+        return time
     }
 
     private func runWithToolbox(_ job: Job, gate: FillGate, mailbox: PictureMailbox) -> Ending {
-        guard let source = openReader(at: job.range.lowerBound) else { return .failed }
+        guard let source = openReader(for: job.range) else { return .failed }
         defer { source.close() }
 
         var planned = job.existing
@@ -356,6 +369,12 @@ private final class SourceDecoder: @unchecked Sendable {
     private var capacity = 6
     private(set) var outputs = 0
     private(set) var errors = 0
+    private var nudgeCount = 0
+    var nudges: Int {
+        condition.lock()
+        defer { condition.unlock() }
+        return nudgeCount
+    }
 
     deinit {
         reset()
@@ -389,7 +408,7 @@ private final class SourceDecoder: @unchecked Sendable {
     /// `gentle`：手上最多放两张，播放器、换图要用解码器时不用排长队。
     func decode(_ sample: CMSampleBuffer, wanted: Bool, gentle: Bool, output: @escaping (CVPixelBuffer?) -> Void) -> Bool {
         guard let session = session(for: sample) else { return false }
-        enter(limit: gentle ? 2 : capacity)
+        enter(limit: gentle ? 2 : capacity, session: session)
         var flags: VTDecodeFrameFlags = [._EnableAsynchronousDecompression]
         if !wanted {
             flags.insert(._DoNotOutputFrame)
@@ -456,16 +475,19 @@ private final class SourceDecoder: @unchecked Sendable {
         return created
     }
 
-    private func enter(limit: Int) {
+    private func enter(limit: Int, session: VTDecompressionSession) {
         condition.lock()
+        defer { condition.unlock() }
         while inFlight >= limit {
-            // 万一系统漏交了一张，最多等 2 秒，不会一直卡住
-            if !condition.wait(until: Date(timeIntervalSinceNow: 2)) {
-                inFlight = 0
-            }
+            if condition.wait(until: Date(timeIntervalSinceNow: 0.5)) { continue }
+            // 半秒一张都没交出来：催它把手上的都交了，不会一直卡住
+            nudgeCount += 1
+            condition.unlock()
+            VTDecompressionSessionWaitForAsynchronousFrames(session)
+            condition.lock()
+            inFlight = 0
         }
         inFlight += 1
-        condition.unlock()
     }
 
     private func leave(status: OSStatus, produced: Bool) {
@@ -478,6 +500,46 @@ private final class SourceDecoder: @unchecked Sendable {
         }
         condition.signal()
         condition.unlock()
+    }
+}
+
+/// 看片子的目录，找关键帧在哪。不读画面，很快。
+struct KeyFrameFinder {
+    private let track: AVAssetTrack
+    /// 播放器的时间线（target）和文件内部的时间（source）怎么对应；空档不算。
+    private let segments: [CMTimeMapping]
+
+    init(track: AVAssetTrack) {
+        self.track = track
+        segments = track.canProvideSampleCursors
+            ? track.segments.filter { !$0.isEmpty }.map(\.timeMapping)
+            : []
+    }
+
+    /// 不晚于 `time` 的最后一个关键帧（播放器时间线上的时间）。找不到、看不了目录返回 nil。
+    func last(before time: CMTime) -> CMTime? {
+        find(from: time, step: -1, limit: 6000) { $0 <= $1 }
+    }
+
+    /// 不早于 `time` 的第一个关键帧。附近没有、看不了目录返回 nil。
+    func first(after time: CMTime) -> CMTime? {
+        find(from: time, step: 1, limit: 1500) { $0 >= $1 }
+    }
+
+    private func find(from time: CMTime, step: Int64, limit: Int, accept: (_ found: CMTime, _ wanted: CMTime) -> Bool) -> CMTime? {
+        // 放慢、放快过的片段（时长对不上）换算复杂，不管
+        guard let map = segments.first(where: { $0.target.containsTime(time) }), map.source.duration == map.target.duration else { return nil }
+        let wanted = CMTimeAdd(map.source.start, CMTimeSubtract(time, map.target.start))
+        guard let cursor = track.makeSampleCursor(presentationTimeStamp: wanted) else { return nil }
+        for _ in 0..<limit {
+            let found = cursor.presentationTimeStamp
+            if cursor.currentSampleSyncInfo.sampleIsFullSync.boolValue, accept(found, wanted) {
+                // 剪切过的片子，第一个关键帧可能藏在片头之前：从片头读就行，之前的本来就不显示
+                return CMTimeMaximum(CMTimeAdd(map.target.start, CMTimeSubtract(found, map.source.start)), map.target.start)
+            }
+            guard cursor.stepInDecodeOrder(byCount: step) != 0 else { return nil }
+        }
+        return nil
     }
 }
 

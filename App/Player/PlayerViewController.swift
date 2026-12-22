@@ -183,9 +183,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             toastPill.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -72),
             spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            // 在顶上那排按钮下面
+            // 在顶上那排按钮、拖动时的时间提示下面
             scrubStatsView.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 14),
-            scrubStatsView.topAnchor.constraint(equalTo: safe.topAnchor, constant: 64),
+            scrubStatsView.topAnchor.constraint(equalTo: safe.topAnchor, constant: 100),
         ]
         NSLayoutConstraint.activate(constraints)
 

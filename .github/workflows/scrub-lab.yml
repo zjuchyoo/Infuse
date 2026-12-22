@@ -43,11 +43,13 @@ jobs:
           cd "$RUNNER_TEMP"
           FILMS="$GITHUB_WORKSPACE/tools/scrub-lab/films"
           ./lab make speed.mp4 > make.txt 2>&1 & MAKE=$!
+          ./lab sharp > sharp.txt 2>&1 & SHARP=$!
           for n in 0 1 2; do ./lab check "$FILMS" $n 3 > check$n.txt 2>&1 & PIDS[$n]=$!; done
           status=0
           for n in 0 1 2; do wait ${PIDS[$n]} || status=1; done
           wait $MAKE || status=1
-          cat check0.txt check1.txt check2.txt make.txt
+          wait $SHARP || status=1
+          cat check0.txt check1.txt check2.txt make.txt sharp.txt
           exit $status
 
       # 量速度时机器上不能有别的事，单独跑；上一步没过也跑，数字照样有用

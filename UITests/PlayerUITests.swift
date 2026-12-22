@@ -177,10 +177,11 @@ final class PlayerUITests: XCTestCase {
         ui.app.buttons["home.moreMenu"].tap()
         let toggle = ui.app.descendants(matching: .any).matching(NSPredicate(format: "label == '显示滑动数据'")).firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 10), "「…」菜单里应该有「显示滑动数据」")
+        ui.screenshot("菜单里的显示滑动数据", intoLog: true)
         toggle.tap()
         ui.openVideo(AppDriver.portraitVideo)
         XCTAssertTrue(numbers.waitForExistence(timeout: 10), "打开开关后，播放界面应该有滑动数据")
-        ui.screenshot("滑动数据和控制栏")
+        ui.screenshot("滑动数据和控制栏", intoLog: true)
         ui.setControls(visible: false)
         ui.waitForPrepared(behind: 0, ahead: 20)
         ui.swipe(fromX: 0.3, toX: 0.6)
@@ -191,7 +192,7 @@ final class PlayerUITests: XCTestCase {
         for part in ["每秒换", "最长卡", "松手后", "备好前"] {
             XCTAssertTrue(text.contains(part), "滑动数据里应该有「\(part)」：\(text)")
         }
-        ui.screenshot("滑动数据")
+        ui.screenshot("滑动数据", intoLog: true)
     }
 
     // MARK: - 双击
@@ -530,11 +531,26 @@ final class AppDriver {
         }
     }
 
-    func screenshot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+    /// `intoLog`：再缩小一份打进日志（云端助手下载不了产物，只能看日志），用 tools/screens-from-log.py 还原成图片。
+    func screenshot(_ name: String, intoLog: Bool = false) {
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
         attachment.name = name
         attachment.lifetime = .keepAlways
         test.add(attachment)
+        guard intoLog else { return }
+        let size = shot.image.size
+        let scale = 480 / max(size.width, size.height)
+        let small = CGSize(width: size.width * scale, height: size.height * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let data = UIGraphicsImageRenderer(size: small, format: format).jpegData(withCompressionQuality: 0.6) { _ in
+            shot.image.draw(in: CGRect(origin: .zero, size: small))
+        }
+        let text = Array(data.base64EncodedString())
+        for (n, start) in stride(from: 0, to: text.count, by: 3000).enumerated() {
+            print("截图数据 \(name) \(n) \(String(text[start..<min(start + 3000, text.count)]))")
+        }
     }
 }
 
