@@ -143,6 +143,13 @@ extension AppDriver {
             waitForCard(identifier).press(forDuration: 1.5)
             if item.waitForExistence(timeout: 12) { return }
             screenshot("长按之后（第 \(attempt) 次）")
+            // 刚装好第一次打开时模拟器会卡一下，长按被当成点了一下、把视频点开了（2026-12-22）：关掉再按一次
+            let close = app.buttons["player.close"]
+            if close.exists {
+                print("长按被当成了点击，把视频点开了（第 \(attempt) 次）")
+                close.tap()
+                _ = close.waitForNonExistence(timeout: 15)
+            }
         }
         XCTFail("长按菜单里没有「\(title)」")
     }
