@@ -279,6 +279,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         super.viewWillTransition(to: size, with: coordinator)
         guard afterReturnTurn != nil else { return }
         returnTurnStarted = true
+        let token = returnTurnToken
         #if DEBUG
         OrientationLog.shared.mark("turning")
         #endif
@@ -286,7 +287,11 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             #if DEBUG
             OrientationLog.shared.mark("turned")
             #endif
-            self?.finishReturnTurn()
+            // 这时系统还在收拾这次转动，等它收拾完（下一轮）再退出
+            DispatchQueue.main.async {
+                guard let self, token == self.returnTurnToken else { return }
+                self.finishReturnTurn()
+            }
         }
     }
 
@@ -733,10 +738,14 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         }
         // iPhone：先转到首页会用的方向（跟着手机），转完再退出
         turnToReturnOrientation { [weak self] in
-            self?.dismiss(animated: completion == nil) {
+            guard let self else { return }
+            let window = self.view.window
+            HomeLayout.checkSoon(in: window)
+            self.dismiss(animated: completion == nil) {
                 #if DEBUG
                 OrientationLog.shared.mark("dismissed")
                 #endif
+                HomeLayout.checkSoon(in: window)
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
                 completion?()
             }
@@ -1321,7 +1330,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         orientationBeforePipHide = orientation
         turnToReturnOrientation { [weak self] in
             guard let self, self.pipHidden, !self.isClosing, self.presentingViewController != nil else { return }
-            self.dismiss(animated: true)
+            let window = self.view.window
+            HomeLayout.checkSoon(in: window)
+            self.dismiss(animated: true) { HomeLayout.checkSoon(in: window) }
         }
     }
 

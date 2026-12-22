@@ -145,6 +145,14 @@ struct HomeView: View {
         .fileImporter(isPresented: $showFolderPicker, allowedContentTypes: [.folder]) { result in
             addFolder(result)
         }
+        // 1.4：告诉播放界面首页现在是横着排还是竖着排，退出播放后核对用
+        .background(
+            GeometryReader { proxy in
+                Color.clear.onChange(of: proxy.size.width > proxy.size.height, initial: true) { _, isLandscape in
+                    HomeLayout.isLandscape = isLandscape
+                }
+            }
+        )
         .homeTestProbe()
     }
 

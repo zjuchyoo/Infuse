@@ -77,6 +77,9 @@ final class HomeUITests: XCTestCase {
         ui.waitForSelectionCount(2)
         // 多选时点卡片只是选中，不打开播放
         XCTAssertFalse(ui.app.staticTexts["player.probe"].exists, "多选时点卡片不应该打开视频")
+        // 再点一次取消选中。这样「全选」之前一定没选满：只有两个视频时（相册权限没给上），选满了再点就成了「全不选」
+        ui.app.buttons.matching(identifier: AppDriver.portraitVideo).firstMatch.tap()
+        ui.waitForSelectionCount(1)
         ui.app.buttons["home.selectAll"].tap()
         ui.waitForSelectionCount(total)
         ui.screenshot("全选")
