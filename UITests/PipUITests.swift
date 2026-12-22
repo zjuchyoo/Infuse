@@ -48,29 +48,60 @@ final class PipUITests: XCTestCase {
     /// 边播边回桌面：自动变小窗接着播；回到 Nyx 时还在播，进度往前走了。
     @MainActor
     func testGoingHomeWhilePlayingKeepsPlaying() throws {
-        let ui = AppDriver(test: self, startPaused: false)
-        ui.openVideo(AppDriver.portraitVideo)
-        ui.waitForProbe("打开后应该开始播放", timeout: 10) { $0["playing"] == "1" }
-        try skipIfPipUnavailable(ui)
-        let start = ui.position()
+        let closed = try goHomeAndComeBack()
+        print("小窗关掉以后的探针：\(closed)")
+    }
 
-        XCUIDevice.shared.press(.home)
-        Thread.sleep(forTimeInterval: 4)
-        ui.app.activate()
+    /// 机器很忙时，系统关小窗会顺手把播放器停下（2026-12-22 在 iPad 模拟器上碰到过一次，等不来第二次，
+    /// 用测试开关照着做）：Nyx 应该自己接着播。
+    @MainActor
+    func testKeepsPlayingWhenSystemPausesWhileClosingSmallWindow() throws {
+        let closed = try goHomeAndComeBack(arguments: ["-uiTestingPauseWhenPipStops"])
+        XCTAssertEqual(closed["pipResumes"], "1", "应该是停下以后又接着播的（探针：\(closed)）")
+    }
 
-        let probe = ui.app.staticTexts["player.probe"]
-        XCTAssertTrue(probe.waitForExistence(timeout: 15), "回到 Nyx 应该还在播放界面")
-        let values = ui.probe()
-        print("回到 Nyx 以后的探针：\(values)")
-        if (Int(values["pipStarts"] ?? "") ?? 0) == 0 {
-            throw XCTSkip("模拟器上回桌面没有自动变小窗（这时照旧暂停）")
+    /// 打开视频边播边回桌面，等 4 秒再点开 Nyx：应该一直在播，小窗关掉、在大画面里接着播。返回小窗关掉以后的探针。
+    @MainActor
+    private func goHomeAndComeBack(arguments: [String] = []) throws -> [String: String] {
+        for attempt in 1...3 {
+            let ui = AppDriver(test: self, startPaused: false, extraArguments: arguments)
+            ui.openVideo(AppDriver.portraitVideo)
+            let opened = ui.waitForProbe("打开后应该开始播放", timeout: 10) { $0["playing"] == "1" || filmIsOver($0) }
+            if filmIsOver(opened), attempt < 3 { continue }
+            try skipIfPipUnavailable(ui)
+            let start = ui.position()
+
+            XCUIDevice.shared.press(.home)
+            Thread.sleep(forTimeInterval: 4)
+            ui.app.activate()
+
+            let probe = ui.app.staticTexts["player.probe"]
+            XCTAssertTrue(probe.waitForExistence(timeout: 15), "回到 Nyx 应该还在播放界面")
+            let values = ui.probe()
+            print("回到 Nyx 以后的探针：\(values)")
+            if filmIsOver(values), attempt < 3 { continue }
+            if (Int(values["pipStarts"] ?? "") ?? 0) == 0 {
+                throw XCTSkip("模拟器上回桌面没有自动变小窗（这时照旧暂停）")
+            }
+            let back = ui.waitForProbe("变过小窗，回来以后应该还在播", timeout: 8) { $0["playing"] == "1" || filmIsOver($0) }
+            if filmIsOver(back), attempt < 3 { continue }
+            let pos = Double(back["pos"] ?? "") ?? -1
+            XCTAssertGreaterThanOrEqual(pos, start + 3, "在后台应该接着播（回桌面时 \(start) 秒）")
+            // 直接点开 Nyx 回来：小窗关掉，在大画面里接着播
+            let closed = ui.waitForProbe("回到 Nyx 后小窗应该关掉", timeout: 10) { $0["pip"] == "off" }
+            if filmIsOver(closed), attempt < 3 { continue }
+            XCTAssertEqual(closed["playing"], "1", "小窗关掉以后应该接着播")
+            return closed
         }
-        let back = ui.waitForProbe("变过小窗，回来以后应该还在播", timeout: 8) { $0["playing"] == "1" }
-        let pos = Double(back["pos"] ?? "") ?? -1
-        XCTAssertGreaterThanOrEqual(pos, start + 3, "在后台应该接着播（回桌面时 \(start) 秒）")
-        // 直接点开 Nyx 回来：小窗关掉，在大画面里接着播
-        let closed = ui.waitForProbe("回到 Nyx 后小窗应该关掉", timeout: 10) { $0["pip"] == "off" }
-        XCTAssertEqual(closed["playing"], "1", "小窗关掉以后应该接着播")
+        return [:]
+    }
+
+    /// 测试视频只有 80 秒：云端模拟器太慢时，还没查到「还在播」片子就放完了（2026-12-22 新旧两版都碰到过），从头再来一次。
+    @MainActor
+    private func filmIsOver(_ probe: [String: String]) -> Bool {
+        guard (Double(probe["pos"] ?? "") ?? 0) >= 79 else { return false }
+        print("模拟器太慢，片子已经放完了（探针：\(probe)）")
+        return true
     }
 
     /// 设备不支持画中画、或者等了一会儿还是开不了：跳过。

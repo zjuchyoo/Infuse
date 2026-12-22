@@ -56,6 +56,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private var isClosing = false
     /// 用户想不想播放（拖动时播放器会临时暂停，但这个不变）
     private var wantsToPlay = false
+    /// 1.4：Nyx 自己关小窗时视频正在播，关掉以后要接着播。
+    private var resumesAfterPip = false
     private var controlsVisible = true
 
     /// iPhone 播放界面现在要的方向：打开时按视频决定，点横竖屏按钮后换成另一种。
@@ -106,6 +108,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private var backgroundPauseTask: Task<Void, Never>?
     #if DEBUG
     private var pipStartCount = 0
+    /// 系统关小窗时把播放器停下了、Nyx 又接着播的次数
+    private var pipResumeCount = 0
     #endif
 
     init(video: VideoItem, playerItem: AVPlayerItem) {
@@ -633,6 +637,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
 
     private func pausePlayback() {
         wantsToPlay = false
+        resumesAfterPip = false
         player.pause()
         controls.setPlaying(false)
         saveProgress()
@@ -824,6 +829,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     }
 
     private func pauseFromSystem() {
+        resumesAfterPip = false
         guard !isClosing, wantsToPlay else { return }
         pausePlayback()
         setControls(visible: true)
@@ -863,7 +869,20 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     /// 1.3：回桌面自动变了小窗，用户又直接点开 Nyx（播放界面还在）：关掉小窗，接着在大画面里播。
     @objc private func didBecomeActive() {
         guard !isClosing, pipActive, !pipHidden, presentingViewController != nil else { return }
+        stopPictureInPicture()
+    }
+
+    /// 1.4：Nyx 自己关小窗，换回大画面。视频正在播的话，关掉以后要接着播：
+    /// 机器很忙时，系统关小窗会顺手把播放器停下（iPad 模拟器上碰到过一次）。
+    private func stopPictureInPicture() {
+        resumesAfterPip = wantsToPlay
         pipController?.stopPictureInPicture()
+        #if DEBUG
+        // 界面测试：照着系统偶尔会做的那样，关小窗时把播放器停下
+        if ProcessInfo.processInfo.arguments.contains("-uiTestingPauseWhenPipStops") {
+            player.pause()
+        }
+        #endif
     }
 
     // MARK: - 控制栏
@@ -1307,6 +1326,15 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         }
         frameCache.setSuspended(false, at: scrubber.currentTime)
         syncPlayStateFromPlayer(rate: player.rate)
+        // 已经放到片尾的不算停下（再播就从头放了）；人又离开 Nyx 了也不播
+        if resumesAfterPip, !wantsToPlay, UIApplication.shared.applicationState != .background,
+           duration <= 0 || scrubber.currentTime < duration - 0.5 {
+            startPlayback()
+            #if DEBUG
+            pipResumeCount += 1
+            #endif
+        }
+        resumesAfterPip = false
         refreshTimeDisplay()
         if wantsToPlay {
             scheduleAutoHide()
@@ -1374,7 +1402,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     func restoreFromPictureInPicture() {
         presentAgain { [weak self] in
             guard let self, self.pipActive else { return }
-            self.pipController?.stopPictureInPicture()
+            self.stopPictureInPicture()
         }
     }
 
@@ -1444,6 +1472,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             "pip=" + (pipController == nil ? "unsupported" : (pipActive ? "active" : "off")),
             "pipPossible=" + (pipController?.isPictureInPicturePossible == true ? "1" : "0"),
             "pipStarts=\(pipStartCount)",
+            "pipResumes=\(pipResumeCount)",
         ]
         let text = parts.joined(separator: ";")
         // 内容没变就不重设
