@@ -42,7 +42,7 @@ on:
         type: string
         default: "1"
       compare:
-        description: 和另一个版本在同一台机器上轮流实测左右滑，填分支名或提交（比如 main）；要同时勾 sparse，平时不填
+        description: 和另一个版本在同一台机器上轮流跑，填分支名或提交（比如 main），平时不填。only 不填就实测左右滑（要勾 sparse），填了就两边都跑那几项
         type: string
         default: ""
 
@@ -173,14 +173,21 @@ jobs:
 
       - name: 两个版本轮流实测
         if: inputs.compare != ''
+        env:
+          ONLY_TESTS: ${{ inputs.only }}
+          REPEAT: ${{ inputs.repeat }}
         run: |
           mkdir -p "$RESULTS"
           SUITE=InfuseUITests/SwipeMeasureUITests
+          OLD="$SUITE/testMeasureSwipeOnSparseVideoPaused $SUITE/testMeasureSwipeOnSparseVideoPlaying"
+          NEW="$SUITE/testMeasureSmallPicturesOnSparseVideoPaused $SUITE/testMeasureSmallPicturesOnSparseVideoPlaying"
+          if [ -n "$ONLY_TESTS" ]; then OLD="$ONLY_TESTS"; NEW="$ONLY_TESTS"; fi
           measure() { # measure <名字> <工程文件夹> <测试…>
             local name="$1" folder="$2"
             shift 2
             local only=()
-            for test in "$@"; do only+=("-only-testing:$SUITE/$test"); done
+            for test in "$@"; do only+=("-only-testing:$test"); done
+            if [ "${REPEAT:-1}" -gt 1 ]; then only+=(-test-iterations "$REPEAT"); fi
             echo "======== $name"
             (cd "$folder" && xcodebuild test-without-building \
               -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
@@ -192,8 +199,8 @@ jobs:
               | while IFS= read -r line; do echo "$(date +%T) 【$name】$line"; done
           }
           for round in 1 2; do
-            measure "第 $round 轮 ${{ inputs.compare }}" other testMeasureSwipeOnSparseVideoPaused testMeasureSwipeOnSparseVideoPlaying
-            measure "第 $round 轮 现在" . testMeasureSmallPicturesOnSparseVideoPaused testMeasureSmallPicturesOnSparseVideoPlaying
+            measure "第 $round 轮 ${{ inputs.compare }}" other $OLD
+            measure "第 $round 轮 现在" . $NEW
           done
 
       - name: 运行界面测试

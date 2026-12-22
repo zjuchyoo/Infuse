@@ -66,6 +66,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private var homeOrientation: PlayerOrientation?
     /// 1.3.7：正在转向首页的方向，转完要做的事（退出播放界面）
     private var afterReturnTurn: (() -> Void)?
+    /// 1.4：这次转向首页的方向，系统已经开始转了；第几次转（免得上一次的「等太久就退」管到这一次）
+    private var returnTurnStarted = false
+    private var returnTurnToken = 0
     /// 打开了手机方向通知（要在收尾时关掉）
     private var watchingDeviceOrientation = false
 
@@ -275,7 +278,14 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         guard afterReturnTurn != nil else { return }
+        returnTurnStarted = true
+        #if DEBUG
+        OrientationLog.shared.mark("turning")
+        #endif
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            #if DEBUG
+            OrientationLog.shared.mark("turned")
+            #endif
             self?.finishReturnTurn()
         }
     }
@@ -302,10 +312,22 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         }
         orientation = target
         afterReturnTurn = action
+        returnTurnStarted = false
+        returnTurnToken += 1
+        let token = returnTurnToken
         applyOrientation()
-        // 万一系统没转（请求失败、已经在转），最多等 1 秒就照样退出
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            self?.finishReturnTurn()
+        // 万一系统没转（请求失败），最多等 1 秒就照样退出。
+        // 1.4：已经在转、只是机器正忙转得慢，就接着等它转完（最多 4 秒）：转到一半就退出，首页会按转之前的方向排版
+        for (seconds, evenIfTurning) in [(1.0, false), (4.0, true)] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+                guard let self, token == self.returnTurnToken, self.afterReturnTurn != nil,
+                      evenIfTurning || !self.returnTurnStarted
+                else { return }
+                #if DEBUG
+                OrientationLog.shared.mark("gaveUp")
+                #endif
+                self.finishReturnTurn()
+            }
         }
     }
 
