@@ -114,6 +114,11 @@ final class PicturePacker: @unchecked Sendable {
     private var poolSize = (width: 0, height: 0)
     private var ticks: Int64 = 0
 
+    /// 正在压缩、还没交回来的有几张：解码比压缩快时要等一等，不然小图越积越多，占很多内存
+    private static let maxInFlight = 8
+    private let flightCondition = NSCondition()
+    private var inFlight = 0
+
     /// 失败次数单独一把锁：压缩好的画面在系统的线程里交回来，那时 `lock` 可能正被占着
     private let failureLock = NSLock()
     private var failures = 0
@@ -159,6 +164,8 @@ final class PicturePacker: @unchecked Sendable {
             return
         }
         ticks += 1
+        takeOff()
+        let ticket = Ticket()
         let status = VTCompressionSessionEncodeFrame(
             encoder,
             imageBuffer: small,
@@ -167,15 +174,37 @@ final class PicturePacker: @unchecked Sendable {
             frameProperties: [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary,
             infoFlagsOut: nil
         ) { [weak self] status, _, sample in
+            guard ticket.use() else { return }
             let picture = status == noErr ? sample.flatMap { Self.picture(from: $0, look: look) } : nil
+            self?.land()
             self?.count(success: picture != nil)
             done(picture)
         }
-        if status != noErr {
+        if status != noErr, ticket.use() {
             // 切到后台、系统的媒体服务重启后，编码器会失效：扔掉，下一张重新建
+            land()
             encoderFailed()
             done(nil)
         }
+    }
+
+    private func takeOff() {
+        flightCondition.lock()
+        while inFlight >= Self.maxInFlight {
+            // 万一系统漏交了一张，最多等 2 秒，不会一直卡住
+            if !flightCondition.wait(until: Date(timeIntervalSinceNow: 2)) {
+                inFlight = 0
+            }
+        }
+        inFlight += 1
+        flightCondition.unlock()
+    }
+
+    private func land() {
+        flightCondition.lock()
+        inFlight = max(inFlight - 1, 0)
+        flightCondition.signal()
+        flightCondition.unlock()
     }
 
     /// 等手上的都压缩完。
@@ -326,6 +355,20 @@ final class PicturePacker: @unchecked Sendable {
         }
         guard status == noErr else { return nil }
         return .packed(PackedPicture(data: data, format: format, look: look))
+    }
+}
+
+/// 一张画面只算一次「做完了」（出错时系统可能既返回错误又交一次）。
+final class Ticket: @unchecked Sendable {
+    private let lock = NSLock()
+    private var used = false
+
+    func use() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if used { return false }
+        used = true
+        return true
     }
 }
 

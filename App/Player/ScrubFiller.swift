@@ -114,6 +114,7 @@ final class ScrubFiller: @unchecked Sendable {
         queue.async { [self] in
             decoder.reset()
             packer.reset()
+            failures = 0
         }
     }
 
@@ -129,6 +130,11 @@ final class ScrubFiller: @unchecked Sendable {
         guard gate.pass() else { return .stopped }
         guard !usesSystemDecoder else { return runWithSystemDecoder(job, gate: gate, mailbox: mailbox) }
         let ending = runWithToolbox(job, gate: gate, mailbox: mailbox)
+        // 切到后台那一刻，系统会收走解码器，手上的几张会失败：这是被叫停，不算解不了
+        if ending == .failed, gate.isStopped {
+            decoder.reset()
+            return .stopped
+        }
         if ending == .failed {
             decoder.reset()
             failures += 1
@@ -148,25 +154,61 @@ final class ScrubFiller: @unchecked Sendable {
         case failed
     }
 
-    private func runWithToolbox(_ job: Job, gate: FillGate, mailbox: PictureMailbox) -> Ending {
-        guard let reader = try? AVAssetReader(asset: asset) else { return .failed }
-        // outputSettings 为 nil：原样读出压缩着的画面，按解码顺序，从这一段之前最近的关键帧开始。
-        // 下面要改画面上的标记，所以让系统给一份自己的（压缩着的数据很小，不费事）
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-        output.alwaysCopiesSampleData = true
-        guard reader.canAdd(output) else { return .failed }
-        reader.add(output)
-        // 停在哪里自己决定（下一个关键帧之前），所以不设终点
-        reader.timeRange = CMTimeRange(
-            start: CMTime(seconds: max(job.range.lowerBound, 0), preferredTimescale: 90_000),
-            duration: .positiveInfinity
-        )
-        guard reader.startReading() else { return .failed }
-        defer {
+    /// 从 `start` 起，把压缩着的画面原样读出来（不解码），按解码顺序。
+    private struct SourceReader {
+        let reader: AVAssetReader
+        let output: AVAssetReaderTrackOutput
+
+        init?(asset: AVAsset, track: AVAssetTrack, from start: CMTime) {
+            guard let reader = try? AVAssetReader(asset: asset) else { return nil }
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            output.alwaysCopiesSampleData = false
+            guard reader.canAdd(output) else { return nil }
+            reader.add(output)
+            // 停在哪里自己决定（下一个关键帧之前），所以不设终点
+            reader.timeRange = CMTimeRange(start: start, duration: .positiveInfinity)
+            guard reader.startReading() else { return nil }
+            self.reader = reader
+            self.output = output
+        }
+
+        func close() {
             if reader.status == .reading {
                 reader.cancelReading()
             }
         }
+    }
+
+    /// 这张画面在播放器那条时间线上的时间。
+    ///
+    /// 直接读出来的画面，PresentationTimeStamp 是文件内部的时间；OutputPresentationTimeStamp 才是播放器用的那条时间线。
+    /// 很多下载的片子两者差两三帧（底层试验里量出来的），用错了松手时画面会跳一下。
+    private static func time(of sample: CMSampleBuffer) -> CMTime {
+        CMSampleBufferGetOutputPresentationTimeStamp(sample)
+    }
+
+    /// 从包含 `time` 的那个关键帧起读。
+    ///
+    /// 系统会自动从前一个关键帧读起，但路上「反正不显示、也没有别的画面靠它」的画面，它直接就不给了
+    /// （HEVC 片子里一段少一成多，底层试验里查出来的）。所以先看一眼关键帧在哪，再正好从那里读，一张都不少。
+    private func openReader(at time: Double) -> SourceReader? {
+        let start = CMTime(seconds: max(time, 0), preferredTimescale: 90_000)
+        guard let first = SourceReader(asset: asset, track: track, from: start) else { return nil }
+        while let sample = first.output.copyNextSampleBuffer() {
+            guard CMSampleBufferGetNumSamples(sample) > 0 else { continue }
+            let key = Self.time(of: sample)
+            guard key.isNumeric, key < start else { break }
+            first.close()
+            return SourceReader(asset: asset, track: track, from: key)
+        }
+        // 正好就在关键帧上（或者读不出来）：重新打开，从头读
+        first.close()
+        return SourceReader(asset: asset, track: track, from: start)
+    }
+
+    private func runWithToolbox(_ job: Job, gate: FillGate, mailbox: PictureMailbox) -> Ending {
+        guard let source = openReader(at: job.range.lowerBound) else { return .failed }
+        defer { source.close() }
 
         var planned = job.existing
         var firstKey: Double?
@@ -185,13 +227,11 @@ final class ScrubFiller: @unchecked Sendable {
                 break
             }
             let step = autoreleasepool { () -> Step in
-                guard let sample = output.copyNextSampleBuffer() else {
-                    return reader.status == .failed ? .failed : .end
+                guard let sample = source.output.copyNextSampleBuffer() else {
+                    return source.reader.status == .failed ? .failed : .end
                 }
                 guard CMSampleBufferGetNumSamples(sample) > 0 else { return .next }
-                // 直接读出来的画面，PresentationTimeStamp 是文件内部的时间；OutputPresentationTimeStamp 才是播放器用的那条时间线。
-                // 很多下载的片子两者差两三帧（底层试验里量出来的），用错了松手时画面会跳一下
-                let time = CMSampleBufferGetOutputPresentationTimeStamp(sample).seconds
+                let time = Self.time(of: sample).seconds
                 guard time.isFinite else { return .next }
                 let traits = SampleTraits(sample)
                 if traits.isKey {
@@ -216,7 +256,6 @@ final class ScrubFiller: @unchecked Sendable {
                 }
                 // 不要它、也没有别的画面靠它：不用解
                 if !wanted, !traits.neededByOthers { return .next }
-                if wanted { SampleTraits.markVisible(sample) }
                 let packer = self.packer
                 let ok = decoder.decode(sample, wanted: wanted, gentle: gate.isGentle) { buffer in
                     guard let buffer else { return }
@@ -440,20 +479,6 @@ private final class SourceDecoder: @unchecked Sendable {
         condition.signal()
         condition.unlock()
     }
-
-    /// 一张画面只算一次「解完了」（出错时系统可能既返回错误又交一次）。
-    private final class Ticket: @unchecked Sendable {
-        private let lock = NSLock()
-        private var used = false
-
-        func use() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            if used { return false }
-            used = true
-            return true
-        }
-    }
 }
 
 /// 压缩着的一张画面：是不是关键帧、有没有别的画面要参考它。
@@ -471,15 +496,6 @@ struct SampleTraits {
         }
         isKey = !((first.object(forKey: kCMSampleAttachmentKey_NotSync) as? Bool) ?? false)
         neededByOthers = (first.object(forKey: kCMSampleAttachmentKey_IsDependedOnByOthers) as? Bool) ?? true
-    }
-
-    /// 从关键帧解到要的那一段，路上的画面被系统标成「不用显示」。我们顺路也要留下它们，把标记去掉，
-    /// 不然没有别的画面靠它的那些（HEVC 片子里占三四成），解码器会直接跳过不解。
-    static func markVisible(_ sample: CMSampleBuffer) {
-        guard let raw = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false),
-              let first = (raw as NSArray).firstObject as? NSMutableDictionary
-        else { return }
-        first.removeObject(forKey: kCMSampleAttachmentKey_DoNotDisplay)
     }
 }
 
@@ -513,6 +529,12 @@ private final class FillGate: @unchecked Sendable {
             condition.wait()
         }
         return !stopped
+    }
+
+    var isStopped: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return stopped
     }
 
     var isGentle: Bool {

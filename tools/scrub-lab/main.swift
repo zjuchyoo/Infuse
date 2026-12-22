@@ -27,6 +27,18 @@ func spin(timeout: Double, _ condition: () -> Bool) {
 
 func ms(_ seconds: Double) -> String { String(format: "%.1f", seconds * 1000) }
 
+/// 这个程序现在占多少内存（MB，和 iOS 判断要不要关掉 App 时看的是同一个数）。
+func footprint() -> Int {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    let status = withUnsafeMutablePointer(to: &info) { pointer in
+        pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    return status == KERN_SUCCESS ? Int(info.phys_footprint >> 20) : -1
+}
+
 // MARK: - 看一张画面
 
 /// 画面里的帧号（最上面一排黑白方块）和 64×36 的缩影（用来查有没有花）。
@@ -82,6 +94,7 @@ final class LabShelf {
     var pictures: [Int: ScrubPicture] = [:]
     var attempted: [ClosedRange<Double>] = []
     var jobs = 0
+    var peakMemory = 0
     var endings: [String] = []
     private var nextID = 0
 
@@ -102,6 +115,7 @@ final class LabShelf {
     }
 
     func store(_ batch: [TimedPicture]) {
+        peakMemory = max(peakMemory, footprint())
         for item in batch where index.insert(time: item.time, id: nextID, bytes: item.picture.byteCount) {
             pictures[nextID] = item.picture
             nextID += 1
@@ -608,6 +622,8 @@ func speedAndPlayback(_ url: URL) {
         PicturePacker.Recipe(longEdge: 960, bytesPerPicture: 28_000, budget: 120 << 20),
     ] {
         let shelf = LabShelf(asset: asset, track: track, duration: duration, keyFrameInterval: 10.4, recipe: recipe)
+        let before = footprint()
+        shelf.peakMemory = before
         let began = CACurrentMediaTime()
         shelf.fillAll(anchor: anchor, reach: 12, timeout: 60)
         let seconds = CACurrentMediaTime() - began
@@ -622,6 +638,7 @@ func speedAndPlayback(_ url: URL) {
             costs.append(CACurrentMediaTime() - start)
         }
         costs.sort()
+        print("备画面时占的内存：开始前 \(before) MB，最多 \(shelf.peakMemory) MB，其中存下的画面 \(shelf.index.byteCount >> 20) MB")
         let plain = shelf.pictures.values.contains { if case .plain = $0 { return true } else { return false } }
         let each = count > 0 ? shelf.index.byteCount / count : 0
         print("长边 \(recipe.longEdge)：备 \(count) 张用了 \(String(format: "%.1f", seconds)) 秒（每秒 \(Int(Double(count) / seconds)) 张），分 \(shelf.jobs) 段，"

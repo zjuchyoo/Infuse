@@ -10,7 +10,8 @@ import UIKit
 /// - 播放 / 拖动时顺手存下播放器画出来的画面（`AVPlayerItemVideoOutput`，不多解码一次），后台还没备到时用得上。
 /// 都缩小、压缩后存着，一张几十 KB，总量按手机内存定。
 ///
-/// 不备的情况：不是本机文件（iCloud 上还没下载的相册视频）、「照片」里编辑过的视频（自己带着画面处理）。
+/// 不备的情况：不是本机文件（iCloud 上还没下载的相册视频）、「照片」里编辑过的视频（自己带着画面处理）、
+/// 只有杜比视界一种画面的片子（颜色要系统专门换算，自己解出来是偏色的）。
 /// 这时和 1.1.2 一样，全靠播放器跳。
 @MainActor
 final class ScrubFrameCache {
@@ -60,8 +61,9 @@ final class ScrubFrameCache {
     private var fingerRestTask: Task<Void, Never>?
     /// 1.3.3：播放器正在跳转：解码器先让给它。
     private var playerSeeking = false
-    /// 刚打开视频，先让播放器把第一帧放出来，过一会儿再开始备。
+    /// 刚打开视频、刚从后台回来：先让播放器把画面放出来，过一会儿再开始备。
     private var isWarmedUp = false
+    private var warmUpTask: Task<Void, Never>?
     private var savePower = false
     private var lastPlanned: Double = 0
 
@@ -147,7 +149,10 @@ final class ScrubFrameCache {
             let transform = (try? await track.load(.preferredTransform)) ?? .identity
             let fps = (try? await track.load(.nominalFrameRate)) ?? 0
             let traits = (try? await track.load(.mediaCharacteristics)) ?? []
+            let formats = (try? await track.load(.formatDescriptions)) ?? []
             guard !self.isShutDown else { return }
+            let codecs = formats.map { CMFormatDescriptionGetMediaSubType($0) }
+            guard !codecs.contains(where: { Self.dolbyOnlyCodecs.contains($0) }) else { return }
             if fps > 1 { self.frameDuration = 1 / Double(fps) }
             self.isHDR = traits.contains(.containsHDRVideo)
             self.rotation = Self.rightAngle(of: transform)
@@ -157,7 +162,19 @@ final class ScrubFrameCache {
             self.filler = ScrubFiller(asset: self.asset, track: track, packer: self.packer)
             self.supported = true
             self.updateCapture()
+            self.warmUp()
+        }
+    }
+
+    /// 只有杜比视界一种画面的编码（dvh1、dvhe、dav1）。
+    private static let dolbyOnlyCodecs: Set<FourCharCode> = [0x6476_6831, 0x6476_6865, 0x6461_7631]
+
+    private func warmUp() {
+        isWarmedUp = false
+        warmUpTask?.cancel()
+        warmUpTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled, let self else { return }
             self.isWarmedUp = true
             self.plan()
         }
@@ -225,8 +242,10 @@ final class ScrubFrameCache {
             clear()
             filler?.release()
             viewer.release()
-        } else if position.isFinite {
-            anchor = position
+        } else {
+            if position.isFinite { anchor = position }
+            // 刚回来那一刻系统可能还没把解码器还给我们
+            warmUp()
         }
         updateCapture()
         plan()
@@ -298,6 +317,7 @@ final class ScrubFrameCache {
         captureBusy = false
         attempted.removeAll()
         failures = 0
+        brokenPictures = 0
         reachCap = ScrubPrefetch.fullReach
         _ = index.removeAll()
         pictures.removeAll()
@@ -312,6 +332,8 @@ final class ScrubFrameCache {
         viewer.release()
         fingerRestTask?.cancel()
         fingerRestTask = nil
+        warmUpTask?.cancel()
+        warmUpTask = nil
         captureLink?.invalidate()
         captureLink = nil
         for observer in observers {
@@ -548,10 +570,15 @@ final class ScrubFrameCache {
     private func jobFinished(_ id: Int, _ ending: ScrubFiller.Ending, token: Int) {
         guard let finished = job, finished.id == id else { return }
         job = nil
+        // 清空过（切到后台、内存紧张）：这一段的结果不作数
+        guard token == generation else {
+            plan()
+            return
+        }
         switch ending {
         case .done:
             failures = 0
-            if token == generation, !finished.evicted {
+            if !finished.evicted {
                 // 备完了还有空档：这里解不出画面，记下来不再备
                 attempted += index.uncovered(in: finished.range)
             }
@@ -559,7 +586,13 @@ final class ScrubFrameCache {
             break
         case .failed:
             failures += 1
-            if failures == 4 { NSLog("Nyx：这个视频备不了画面，拖动时全靠播放器跳") }
+            if failures == 4 {
+                NSLog("Nyx：这个视频备不了画面，拖动时全靠播放器跳")
+                break
+            }
+            // 可能只是解码器一时用不了：隔半秒再试
+            warmUp()
+            return
         }
         plan()
     }
