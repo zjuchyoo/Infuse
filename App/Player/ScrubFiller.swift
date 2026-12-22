@@ -233,9 +233,11 @@ final class ScrubFiller: @unchecked Sendable {
         decoder.begin()
         // 关键帧间隔特别长的片子：最多比要的这一段多解这么久就停
         let hardEnd = job.range.upperBound + 12
-        // 解码器在它自己的线程里交画面。不在那里缩小、压缩（会把它堵住），都拿回这个队列里做
+        // 解码器在它自己的线程里交画面。不在那里缩小、压缩（会把它堵住），都拿回这个队列里做。
+        // 每压一张之前都看一眼要不要让开：手上可能有五六张解好的，不能等它们都压完才让；被叫停就不压了
         func pack(_ frames: [SourceDecoder.Frame]) {
             for frame in frames {
+                guard gate.pass() else { return }
                 packer.pack(frame.buffer) { picture in
                     if let picture {
                         mailbox.add(TimedPicture(time: frame.time, picture: picture))
