@@ -57,6 +57,10 @@ final class ScrubStatsTests: XCTestCase {
         XCTAssertEqual(stats.longestFreeze, 0.008, accuracy: 0.001)
         XCTAssertLessThan(stats.movingTime, 0.1)
         XCTAssertNil(stats.picturesPerSecond, "动得太短，算不出来")
+        XCTAssertEqual(
+            stats.report(behind: 0, ahead: 0, landing: nil, megabytes: 0, packing: nil, opening: nil, isPlain: false).first,
+            "滑得太短，算不出每秒换几张"
+        )
     }
 
     /// 播放器跳完时手指已经走远了：画面换了，但还是旧的，从这时起接着算卡。

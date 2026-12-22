@@ -113,7 +113,7 @@ struct ScrubStats {
     ) -> [String] {
         var lines: [String] = []
         if began > 0 {
-            lines.append(picturesPerSecond.map { "每秒换 \(Int($0.rounded())) 张" } ?? "每秒换 - 张")
+            lines.append(picturesPerSecond.map { "每秒换 \(Int($0.rounded())) 张" } ?? "滑得太短，算不出每秒换几张")
             lines.append("最长卡 \(Int((longestFreeze * 1000).rounded())) 毫秒")
             if let landing {
                 lines.append("松手后 \(Int(landing.rounded())) 毫秒停好")
