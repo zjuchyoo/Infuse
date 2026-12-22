@@ -16,7 +16,8 @@ final class BrightnessController {
     private let playerItem: AVPlayerItem
     private let renderer = BoostRenderer()
     private var composition: AVVideoComposition?
-    private var boostAttached = false
+    /// 增亮现在挂在视频上（界面测试的探针里显示）
+    private(set) var boostAttached = false
     private var originalScreenBrightness: CGFloat?
 
     init(playerItem: AVPlayerItem) {

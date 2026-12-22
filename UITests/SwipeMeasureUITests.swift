@@ -1,6 +1,7 @@
 import XCTest
 
-/// 1.3.4 实测：直接在画面上左右滑（不用进度条）时，画面换得勤不勤、每跳一次要多久、往回有没有用上提前解好的画面。
+/// 1.3.4 起的实测：直接在画面上左右滑（不用进度条）时，画面换得勤不勤、每跳一次要多久、有没有用上提前备好的画面。
+/// sw= 里 r 是手指在动时每秒换几张、z 是画面没跟上手指最长多少毫秒（1.4）。
 /// 只打印数字（日志里搜「实测探针」，云端流程只把带「探针」的行打进日志），不设门槛；关键帧稀疏的那段视频只有云端流程勾了 sparse 才有，没有就跳过。
 final class SwipeMeasureUITests: XCTestCase {
     override func setUp() {
@@ -69,7 +70,8 @@ private struct SwipeMeasure {
         guard record else { return nil }
         let line = "\(label)：\(before["pos"] ?? "?") → \(after["pos"] ?? "?") 秒（滑之前前 15 秒里缓存了 \(before["behind"] ?? "-") 张），sw=\(after["sw"] ?? "-")，"
             + "停好 \(after["land"] ?? "-") 毫秒，缓存 \(after["cache"] ?? "-") 张，解码 \(after["jobs"] ?? "-")，"
-            + "精确跳转耗时 \(after["cost"] ?? "-")，关键帧间隔 \(after["gop"] ?? "-")"
+            + "精确跳转耗时 \(after["cost"] ?? "-")，关键帧间隔 \(after["gop"] ?? "-")，"
+            + "滑之前前后备好 \(before["around"] ?? "-") 秒、占 \(before["mem"] ?? "-") MB"
         print("实测探针（\(name)）\(line)")
         return line
     }
@@ -83,6 +85,12 @@ private struct SwipeMeasure {
         lines.append(swipe("等 5 秒后慢往回", 0.5, 0.35, speed: 150))
         lines.append(swipe("快往回", 0.6, 0.4, speed: 1500))
         lines.append(swipe("慢往前（刚往回滑过、缓存里有的地方）", 0.3, 0.55, speed: 150))
+        // 1.4：等后台备一会儿，往前、往回各来一次慢的和快的
+        Thread.sleep(forTimeInterval: 12)
+        lines.append(swipe("备好以后慢往前", 0.4, 0.6, speed: 150))
+        lines.append(swipe("备好以后慢往回", 0.6, 0.4, speed: 150))
+        lines.append(swipe("备好以后快往前", 0.3, 0.6, speed: 1500))
+        lines.append(swipe("备好以后快往回", 0.6, 0.3, speed: 1500))
         print("实测探针汇总（\(name)）：" + lines.compactMap { $0 }.joined(separator: " ｜ "))
     }
 
@@ -100,7 +108,8 @@ private struct SwipeMeasure {
         }
         let line = "快进落地后：\(landed["pos"] ?? "?") 秒时前 15 秒有 \(landed["behind"] ?? "-") 张；"
             + "播了 \(String(format: "%.1f", played(later))) 秒后 \(later["behind"] ?? "-") 张（只靠顺手存约多 \(Int(played(later) * 15)) 张）；"
-            + "播了 \(String(format: "%.1f", played(latest))) 秒后 \(latest["behind"] ?? "-") 张（约多 \(Int(played(latest) * 15)) 张）；解码 \(latest["jobs"] ?? "-")"
+            + "播了 \(String(format: "%.1f", played(latest))) 秒后 \(latest["behind"] ?? "-") 张（约多 \(Int(played(latest) * 15)) 张）；解码 \(latest["jobs"] ?? "-")；"
+            + "前后备好 \(landed["around"] ?? "-") → \(later["around"] ?? "-") → \(latest["around"] ?? "-") 秒"
         print("实测探针（\(name)）\(line)")
         lines.append(line)
         Thread.sleep(forTimeInterval: 1)

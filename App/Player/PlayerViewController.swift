@@ -28,7 +28,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private let playerItem: AVPlayerItem
     private let player: AVPlayer
     private let scrubber: ScrubDriver
-    /// 往回拖用的已解码画面缓存（1.2.1）
+    /// 拖动用的、提前备好的画面（1.2.1；1.4 起前后各 60 秒）
     private let frameCache: ScrubFrameCache
     private let brightness: BrightnessController
     private let store = PlaybackStore.shared
@@ -40,6 +40,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private let brightnessHUD = BrightnessHUDView()
     private let speedPill = PillView()
     private let toastPill = PillView()
+    /// 1.4：「显示滑动数据」打开时左上角的几行小字
+    private let scrubStatsView = ScrubStatsView()
+    private var scrubStatsTimer: Timer?
     private let spinner = UIActivityIndicatorView(style: .large)
     private let controls: PlayerControlsView
 
@@ -149,7 +152,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         spinner.isUserInteractionEnabled = false
 
         let layers: [UIView] = [
-            playerView, scrubOverlay, doubleTapView, scrubHUD, brightnessHUD, speedPill, toastPill, spinner, controls,
+            playerView, scrubOverlay, doubleTapView, scrubHUD, brightnessHUD, speedPill, toastPill, spinner,
+            scrubStatsView, controls,
         ]
         for layer in layers {
             layer.translatesAutoresizingMaskIntoConstraints = false
@@ -179,6 +183,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             toastPill.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -72),
             spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            // 在顶上那排按钮下面
+            scrubStatsView.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 14),
+            scrubStatsView.topAnchor.constraint(equalTo: safe.topAnchor, constant: 64),
         ]
         NSLayoutConstraint.activate(constraints)
 
@@ -191,6 +198,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         controls.setPlaying(false)
         controls.setTime(current: 0, duration: video.duration)
         scrubHUD.topOffset = 60
+        setUpScrubStats()
 
         try? AVAudioSession.sharedInstance().setActive(true)
         updateSpinner()
@@ -392,6 +400,36 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         brightness.onFrameRefreshNeeded = { [weak self] in
             self?.refreshPausedFrame()
         }
+        // 1.4：亮度超过 100% 时，拖动用的小图也按同样的强度调亮
+        brightness.onBoostChanged = { [weak self] renderer in
+            self?.frameCache.boostChanged(renderer)
+        }
+    }
+
+    /// 1.4：左上角的滑动数据，平时关着（首页「…」菜单里打开）。
+    private func setUpScrubStats() {
+        guard LibrarySettings.shared.showsScrubStats else {
+            scrubStatsView.isHidden = true
+            return
+        }
+        updateScrubStats()
+        // 每秒更新 5 次，够看清了，也不耽误拖动
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateScrubStats()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        scrubStatsTimer = timer
+    }
+
+    private func updateScrubStats() {
+        let ready = frameCache.readySeconds(around: scrubber.currentTime)
+        scrubStatsView.show(scrubber.stats.report(
+            behind: ready.behind,
+            ahead: ready.ahead,
+            landing: scrubber.lastLandingMs
+        ))
     }
 
     private func setUpObservers() {
@@ -406,7 +444,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in
                 self?.updateSpinner()
-                self?.frameCache.setPlaying(status == .playing)
+                self?.frameCache.playerStatusChanged(status)
             }
             .store(in: &cancellables)
 
@@ -477,7 +515,6 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             Task { [weak self] in
                 guard let fps = try? await videoTrack.load(.nominalFrameRate), fps > 1 else { return }
                 self?.scrubber.frameDuration = 1 / Double(fps)
-                self?.frameCache.frameDuration = 1 / Double(fps)
             }
             // 在后台量这个视频的关键帧间隔，左右滑时用它定「精确帧 / 关键帧」的门槛（读不了就按 5 秒估）
             let asset = playerItem.asset
@@ -494,7 +531,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             }
         }
 
-        // 往回拖用的缓存：播放时顺手存下画面，暂停 / 拖动时在后台补齐当前位置之前的一段
+        // 拖动用的画面：在后台把当前位置前后各 60 秒备好
         frameCache.prepare(duration: duration)
         if let resume = store.resumePosition(for: video.id), resume > 0, resume < duration - 1 {
             scrubber.seek(to: resume)
@@ -527,6 +564,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     /// 每秒 30 次：更新进度条和时间；播放中每 5 秒存一次进度。
     private func tick() {
         guard isReady, !isClosing else { return }
+        frameCache.playbackMoved(to: scrubber.currentTime)
         if controlsVisible, !scrubber.isScrubbing, !controls.seekBar.isDragging {
             refreshTimeDisplay()
         }
@@ -684,6 +722,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             self.timeObserver = nil
         }
         cancellables.removeAll()
+        scrubStatsTimer?.invalidate()
+        scrubStatsTimer = nil
         frameCache.shutDown()
         if watchingDeviceOrientation {
             UIDevice.current.endGeneratingDeviceOrientationNotifications()
@@ -756,8 +796,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     /// 切到后台：恢复原来的屏幕亮度、存进度。小窗在播（或正要自动变小窗）就接着播，否则暂停。
     @objc private func didEnterBackground() {
         guard !isClosing else { return }
-        // 后台占着大块内存容易被系统关掉：往回拖的缓存先扔掉，回来再补
-        frameCache.clear()
+        // 后台占着大块内存容易被系统关掉，系统也不让用解码器：备好的画面先扔掉，回来再备
+        frameCache.setInBackground(true, at: scrubber.currentTime)
         brightness.restoreScreen(currentScreen)
         saveProgress()
         guard wantsToPlay, !pipActive else { return }
@@ -780,7 +820,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         guard !isClosing else { return }
         backgroundPauseTask?.cancel()
         backgroundPauseTask = nil
-        frameCache.anchorMoved(to: scrubber.currentTime)
+        frameCache.setInBackground(false, at: scrubber.currentTime)
         brightness.reapplyScreen(currentScreen)
     }
 
@@ -878,6 +918,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         guard point.y > top, point.y < view.bounds.height - bottom else { return false }
         if pan.numberOfTouches == 0 {
             panTouchStart = point
+            if isReady { scrubber.fingerDown() }
         }
         return true
     }
@@ -1327,6 +1368,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
 
     private func updateTestProbe() {
         let landscape = view.bounds.width > view.bounds.height
+        let around = frameCache.readySeconds(around: scrubber.currentTime)
         let parts = [
             "pos=" + String(format: "%.2f", scrubber.currentTime),
             "ready=" + (isReady ? "1" : "0"),
@@ -1335,12 +1377,13 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             "controls=" + (controlsVisible ? "visible" : "hidden"),
             "pan=\(panMode)",
             "bright=\(brightness.total)", // 整数：不能用 %f 格式化（会读出 0）
+            "boost=" + (brightness.boostAttached ? "1" : "0"),
             "began=" + lastPanBegan,
             // 发过的精确 / 关键帧跳转次数，精确跳转一次实测要多少毫秒（往前/往后），关键帧间隔（秒）
             "seeks=\(scrubber.exactSeekCount)/\(scrubber.keyFrameSeekCount)",
             "cost=" + String(format: "%.0f/%.0f", scrubber.forwardSeekCost * 1000, scrubber.backwardSeekCost * 1000),
             "gop=" + keyFrameProbeResult,
-            // 1.2.1：缓存里有几张画面、往回拖换过几次缓存画面、最后盖上的缓存画面的时间
+            // 1.2.1：备好了几张画面、拖动时换过几次备好的画面、最后盖上的那张的时间
             "cache=\(frameCache.frameCount)",
             "hits=\(scrubber.cachedFrameCount)",
             "overlay=" + (scrubber.lastOverlayTime.map { String(format: "%.2f", $0) } ?? "-"),
@@ -1348,8 +1391,11 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             "jobs=\(frameCache.jobsStarted)/\(frameCache.peakRunningJobs)",
             "land=" + (scrubber.lastLandingMs.map { String(format: "%.0f", $0) } ?? "-"),
             // 1.3.4：上一次（或正在进行的）拖动的实测数字，格式见 ScrubStats.summary
-            "sw=" + scrubber.stats.summary,
+            "sw=" + scrubber.stats.summary(now: CACurrentMediaTime()),
             "behind=\(frameCache.framesBefore(scrubber.currentTime, seconds: 15))",
+            // 1.4：前后各连着备好了多少秒、一共占多少 MB（后面带 plain 是没压缩）
+            "around=" + String(format: "%.1f/%.1f", around.behind, around.ahead),
+            "mem=\(frameCache.byteCount >> 20)" + (frameCache.usesPlainPictures ? "plain" : ""),
             // 1.3：画中画支不支持（没按钮就是 0）、现在能不能开、开过几次
             "pip=" + (pipController == nil ? "unsupported" : (pipActive ? "active" : "off")),
             "pipPossible=" + (pipController?.isPictureInPicturePossible == true ? "1" : "0"),

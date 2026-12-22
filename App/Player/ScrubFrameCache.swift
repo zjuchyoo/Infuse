@@ -1,145 +1,180 @@
 import AVFoundation
 import CoreVideo
 import UIKit
-import VideoToolbox
 
-/// 往回拖用的已解码画面缓存（1.2.1），规则在 Core 的 `ScrubFrameIndex` / `ScrubPrefetch`（有自动测试）。
+/// 拖动用的「提前备好的画面」（1.2.1 起只备往回的二十多秒；1.4 起当前位置前后各 60 秒）。
+/// 规则在 Core 的 FrameCache.swift（有自动测试），解码在 ScrubFiller，压缩在 ScrubPicture，解开、调亮在 ScrubViewer。
 ///
 /// 画面从两处来：
-/// - 播放 / 拖动时顺手存下播放器画出来的画面（`AVPlayerItemVideoOutput`，不多解码一次）；
-/// - 暂停、拖动时在后台用 AVAssetReader 把当前位置之前那一段解码出来（离当前位置最近的先解）。
-/// 都缩成长边 720 的小图（YUV，一张约 0.45MB），每秒视频存 15 张，总量按手机内存定（8GB 以上 200MB 左右，约 20 多秒）。
+/// - 后台从文件里解出当前位置前后各 60 秒，离当前位置最近的先解。播放中只用一部分力气，播放器要跳转时马上让开；
+/// - 播放 / 拖动时顺手存下播放器画出来的画面（`AVPlayerItemVideoOutput`，不多解码一次），后台还没备到时用得上。
+/// 都缩小、压缩后存着，一张几十 KB，总量按手机内存定。
 ///
-/// 不做缓存的情况：不是本机文件（iCloud 上还没下载的相册视频）、画面带处理（亮度超过 100% 的增亮、「照片」里编辑过的视频）。
-/// 这时往回拖和 1.1.2 一样。
+/// 不备的情况：不是本机文件（iCloud 上还没下载的相册视频）、「照片」里编辑过的视频（自己带着画面处理）。
+/// 这时和 1.1.2 一样，全靠播放器跳。
 @MainActor
 final class ScrubFrameCache {
-    struct Frame {
-        let time: Double
-        let buffer: CVPixelBuffer
-    }
-
     private let playerItem: AVPlayerItem
     private let asset: AVAsset
     private let output: AVPlayerItemVideoOutput
-    private var track: AVAssetTrack?
+    private let packer = PicturePacker(recipe: .forThisDevice())
+    private let viewer = ScrubViewer()
+    private var filler: ScrubFiller?
     private var duration: Double = 0
 
     private var index = ScrubFrameIndex()
-    private var buffers: [Int: CVPixelBuffer] = [:]
+    private var pictures: [Int: ScrubPicture] = [:]
     private var nextID = 0
-    /// 每次清空加一：清空之前发出的解码 / 缩小任务送回来的画面不要。
+    /// 每次清空加一：清空之前发出的任务送回来的画面不要。
     private var generation = 0
 
-    /// 视频本身允不允许缓存（本机文件、有画面轨道）。
+    /// 视频能不能备（本机文件、有画面轨道、没带自己的画面处理）。
     private var supported = false
-    /// 画面带处理（增亮、编辑过）时暂停缓存。
-    private var compositionAttached = false
-    private var isEnabled: Bool { supported && !compositionAttached && !isShutDown && !isSuspended }
     private var isShutDown = false
-    /// 1.3：画中画小窗播放时不缓存（播放界面看不见，用不上，还占内存）。
+    /// 1.3：画中画小窗播放时不备（播放界面看不见，用不上，还占内存）。
     private var isSuspended = false
+    /// 1.4：App 在后台：不备（系统不让用解码器，占着内存还容易被关掉）。
+    private var isInBackground = false
+    private var isEnabled: Bool { supported && !isShutDown && !isSuspended && !isInBackground }
+
+    /// 1.4：画面正在调亮（亮度超过 100%）。
+    private var boost: BoostRenderer?
+    /// 调亮过一次以后，不再从播放器抄画面：抄来的可能是调亮过的，再调一次就太亮了。后台备的都是原样的。
+    private var hasBoosted = false
+    /// HDR 片子调亮时，播放器会先把画面换算成普通亮度，小图没法做得一模一样，这时还是让播放器跳。
+    private var isHDR = false
+    private var canShow: Bool { isEnabled && !(isHDR && boost != nil) }
 
     private var budgetBytes: Int
-    private var frameBytes = 720 * 405 * 3 / 2
-    private var maxFrames: Int { max(60, budgetBytes / max(frameBytes, 1)) }
-    /// 当前位置之前缓存多长（秒）。
-    private var window: Double { min(30, Double(maxFrames) * ScrubFrameIndex.spacing * 0.85) }
+    /// 实际发现内存放不下前后各 60 秒时，缩到这么多秒。
+    private var reachCap = ScrubPrefetch.fullReach
 
-    /// 手指 / 播放位置：内存满了先扔离它远的，后台从它往前补。
+    /// 手指 / 播放位置：内存满了先扔离它远的，后台从它往两边备。
     private var anchor: Double = 0
+    private var heading = ScrubHeading.none
     private var isPlaying = false
+    private var isBuffering = false
     private var isScrubbing = false
+    /// 拖动中手指还在动（停下 0.25 秒才算停）。
+    private var fingerMoving = false
+    private var fingerRestTask: Task<Void, Never>?
+    /// 1.3.3：播放器正在跳转：解码器先让给它。
+    private var playerSeeking = false
+    /// 刚打开视频，先让播放器把第一帧放出来，过一会儿再开始备。
+    private var isWarmedUp = false
+    private var savePower = false
+    private var lastPlanned: Double = 0
 
     var keyFrameInterval = ScrubSeekPolicy.defaultKeyFrameInterval
-    var frameDuration: Double {
+    /// 视频一帧的时长（秒）。
+    private(set) var frameDuration: Double {
         get { index.frameDuration }
         set { index.frameDuration = newValue }
     }
 
     private var captureLink: CADisplayLink?
     private var captureBusy = false
-    private let captureScaler = FrameScaler()
-    private let captureQueue = DispatchQueue(label: "dev.local.infuse.scrub-capture", qos: .userInitiated)
+    private let captureQueue = DispatchQueue(label: "dev.local.infuse.scrub-capture", qos: .utility)
 
-    private var job: DecodeJob?
-    /// 1.3.3：已经叫停、但还没真正退出的那个解码。它退出前不开新的，同一时间最多一个解码在跑。
-    private var stoppingJob: DecodeJob?
-    /// 1.3.3：拖动中手指还在动（停下 0.25 秒才算停）：这时不开新的解码，免得手指每动一下就重开一个。
-    private var fingerMoving = false
-    private var fingerRestTask: Task<Void, Never>?
-    /// 1.3.3：播放器正在跳转：这时不开新的解码，解码器先让给播放器。
-    private var playerSeeking = false
-    /// 解过但没出画面的地方（片头之前、坏的片段），不再反复解。
+    private struct Job {
+        let id: Int
+        let range: ClosedRange<Double>
+        var stopping = false
+        /// 备的时候内存满了、扔过画面：这一段的空档不能当成「备不出来」
+        var evicted = false
+    }
+
+    private var job: Job?
+    /// 备过但没出画面的地方（片头之前、坏的片段），不再反复备。
     private var attempted: [ClosedRange<Double>] = []
+    /// 连着几段都解不了：这个视频就不备了。
+    private var failures = 0
+    private var brokenPictures = 0
     private var observers: [NSObjectProtocol] = []
-    private var compositionObservation: NSKeyValueObservation?
 
-    /// 缓存里现在有几张（界面测试的探针里显示）。
+    /// 备好了几张（界面测试的探针里显示）。
     var frameCount: Int { index.count }
-    /// 1.3.3：开过几次后台解码（界面测试的探针里显示）。
+    /// 1.3.3：开过几段后台解码（界面测试的探针里显示）。
     private(set) var jobsStarted = 0
     /// 同时在跑的后台解码最多有几个（界面测试的探针里显示）。
-    var peakRunningJobs: Int { DecodeJob.peakRunning }
-    /// 1.3.4：现在有几个后台解码在跑（滑动实测用）。
-    nonisolated static var runningJobs: Int { DecodeJob.runningNow }
+    var peakRunningJobs: Int { ScrubFiller.peakRunning }
+    /// 1.3.4：现在有几个后台解码在跑（滑动成绩单用）。
+    nonisolated static var runningJobs: Int { ScrubFiller.runningNow }
+    /// 一共占多少内存（字节，界面测试的探针里显示）。
+    var byteCount: Int { index.byteCount }
+    /// 压缩用不了，存的是没压缩的小图（界面测试的探针里显示）。
+    var usesPlainPictures: Bool { packer.usesPlainPictures }
+
     /// 画面要怎么转（视频文件里写的方向，比如手机竖着拍的）。
     private(set) var rotation: CGFloat = 0
     var onRotationKnown: ((CGFloat) -> Void)?
+    /// 1.4：又有画面解开了，可以换图了。
+    var onPictureOpened: (() -> Void)?
 
     init(playerItem: AVPlayerItem) {
         self.playerItem = playerItem
         asset = playerItem.asset
+        budgetBytes = packer.recipe.budget
         output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
         ])
         output.suppressesPlayerRendering = false
-        let memory = ProcessInfo.processInfo.physicalMemory
-        let gigabyte: UInt64 = 1 << 30
-        if memory >= 6 * gigabyte {
-            budgetBytes = 200 << 20
-        } else if memory >= 3 * gigabyte {
-            budgetBytes = 120 << 20
-        } else {
-            budgetBytes = 60 << 20
+        viewer.onOpened = { [weak self] in
+            MainActor.assumeIsolated { self?.onPictureOpened?() }
+        }
+        viewer.onBroken = { [weak self] id in
+            MainActor.assumeIsolated { self?.pictureBroken(id) }
         }
     }
 
-    /// 视频能播放之后调用一次：确认能不能缓存，挂上取画面的输出。
+    deinit {
+        filler?.stop()
+    }
+
+    /// 视频能播放之后调用一次：确认能不能备，过一会儿开始备。
     func prepare(duration: Double) {
-        guard !isShutDown, track == nil else { return }
+        guard !isShutDown, filler == nil else { return }
         self.duration = duration
-        // 只缓存本机文件：iCloud 上还没下载的相册视频不为它联网
+        // 只备本机文件：iCloud 上还没下载的相册视频不为它联网
         if let urlAsset = asset as? AVURLAsset, !urlAsset.url.isFileURL { return }
-        compositionAttached = playerItem.videoComposition != nil
-        compositionObservation = playerItem.observe(\.videoComposition, options: [.new]) { [weak self] item, _ in
-            let attached = item.videoComposition != nil
-            Task { @MainActor in
-                self?.compositionChanged(attached: attached)
-            }
-        }
-        let center = NotificationCenter.default
-        observers.append(center.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.memoryWarning()
-            }
-        })
+        // 「照片」里编辑过的视频：从文件里解出来的是没编辑过的样子
+        guard playerItem.videoComposition == nil else { return }
+        observeSystem()
         Task { [weak self] in
             guard let self else { return }
             guard let track = try? await self.asset.loadTracks(withMediaType: .video).first else { return }
             let transform = (try? await track.load(.preferredTransform)) ?? .identity
+            let fps = (try? await track.load(.nominalFrameRate)) ?? 0
+            let traits = (try? await track.load(.mediaCharacteristics)) ?? []
             guard !self.isShutDown else { return }
-            self.track = track
+            if fps > 1 { self.frameDuration = 1 / Double(fps) }
+            self.isHDR = traits.contains(.containsHDRVideo)
             self.rotation = Self.rightAngle(of: transform)
             self.onRotationKnown?(self.rotation)
-            self.playerItem.add(self.output)
+            // 从播放器抄来的 HDR 画面会被换算成普通亮度，和后台备的不一样：HDR 片子只用后台备的
+            if !self.isHDR { self.playerItem.add(self.output) }
+            self.filler = ScrubFiller(asset: self.asset, track: track, packer: self.packer)
             self.supported = true
             self.updateCapture()
-            self.schedulePrefetch()
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            self.isWarmedUp = true
+            self.plan()
         }
+    }
+
+    private func observeSystem() {
+        func observe(_ name: Notification.Name, _ action: @escaping @MainActor (ScrubFrameCache) -> Void) {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    if let self { action(self) }
+                }
+            })
+        }
+        observe(UIApplication.didReceiveMemoryWarningNotification) { $0.memoryWarning() }
+        observe(.NSProcessInfoPowerStateDidChange) { $0.powerChanged() }
+        observe(ProcessInfo.thermalStateDidChangeNotification) { $0.powerChanged() }
+        powerChanged()
     }
 
     /// 视频方向转了多少（只取 90 度的整数倍）。
@@ -149,115 +184,136 @@ final class ScrubFrameCache {
         return CGFloat(quarter * Double.pi / 2)
     }
 
-    // MARK: - 外面告诉缓存的事
+    // MARK: - 外面告诉它的事
 
-    func setPlaying(_ playing: Bool) {
-        guard playing != isPlaying else { return }
+    func playerStatusChanged(_ status: AVPlayer.TimeControlStatus) {
+        let playing = status == .playing
+        let buffering = status == .waitingToPlayAtSpecifiedRate
+        guard playing != isPlaying || buffering != isBuffering else { return }
         isPlaying = playing
+        isBuffering = buffering
         updateCapture()
-        schedulePrefetch()
+        plan()
     }
 
-    /// 1.3：画中画开始时暂停缓存并清空，结束后从 `position` 重新补。
+    /// 播放中位置往前走了（每秒 30 次）。
+    func playbackMoved(to position: Double) {
+        guard isPlaying, !isScrubbing, !playerSeeking, position.isFinite else { return }
+        anchor = position
+        // 离上次安排走了半秒才重新看一眼，平时不费力气
+        if job == nil, abs(position - lastPlanned) >= 0.5 {
+            plan()
+        }
+    }
+
+    /// 1.3：画中画开始时停下并清空，结束后从 `position` 重新备。
     func setSuspended(_ suspended: Bool, at position: Double) {
         guard suspended != isSuspended else { return }
         isSuspended = suspended
-        if suspended {
+        restart(clearing: suspended, at: position)
+    }
+
+    /// 1.4：切到后台时清空、放掉解码器；回来后从 `position` 重新备。
+    func setInBackground(_ background: Bool, at position: Double) {
+        guard background != isInBackground else { return }
+        isInBackground = background
+        restart(clearing: background, at: position)
+    }
+
+    private func restart(clearing: Bool, at position: Double) {
+        if clearing {
             clear()
+            filler?.release()
+            viewer.release()
         } else if position.isFinite {
             anchor = position
         }
         updateCapture()
-        schedulePrefetch()
+        plan()
+    }
+
+    /// 1.4：画面开始调亮 / 不调亮了 / 换了强度。备好的都是原样的画面，留着接着用，解开时再按同样的强度调亮。
+    func boostChanged(_ renderer: BoostRenderer?) {
+        boost = renderer
+        if renderer != nil { hasBoosted = true }
+        viewer.setTint(renderer)
+        updateCapture()
+        plan()
     }
 
     func scrubbingBegan(at position: Double) {
         isScrubbing = true
         fingerMoving = false
         fingerRestTask?.cancel()
+        heading = .none
         anchor = position
         updateCapture()
-        schedulePrefetch()
+        plan()
     }
 
     func anchorMoved(to position: Double) {
         guard position.isFinite else { return }
-        anchor = position
         if isScrubbing {
+            if position != anchor { heading = position > anchor ? .forward : .backward }
             fingerMoving = true
             fingerRestTask?.cancel()
             fingerRestTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard !Task.isCancelled, let self else { return }
                 self.fingerMoving = false
-                self.schedulePrefetch()
+                self.plan()
             }
         }
-        schedulePrefetch()
+        anchor = position
+        plan()
     }
 
     func scrubbingEnded(at position: Double?) {
         isScrubbing = false
         fingerMoving = false
+        heading = .none
         fingerRestTask?.cancel()
         fingerRestTask = nil
         if let position { anchor = position }
         updateCapture()
-        schedulePrefetch()
+        plan()
     }
 
-    /// 1.3.3：播放器开始跳转。精确跳转（手停下、松手时那一下，用户在等它出画面）先把后台解码停掉，解码器让给它。
-    func playerSeekStarted(exact: Bool) {
+    /// 播放器开始跳转：后台马上让开（停在两张画面之间，跳完接着解）。
+    func playerSeekStarted() {
         playerSeeking = true
-        if exact {
-            stopJob()
-        }
+        updatePace()
     }
 
-    /// 1.3.3：播放器跳完了，后台可以接着补画面。
     func playerSeekEnded() {
         guard playerSeeking else { return }
         playerSeeking = false
-        schedulePrefetch()
+        plan()
     }
 
-    /// 手指下的位置附近有没有缓存画面，有就返回它的时间。
-    func nearestTime(to time: Double) -> Double? {
-        guard isEnabled else { return nil }
-        return index.nearest(to: time)?.time
-    }
-
-    /// 1.3.4 实测：`time` 之前 `seconds` 秒里缓存了几张画面。
-    func framesBefore(_ time: Double, seconds: Double) -> Int {
-        guard time.isFinite else { return 0 }
-        return index.times(in: max(time - seconds, 0)...time).count
-    }
-
-    func frame(near time: Double) -> Frame? {
-        guard isEnabled, let entry = index.nearest(to: time), let buffer = buffers[entry.id] else { return nil }
-        return Frame(time: entry.time, buffer: buffer)
-    }
-
-    /// 全部扔掉（切到后台、内存紧张、画面换了处理方式时）。
+    /// 全部扔掉（切到后台、内存紧张时）。
     func clear() {
         generation += 1
         stopJob()
         captureBusy = false
         attempted.removeAll()
+        failures = 0
+        reachCap = ScrubPrefetch.fullReach
         _ = index.removeAll()
-        buffers.removeAll()
+        pictures.removeAll()
+        viewer.flush()
     }
 
     /// 关掉播放界面时调用。
     func shutDown() {
         clear()
         isShutDown = true
+        filler?.release()
+        viewer.release()
         fingerRestTask?.cancel()
         fingerRestTask = nil
         captureLink?.invalidate()
         captureLink = nil
-        compositionObservation?.invalidate()
-        compositionObservation = nil
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -267,25 +323,61 @@ final class ScrubFrameCache {
         }
     }
 
-    private func compositionChanged(attached: Bool) {
-        guard attached != compositionAttached else { return }
-        compositionAttached = attached
-        // 存下的画面是没处理过的，和现在画面上的不一样了：扔掉
-        clear()
-        updateCapture()
-        schedulePrefetch()
+    // MARK: - 拖动时拿画面
+
+    /// 手指下的位置备好的是哪一张，返回它的时间；没备好返回 nil。
+    func nearestTime(to time: Double) -> Double? {
+        guard canShow else { return nil }
+        return index.picture(at: time)?.time
     }
 
-    private func memoryWarning() {
-        clear()
-        budgetBytes = max(budgetBytes / 2, 40 << 20)
-        NSLog("Nyx：内存紧张，往回拖的缓存清空，上限降到 %ld MB", budgetBytes >> 20)
+    /// 手指在 `time`、每秒走 `velocity` 秒视频：让后台先解开手指下这一张，再解手指前面的几张。
+    func open(at time: Double, velocity: Double) {
+        guard canShow, !index.isEmpty else { return }
+        var seen = Set<Int>()
+        var wishes: [ScrubViewer.Wish] = []
+        for time in ScrubLookAhead.times(target: time, velocity: velocity, spacing: max(index.spacing, index.frameDuration)) {
+            guard let entry = index.picture(at: time), seen.insert(entry.id).inserted, let picture = pictures[entry.id] else { continue }
+            wishes.append(ScrubViewer.Wish(id: entry.id, time: entry.time, picture: picture))
+        }
+        viewer.want(wishes)
     }
 
-    // MARK: - 播放 / 拖动时顺手存下画出来的画面
+    /// 解开了的里面，比屏幕上现在的（`shown`）更靠近 `time` 的一张。
+    func openedPicture(near time: Double, shown: Double) -> ScrubViewer.Opened? {
+        guard canShow else { return nil }
+        return viewer.best(near: time, shown: shown)
+    }
+
+    /// 从 `time` 往前、往后各连着备好了多少秒。
+    func readySeconds(around time: Double) -> (behind: Double, ahead: Double) {
+        let limit = ScrubPrefetch.fullReach
+        guard canShow, time.isFinite else { return (0, 0) }
+        return (index.ready(from: time, forward: false, limit: limit), index.ready(from: time, forward: true, limit: limit))
+    }
+
+    /// 1.3.4 实测：`time` 之前 `seconds` 秒里备好了几张画面。
+    func framesBefore(_ time: Double, seconds: Double) -> Int {
+        guard time.isFinite else { return 0 }
+        return index.times(in: max(time - seconds, 0)...max(time, 0)).count
+    }
+
+    /// 这一张解不开：扔掉，以后这里当作没备好（让播放器跳）。
+    private func pictureBroken(_ id: Int) {
+        index.remove(id: id)
+        pictures[id] = nil
+        brokenPictures += 1
+        if brokenPictures == 20 {
+            NSLog("Nyx：备好的画面解不开，这个视频不用了")
+            supported = false
+            clear()
+        }
+    }
+
+    // MARK: - 播放 / 拖动时顺手存下播放器画出来的画面
 
     private func updateCapture() {
-        let wanted = isEnabled && (isPlaying || isScrubbing)
+        let wanted = isEnabled && !hasBoosted && !isHDR && (isPlaying || isScrubbing)
         if wanted, captureLink == nil {
             let link = CADisplayLink(target: CaptureTarget(self), selector: #selector(CaptureTarget.tick))
             link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
@@ -298,268 +390,182 @@ final class ScrubFrameCache {
     }
 
     fileprivate func captureTick() {
-        guard isEnabled else { return }
+        guard isEnabled, !hasBoosted, !captureBusy else { return }
         let itemTime = output.itemTime(forHostTime: CACurrentMediaTime())
-        guard output.hasNewPixelBuffer(forItemTime: itemTime) else { return }
+        // 后台已经备到这里了：不用再抄
+        guard !index.holds(itemTime.seconds), output.hasNewPixelBuffer(forItemTime: itemTime) else { return }
         var displayTime = CMTime.invalid
         guard let source = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: &displayTime) else { return }
         let time = displayTime.seconds
-        guard time.isFinite else { return }
-        if isPlaying, !isScrubbing {
-            anchor = time
-        }
-        guard !captureBusy, index.wants(time) else { return }
+        guard time.isFinite, index.wants(time) else { return }
         captureBusy = true
-        let scaler = captureScaler
+        let packer = self.packer
         let token = generation
         let frame = SendableBuffer(buffer: source)
         captureQueue.async { [weak self] in
-            let small = scaler.scale(frame.buffer).map { SendableBuffer(buffer: $0) }
-            Task { @MainActor in
-                guard let self, token == self.generation else { return }
-                self.captureBusy = false
-                if let small {
-                    self.store([DecodedFrame(time: time, buffer: small.buffer)])
+            packer.pack(frame.buffer) { picture in
+                let result = picture.map { TimedPicture(time: time, picture: $0) }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, token == self.generation else { return }
+                        self.captureBusy = false
+                        if let result { self.store([result]) }
+                    }
                 }
             }
         }
     }
 
-    // MARK: - 存进缓存
+    // MARK: - 存
 
-    private func store(_ frames: [DecodedFrame]) {
+    private func store(_ batch: [TimedPicture]) {
         guard isEnabled else { return }
-        for frame in frames where index.insert(time: frame.time, id: nextID) {
-            buffers[nextID] = frame.buffer
+        for item in batch where index.insert(time: item.time, id: nextID, bytes: item.picture.byteCount) {
+            pictures[nextID] = item.picture
             nextID += 1
-            frameBytes = FrameScaler.byteCount(of: frame.buffer)
         }
-        for id in index.evict(toCount: maxFrames, around: anchor) {
-            buffers[id] = nil
+        if packer.usesPlainPictures, index.spacing < 1.0 / 15 {
+            // 没压缩的小图一张大十倍：隔远一点存，和 1.3.7 一样每秒 15 张。压缩失败时漏掉的那几段重新备
+            index.spacing = 1.0 / 15
+            attempted.removeAll()
+        }
+        guard index.byteCount > budgetBytes else { return }
+        for id in index.evict(toBytes: budgetBytes, around: anchor) {
+            pictures[id] = nil
+        }
+        job?.evicted = true
+        // 内存放不下前后各 `reach` 秒：以后少备一点，不然备了扔、扔了备，没完没了
+        if let first = index.entries.first, let last = index.entries.last {
+            let held = max(abs(first.time - anchor), abs(last.time - anchor))
+            if held < reach { reachCap = max(held * 0.9, 5) }
         }
     }
 
-    // MARK: - 后台补齐当前位置之前的一段
+    private func memoryWarning() {
+        budgetBytes = max(budgetBytes / 2, 40 << 20)
+        clear()
+        NSLog("Nyx：内存紧张，备好的画面清空，上限降到 %ld MB", budgetBytes >> 20)
+        plan()
+    }
 
-    private func schedulePrefetch() {
-        guard isEnabled, let track, !isPlaying else {
-            if isPlaying || !isEnabled {
-                stopJob()
-            }
+    private func powerChanged() {
+        let info = ProcessInfo.processInfo
+        savePower = info.isLowPowerModeEnabled || info.thermalState == .serious || info.thermalState == .critical
+        plan()
+    }
+
+    // MARK: - 安排后台备哪里、用多大力气
+
+    /// 前后各备多少秒。
+    private var reach: Double {
+        let bytes = index.count >= 50 ? index.byteCount / index.count : packer.recipe.bytesPerPicture
+        let perSecond = min(1 / index.spacing, 1 / max(index.frameDuration, 0.001))
+        return min(reachCap, ScrubPrefetch.reach(budget: budgetBytes, bytesPerPicture: bytes, picturesPerSecond: perSecond))
+    }
+
+    @discardableResult
+    private func updatePace() -> ScrubFillPace {
+        let ready = fingerMoving
+            ? index.ready(from: anchor, forward: heading != .backward, limit: ScrubPrefetch.comfortable)
+            : 0
+        let pace = ScrubPrefetch.pace(
+            isPlaying: isPlaying,
+            playerSeeking: playerSeeking || isBuffering,
+            fingerMoving: fingerMoving,
+            ready: ready,
+            savePower: savePower
+        )
+        filler?.setPace(pace)
+        return pace
+    }
+
+    private func plan() {
+        guard let filler, isWarmedUp else { return }
+        guard canShow, failures < 4 else {
+            stopJob()
             return
         }
-        let low = anchor - window
+        lastPlanned = anchor
+        let pace = updatePace()
         if let job {
-            // 正在解的那段离手指太远了（比如一下拖出去很远）：不要了，等手指停下再从那里重新开始
-            if job.range.upperBound < low - 1 || job.range.lowerBound > anchor + 1 {
-                stopJob()
-            } else {
-                return
-            }
+            if !job.stopping, isUseless(job) { stopJob() }
+            return
         }
-        // 1.3.3：拖进度条时手指每动一下都离正在解的那段很远，以前每动一下就停一个、开一个新的，
-        // 停掉的还没退出新的就开了，一秒能叠出几十个解码，和播放器抢解码器，进度条拖着画面跟不上、松手后半天才停好。
-        // 现在：停掉的那个真正退出、手指停下、播放器跳完，三样都满足才开新的。
-        guard stoppingJob == nil, !fingerMoving, !playerSeeking else { return }
+        guard pace != .paused else { return }
+        let chunk = ScrubPrefetch.chunkLength(keyFrameInterval: keyFrameInterval)
+        let reach = self.reach
         guard let range = ScrubPrefetch.nextRange(
             index: index,
             anchor: anchor,
-            window: window,
-            chunk: ScrubPrefetch.chunkLength(keyFrameInterval: keyFrameInterval),
+            reach: reach,
+            chunk: chunk,
             duration: duration,
+            heading: heading,
+            // 播放中位置一直往前走：前面空出一整段再备
+            patience: isPlaying ? min(chunk, reach / 2) : 0,
             skipping: attempted
         ) else { return }
+
+        jobsStarted += 1
+        let id = jobsStarted
         let token = generation
-        let decode = DecodeJob(
-            asset: asset,
-            track: track,
-            range: range,
-            existing: index.times(in: (range.lowerBound - 1)...(range.upperBound + 1)),
+        job = Job(id: id, range: range)
+        // 从关键帧解起、解到下一个关键帧，路上解出来的都留下（比 `reach` 稍远一点也留，不然过一会儿又要重解）
+        let spare = keyFrameInterval + chunk
+        filler.start(
+            ScrubFiller.Job(range: range, keep: max(anchor - reach - spare, 0)...(anchor + reach + spare), existing: index),
             urgent: isScrubbing,
-            deliver: { [weak self] frames in
-                guard let self, token == self.generation else { return }
-                self.store(frames)
+            deliver: { [weak self] batch in
+                MainActor.assumeIsolated {
+                    guard let self, token == self.generation else { return }
+                    self.store(batch)
+                }
             },
-            finish: { [weak self] job in
-                guard let self else { return }
-                if self.stoppingJob === job {
-                    // 叫停的那个真正退出了：可以开下一个
-                    self.stoppingJob = nil
-                    self.schedulePrefetch()
-                    return
+            finish: { [weak self] ending in
+                MainActor.assumeIsolated {
+                    self?.jobFinished(id, ending, token: token)
                 }
-                guard token == self.generation, self.job === job else { return }
-                self.job = nil
-                if !job.isCancelled {
-                    // 解完了还有空档：这里解不出画面，记下来不再解
-                    let leftover = self.index.uncovered(in: job.range)
-                    self.attempted.append(contentsOf: leftover)
-                }
-                self.schedulePrefetch()
             }
         )
-        job = decode
-        jobsStarted += 1
-        decode.start()
     }
 
-    /// 叫停正在跑的解码（解完手上这一张就退出），退出前记在 `stoppingJob`。
+    /// 正在备的这一段没用了：离手指太远；或者手指停在没备好的地方，正在备的却是别处。
+    private func isUseless(_ job: Job) -> Bool {
+        let distance = max(0, job.range.lowerBound - anchor, anchor - job.range.upperBound)
+        if distance > reach + 10 { return true }
+        return !fingerMoving && distance > 3
+            && index.nearest(to: anchor) == nil
+            && !attempted.contains { $0.contains(anchor) }
+    }
+
+    /// 叫停正在备的一段。它真正退出后（`jobFinished`）再开下一段，同一时间最多一段在解。
     private func stopJob() {
-        guard let job else { return }
-        job.cancel()
-        if stoppingJob == nil {
-            stoppingJob = job
-        }
-        self.job = nil
-    }
-}
-
-// MARK: - 后台解码一段
-
-/// 在后台把 `range` 这一段视频解码、缩小，每攒几张送回主线程。
-private final class DecodeJob: @unchecked Sendable {
-    let range: ClosedRange<Double>
-    private let asset: AVAsset
-    private let track: AVAssetTrack
-    private let existing: [Double]
-    private let urgent: Bool
-    private let deliver: @MainActor ([DecodedFrame]) -> Void
-    private let finish: @MainActor (DecodeJob) -> Void
-    private let lock = NSLock()
-    private var cancelled = false
-
-    private static let countLock = NSLock()
-    nonisolated(unsafe) private static var running = 0
-    nonisolated(unsafe) private static var peak = 0
-    static var runningNow: Int {
-        countLock.lock()
-        defer { countLock.unlock() }
-        return running
+        guard job != nil else { return }
+        job?.stopping = true
+        filler?.stop()
     }
 
-    static var peakRunning: Int {
-        countLock.lock()
-        defer { countLock.unlock() }
-        return peak
-    }
-
-    init(
-        asset: AVAsset,
-        track: AVAssetTrack,
-        range: ClosedRange<Double>,
-        existing: [Double],
-        urgent: Bool,
-        deliver: @escaping @MainActor ([DecodedFrame]) -> Void,
-        finish: @escaping @MainActor (DecodeJob) -> Void
-    ) {
-        self.asset = asset
-        self.track = track
-        self.range = range
-        self.existing = existing
-        self.urgent = urgent
-        self.deliver = deliver
-        self.finish = finish
-    }
-
-    var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
-    }
-
-    func cancel() {
-        lock.lock()
-        cancelled = true
-        lock.unlock()
-    }
-
-    func start() {
-        let qos: DispatchQoS.QoSClass = urgent ? .userInitiated : .utility
-        DispatchQueue.global(qos: qos).async { [self] in
-            Self.countLock.lock()
-            Self.running += 1
-            Self.peak = max(Self.peak, Self.running)
-            Self.countLock.unlock()
-            self.run()
-            Self.countLock.lock()
-            Self.running -= 1
-            Self.countLock.unlock()
-            let finish = self.finish
-            Task { @MainActor in
-                finish(self)
+    private func jobFinished(_ id: Int, _ ending: ScrubFiller.Ending, token: Int) {
+        guard let finished = job, finished.id == id else { return }
+        job = nil
+        switch ending {
+        case .done:
+            failures = 0
+            if token == generation, !finished.evicted {
+                // 备完了还有空档：这里解不出画面，记下来不再备
+                attempted += index.uncovered(in: finished.range)
             }
+        case .stopped:
+            break
+        case .failed:
+            failures += 1
+            if failures == 4 { NSLog("Nyx：这个视频备不了画面，拖动时全靠播放器跳") }
         }
-    }
-
-    private func run() {
-        guard let reader = try? AVAssetReader(asset: asset) else { return }
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
-        ])
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { return }
-        reader.add(output)
-        let start = CMTime(seconds: max(range.lowerBound, 0), preferredTimescale: 600)
-        let end = CMTime(seconds: range.upperBound + 0.02, preferredTimescale: 600)
-        reader.timeRange = CMTimeRange(start: start, end: end)
-        guard !isCancelled, reader.startReading() else { return }
-        defer {
-            if reader.status == .reading {
-                reader.cancelReading()
-            }
-        }
-
-        let scaler = FrameScaler()
-        let limit = ScrubFrameIndex.spacing * 0.75
-        var lastKept = -Double.infinity
-        var batch: [DecodedFrame] = []
-        var batchStarted = CACurrentMediaTime()
-        let deliver = self.deliver
-        func flush() {
-            guard !batch.isEmpty else { return }
-            let frames = batch
-            batch.removeAll()
-            Task { @MainActor in
-                deliver(frames)
-            }
-        }
-        while !isCancelled, let sample = output.copyNextSampleBuffer() {
-            guard let source = CMSampleBufferGetImageBuffer(sample) else { continue }
-            let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-            guard time.isFinite, time >= range.lowerBound - 0.5, time <= range.upperBound + 0.5 else { continue }
-            guard time - lastKept >= limit, !Self.isNear(time, existing, limit) else { continue }
-            lastKept = time
-            guard let small = scaler.scale(source) else { continue }
-            batch.append(DecodedFrame(time: time, buffer: small))
-            // 攒 4 张或 40 毫秒送一次：太勤占主线程，太少手指先到了画面还没送到
-            if batch.count >= 4 || CACurrentMediaTime() - batchStarted > 0.04 {
-                flush()
-                batchStarted = CACurrentMediaTime()
-            }
-        }
-        flush()
-    }
-
-    private static func isNear(_ time: Double, _ sorted: [Double], _ limit: Double) -> Bool {
-        var low = 0
-        var high = sorted.count
-        while low < high {
-            let mid = (low + high) / 2
-            if sorted[mid] < time { low = mid + 1 } else { high = mid }
-        }
-        if low < sorted.count, sorted[low] - time < limit { return true }
-        if low > 0, time - sorted[low - 1] < limit { return true }
-        return false
+        plan()
     }
 }
 
 // MARK: - 小工具
-
-struct DecodedFrame: @unchecked Sendable {
-    let time: Double
-    let buffer: CVPixelBuffer
-}
 
 private struct SendableBuffer: @unchecked Sendable {
     let buffer: CVPixelBuffer
@@ -577,61 +583,5 @@ private final class CaptureTarget: NSObject {
         MainActor.assumeIsolated {
             cache?.captureTick()
         }
-    }
-}
-
-/// 把解出来的原尺寸画面缩成长边 720 的小图（GPU 做，很快）。一个实例只能在一个线程里用。
-final class FrameScaler: @unchecked Sendable {
-    static let maxLongEdge = 720
-
-    private var session: VTPixelTransferSession?
-
-    init() {
-        VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &session)
-    }
-
-    deinit {
-        if let session {
-            VTPixelTransferSessionInvalidate(session)
-        }
-    }
-
-    static func targetSize(width: Int, height: Int) -> (Int, Int) {
-        let longEdge = max(width, height)
-        let scale = longEdge > maxLongEdge ? Double(maxLongEdge) / Double(longEdge) : 1
-        let w = max(2, Int((Double(width) * scale).rounded()) & ~1)
-        let h = max(2, Int((Double(height) * scale).rounded()) & ~1)
-        return (w, h)
-    }
-
-    func scale(_ source: CVPixelBuffer) -> CVPixelBuffer? {
-        guard let session else { return nil }
-        let (width, height) = Self.targetSize(width: CVPixelBufferGetWidth(source), height: CVPixelBufferGetHeight(source))
-        let attributes: [String: Any] = [
-            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
-        ]
-        var created: CVPixelBuffer?
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault, width, height,
-            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            attributes as CFDictionary, &created
-        )
-        guard status == kCVReturnSuccess, let destination = created else { return nil }
-        // 颜色信息（色域、YUV 矩阵）跟原画面一样
-        CVBufferPropagateAttachments(source, destination)
-        guard VTPixelTransferSessionTransferImage(session, from: source, to: destination) == noErr else { return nil }
-        return destination
-    }
-
-    static func byteCount(of buffer: CVPixelBuffer) -> Int {
-        let planes = CVPixelBufferGetPlaneCount(buffer)
-        if planes == 0 {
-            return CVPixelBufferGetBytesPerRow(buffer) * CVPixelBufferGetHeight(buffer)
-        }
-        var total = 0
-        for plane in 0..<planes {
-            total += CVPixelBufferGetBytesPerRowOfPlane(buffer, plane) * CVPixelBufferGetHeightOfPlane(buffer, plane)
-        }
-        return total
     }
 }

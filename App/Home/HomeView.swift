@@ -352,6 +352,11 @@ struct HomeView: View {
                 showHidden = true
             }
             .disabled(hiddenCount == 0)
+            Divider()
+            // 1.4：播放时左上角显示每秒换几张画面，方便对照手感
+            Toggle(isOn: $settings.showsScrubStats) {
+                Label("显示滑动数据", systemImage: "speedometer")
+            }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 16, weight: .bold))
