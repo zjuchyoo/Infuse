@@ -551,9 +551,7 @@ struct KeyFrameFinder {
 
     init(track: AVAssetTrack) {
         self.track = track
-        segments = track.canProvideSampleCursors
-            ? track.segments.filter { !$0.isEmpty }.map(\.timeMapping)
-            : []
+        segments = track.segments.filter { !$0.isEmpty }.map(\.timeMapping)
     }
 
     /// 不晚于 `time` 的最后一个关键帧（播放器时间线上的时间）。找不到、看不了目录返回 nil。
