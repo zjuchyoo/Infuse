@@ -348,6 +348,20 @@ enum ScrubPrefetch {
         return min(max(keyFrameInterval, 4), 10)
     }
 
+    /// 这一次开口要备多少秒。
+    ///
+    /// 关键帧隔得远的片子，只要一小截，解码也会一直走到下一个关键帧，得到的就是整整一段。要是一开口就要一整段，
+    /// 手指又不在关键帧上，就会跨到第二段：停在 33.6 秒、10 秒一个关键帧，要 33.6～43.6，得先解完 30～50 秒才轮到 30 秒以前的，
+    /// 头几秒里往回滑没有画面（和 1.3.7 同机对比时量到的：它只备往回的，这时反而比 1.4 顺）。
+    /// 所以暂停时一次只要一小截，前后两边轮着来。关键帧密的片子还是一次要 4 秒：段数太多，每段开头的准备就不划算。
+    ///
+    /// 播放中不这样：位置一直往前走，前面先备够一整段更要紧。
+    /// `reachesKeyFrames`：解码会不会自己走到下一个关键帧（退路用的系统解码不会，要多少给多少）。
+    static func pieceLength(keyFrameInterval: Double, isPlaying: Bool, reachesKeyFrames: Bool = true) -> Double {
+        let chunk = chunkLength(keyFrameInterval: keyFrameInterval)
+        return isPlaying || !reachesKeyFrames || chunk <= 4 ? chunk : 1
+    }
+
     /// 要让 `anchor`（手指 / 播放位置）前后各 `reach` 秒都备好，下一段备哪里；都有了返回 nil。
     /// 先备离 `anchor` 近的，一样近时先备后面的；手指正往一个方向走时，另一个方向按两倍距离算，往后排。
     /// - `patience`：离边上不到这么多秒的空档先不管。播放中位置一直往前走，边上每时每刻都露出一点新的，
@@ -403,6 +417,7 @@ enum ScrubPrefetch {
     }
 
     /// 正在备 `current` 时，要不要放下它、先去备 `nearest`（现在离手指最近的空档）。
+    /// `current` 要给实际在解的那一整截（从关键帧到下一个关键帧），不是开口要的那一小截：手指还在里面时，等它解过来最快。
     /// 一下跳到别处以后，手指旁边的更要紧，不能等原来那一段备完。差不到 `slack` 秒就不换：半路停下，从关键帧解过来的那一截就白解了。
     static func shouldSwitch(
         from current: ClosedRange<Double>, to nearest: ClosedRange<Double>, anchor: Double, slack: Double = 3

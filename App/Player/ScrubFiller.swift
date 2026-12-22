@@ -25,9 +25,9 @@ final class ScrubFiller: @unchecked Sendable {
         let existing: ScrubFrameIndex
     }
 
-    enum Ending {
-        /// 这一段解完了
-        case done
+    enum Ending: Equatable {
+        /// 解完了。`tried`：实际解过的一整截（从关键帧到下一个关键帧，比要的那一小截长），里面还空着的就是解不出画面
+        case done(tried: ClosedRange<Double>)
         /// 半路被叫停
         case stopped
         /// 边播边备，备得比播得还慢，自己停下了（ScrubKeepUp）
@@ -49,6 +49,14 @@ final class ScrubFiller: @unchecked Sendable {
     /// 自己解码连着失败两次：改用 AVAssetReader 解（慢一点，什么片子都能解）
     private var failures = 0
     private var usesSystemDecoder: Bool
+
+    /// 要一小截，会一直解到下一个关键帧。AVAssetReader 解码不会，只给要的那一截：一次得要一整段才划算
+    /// （见 ScrubPrefetch.pieceLength）。
+    var reachesKeyFrames: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !usesSystemDecoder
+    }
 
     /// 界面测试的探针用：开过几段、现在几段在解、同时最多几段在解。
     private static let countLock = NSLock()
@@ -73,11 +81,13 @@ final class ScrubFiller: @unchecked Sendable {
         usesSystemDecoder = !(asset is AVURLAsset)
     }
 
-    /// 解一段。`deliver`、`finish` 都在主线程调用，`finish` 一定在最后，只调用一次。
+    /// 解一段。`began`、`deliver`、`finish` 都在主线程调用，`finish` 一定在最后，只调用一次。
     /// `urgent`：暂停着，用户随时会滑，快点备；播放中优先级放低一档，但不能最低，不然处理器忙的时候一直排不上队。
+    /// `began`：找到关键帧了，告诉外面实际要从哪解到哪（比要的那一小截长）。
     func start(
         _ job: Job,
         urgent: Bool,
+        began: @escaping (ClosedRange<Double>) -> Void,
         deliver: @escaping ([TimedPicture]) -> Void,
         finish: @escaping (Ending) -> Void
     ) {
@@ -93,7 +103,9 @@ final class ScrubFiller: @unchecked Sendable {
                 Self.running += 1
                 Self.peak = max(Self.peak, Self.running)
             }
-            let ending = run(job, gate: gate, mailbox: mailbox)
+            let ending = run(job, gate: gate, mailbox: mailbox) { span in
+                DispatchQueue.main.async { began(span) }
+            }
             Self.counted { Self.running -= 1 }
             DispatchQueue.main.async {
                 mailbox.flush()
@@ -138,10 +150,10 @@ final class ScrubFiller: @unchecked Sendable {
 
     // MARK: - 解一段
 
-    private func run(_ job: Job, gate: FillGate, mailbox: PictureMailbox) -> Ending {
+    private func run(_ job: Job, gate: FillGate, mailbox: PictureMailbox, began: (ClosedRange<Double>) -> Void) -> Ending {
         guard gate.pass() else { return .stopped }
         guard !usesSystemDecoder else { return runWithSystemDecoder(job, gate: gate, mailbox: mailbox) }
-        let ending = runWithToolbox(job, gate: gate, mailbox: mailbox)
+        let ending = runWithToolbox(job, gate: gate, mailbox: mailbox, began: began)
         // 切到后台那一刻，系统会收走解码器，手上的几张会失败：这是被叫停，不算解不了
         if ending == .failed, gate.isStopped {
             decoder.reset()
@@ -151,10 +163,12 @@ final class ScrubFiller: @unchecked Sendable {
             decoder.reset()
             failures += 1
             if failures >= 2 {
+                lock.lock()
                 usesSystemDecoder = true
+                lock.unlock()
                 NSLog("Nyx：自己解码不行，改用系统解码备画面")
             }
-        } else if ending == .done {
+        } else if case .done = ending {
             failures = 0
         }
         return ending
@@ -203,14 +217,18 @@ final class ScrubFiller: @unchecked Sendable {
     /// 系统从半路读起时，会自动从前一个关键帧给起，但路上「反正不显示、也没有别的画面靠它」的画面，它直接就不给了
     /// （HEVC 片子里一段少一成多，底层试验里查出来的）。正好从关键帧读起，就一张都不少。
     /// 终点也要给：不给的话它会一直往片尾读，叫停要等好一会儿。
-    private func openReader(for range: ClosedRange<Double>) -> SourceReader? {
+    ///
+    /// 返回的 `start`、`end` 就是前后这两个关键帧（秒）；`end` 是无限大：后面没有关键帧了，一直到片尾；是 nil：看不出来。
+    private func openReader(for range: ClosedRange<Double>) -> (source: SourceReader, start: Double, end: Double?)? {
         // 差不到 1 毫秒就当作正好在关键帧上，免得为了它从再前面一个关键帧解起
         let lower = CMTime(seconds: max(range.lowerBound, 0) + 0.001, preferredTimescale: 90_000)
         let upper = CMTime(seconds: range.upperBound, preferredTimescale: 90_000)
         let start = keyFrames.last(before: lower) ?? probeKeyFrame(before: lower)
+        let end = keyFrames.first(after: upper)
         // 多读 1 秒：有的片子（开放式片段）有几张画面排在下一个关键帧后面，还要靠它才能解
-        let end = keyFrames.first(after: upper).map { CMTimeAdd($0, CMTime(value: 1, timescale: 1)) }
-        return SourceReader(asset: asset, track: track, range: CMTimeRange(start: start, end: end ?? .positiveInfinity))
+        let stop = end.map { CMTimeAdd($0, CMTime(value: 1, timescale: 1)) } ?? .positiveInfinity
+        guard let source = SourceReader(asset: asset, track: track, range: CMTimeRange(start: start, end: stop)) else { return nil }
+        return (source, start.seconds, end?.seconds)
     }
 
     /// 看不了目录的片子：打开读一下，系统给的第一张就是关键帧。
@@ -228,9 +246,23 @@ final class ScrubFiller: @unchecked Sendable {
         return time
     }
 
-    private func runWithToolbox(_ job: Job, gate: FillGate, mailbox: PictureMailbox) -> Ending {
-        guard let source = openReader(for: job.range) else { return .failed }
+    private func runWithToolbox(
+        _ job: Job, gate: FillGate, mailbox: PictureMailbox, began: (ClosedRange<Double>) -> Void
+    ) -> Ending {
+        guard let (source, start, end) = openReader(for: job.range) else { return .failed }
         defer { source.close() }
+
+        // 关键帧间隔特别长的片子：从要的地方往后最多解这么久就停
+        let hardEnd = job.range.lowerBound + 22
+        let farthest = min(hardEnd, job.keep.upperBound)
+        // 实际要解的一整截。看不出后面的关键帧在哪时，只算要的那一小截
+        let spanStart = min(max(start, job.keep.lowerBound), job.range.lowerBound)
+        let spanEnd = max(end.map { min($0, farthest) } ?? job.range.upperBound, job.range.upperBound)
+        began(spanStart...spanEnd)
+        // 这一截里最后一处没备好的，过了它就不用再解了。只看要的那一小截不行：中间有一段早就备好的（播放时抄下来的），
+        // 会停在那里，后面剩下的又要从关键帧重新解起
+        let missing = job.existing.uncovered(in: job.range.lowerBound...max(end == nil ? farthest : spanEnd, job.range.upperBound))
+        let lastMissing = max(missing.last?.upperBound ?? 0, job.range.upperBound)
 
         var planned = job.existing
         var firstKey: Double?
@@ -239,8 +271,6 @@ final class ScrubFiller: @unchecked Sendable {
         var alreadyThere = 0
         var rhythm = GentleRhythm(frameDuration: job.existing.frameDuration)
         decoder.begin()
-        // 关键帧间隔特别长的片子：最多比要的这一段多解这么久就停
-        let hardEnd = job.range.upperBound + 12
         // 解码器在它自己的线程里交画面。不在那里缩小、压缩（会把它堵住），都拿回这个队列里做。
         // 每压一张之前都看一眼要不要让开：手上可能有五六张解好的，不能等它们都压完才让；被叫停就不压了
         func pack(_ frames: [SourceDecoder.Frame]) {
@@ -258,7 +288,8 @@ final class ScrubFiller: @unchecked Sendable {
             packer.finish()
         }
 
-        var ending = Ending.done
+        /// 没走到底就停了的原因；顺利解完是 nil
+        var ending: Ending?
         loop: while true {
             guard gate.pass() else {
                 ending = .stopped
@@ -288,8 +319,8 @@ final class ScrubFiller: @unchecked Sendable {
                 guard let firstKey, time >= firstKey else { return .next }
                 if time > hardEnd { return .end }
                 let wanted = job.keep.contains(time) && planned.insert(time: time, id: 0)
-                if time > job.range.upperBound + 0.5 {
-                    // 已经走进早就备好的地方了，不用再往下解
+                if time > lastMissing + 0.5 {
+                    // 往后都是早就备好的了，不用再往下解
                     alreadyThere = wanted ? 0 : alreadyThere + 1
                     if alreadyThere >= 24 { return .end }
                 }
@@ -311,11 +342,10 @@ final class ScrubFiller: @unchecked Sendable {
             }
         }
         autoreleasepool { collect() }
+        if let ending { return ending }
         // 一张都没解出来、全是错误：这个解码器不认识这个片子
-        if ending == .done, decoder.outputs == 0, decoder.errors > 0 {
-            return .failed
-        }
-        return ending
+        if decoder.outputs == 0, decoder.errors > 0 { return .failed }
+        return .done(tried: spanStart...max(min(spanEnd, closingKey ?? spanEnd), spanStart))
     }
 
     /// 退路：让 AVAssetReader 解码（1.3.7 以前的办法）。
@@ -340,7 +370,7 @@ final class ScrubFiller: @unchecked Sendable {
         }
         var planned = job.existing
         var rhythm = GentleRhythm(frameDuration: job.existing.frameDuration)
-        var ending = Ending.done
+        var ending = Ending.done(tried: job.range)
         loop: while true {
             guard gate.pass() else {
                 ending = .stopped
@@ -576,7 +606,7 @@ struct KeyFrameFinder {
         find(from: time, step: -1, limit: 6000) { $0 <= $1 }
     }
 
-    /// 不早于 `time` 的第一个关键帧。附近没有、看不了目录返回 nil。
+    /// 不早于 `time` 的第一个关键帧。一直到片尾都没有返回无限大；附近没有、看不了目录返回 nil。
     func first(after time: CMTime) -> CMTime? {
         find(from: time, step: 1, limit: 1500) { $0 >= $1 }
     }
@@ -592,7 +622,7 @@ struct KeyFrameFinder {
                 // 剪切过的片子，第一个关键帧可能藏在片头之前：从片头读就行，之前的本来就不显示
                 return CMTimeMaximum(CMTimeAdd(map.target.start, CMTimeSubtract(found, map.source.start)), map.target.start)
             }
-            guard cursor.stepInDecodeOrder(byCount: step) != 0 else { return nil }
+            guard cursor.stepInDecodeOrder(byCount: step) != 0 else { return step > 0 ? .positiveInfinity : nil }
         }
         return nil
     }

@@ -237,7 +237,7 @@ final class FrameCacheTests: XCTestCase {
     }
 
     func testPrefetchFillsBothSidesNearestFirstWithoutDecodingTwice() {
-        for (gop, chunk) in [(10.0, 10.0), (2, 4), (4, 4), (5, 5), (3, 4)] {
+        for (gop, chunk) in [(10.0, 10.0), (10, 1), (2, 4), (4, 4), (5, 5), (5, 1), (3, 4)] {
             var index = ScrubFrameIndex()
             index.frameDuration = 1.0 / 24
             var id = 0
@@ -260,6 +260,45 @@ final class FrameCacheTests: XCTestCase {
                 XCTAssertLessThan(near, far + chunk + gop, "离手指近的先备（关键帧 \(gop) 秒）")
             }
         }
+    }
+
+    /// 停在两个关键帧中间：手指下这一段备好以后，先补近的那一边，前后轮着来。
+    /// 以前一开口就要 10 秒，会先把 30～50 秒解完才轮到 30 秒以前的，头几秒里往回滑没有画面。
+    func testPausedFillsBothSidesInTurn() {
+        let piece = ScrubPrefetch.pieceLength(keyFrameInterval: 10, isPlaying: false)
+        var index = ScrubFrameIndex()
+        index.frameDuration = 1.0 / 24
+        var id = 0
+        var order: [ClosedRange<Double>] = []
+        while order.count < 6, let range = ScrubPrefetch.nextRange(index: index, anchor: 33.6, reach: 60, chunk: piece, duration: 600) {
+            let part = decode(range, keyFrames: 10, duration: 600)
+            order.append(part)
+            fill(&index, part.lowerBound...(part.upperBound - 1.0 / 24), nextID: &id, fps: 24)
+        }
+        XCTAssertEqual(order, [30...40, 20...30, 40...50, 10...20, 50...60, 0...10])
+    }
+
+    func testPieceLength() {
+        // 暂停时：关键帧隔得远的只要一小截（解码自己会走到下一个关键帧），密的还是一次 4 秒
+        XCTAssertEqual(ScrubPrefetch.pieceLength(keyFrameInterval: 10, isPlaying: false), 1)
+        XCTAssertEqual(ScrubPrefetch.pieceLength(keyFrameInterval: 5, isPlaying: false), 1)
+        XCTAssertEqual(ScrubPrefetch.pieceLength(keyFrameInterval: 2, isPlaying: false), 4)
+        XCTAssertEqual(ScrubPrefetch.pieceLength(keyFrameInterval: .nan, isPlaying: false), 1)
+        // 播放中、解码不会自己走到关键帧时：一次要一整段
+        XCTAssertEqual(ScrubPrefetch.pieceLength(keyFrameInterval: 10, isPlaying: true), 10)
+        XCTAssertEqual(ScrubPrefetch.pieceLength(keyFrameInterval: 10, isPlaying: false, reachesKeyFrames: false), 10)
+    }
+
+    /// 要的只是 33.6～34.6，实际在解 30～40：手指还在这一截里就等它解过来，出了这一截才换地方。
+    func testKeepsDecodingTheStretchTheFingerIsIn() {
+        let index = ScrubFrameIndex()
+        func next(_ anchor: Double) -> ClosedRange<Double> {
+            ScrubPrefetch.nextRange(index: index, anchor: anchor, reach: 60, chunk: 1, duration: 600)!
+        }
+        XCTAssertTrue(ScrubPrefetch.shouldSwitch(from: 33.6...34.6, to: next(39), anchor: 39), "只看要的那一小截就会白白重来")
+        XCTAssertFalse(ScrubPrefetch.shouldSwitch(from: 30...40, to: next(39), anchor: 39))
+        XCTAssertFalse(ScrubPrefetch.shouldSwitch(from: 30...40, to: next(41), anchor: 41), "刚出去一点，这一截马上解完了")
+        XCTAssertTrue(ScrubPrefetch.shouldSwitch(from: 30...40, to: next(44), anchor: 44))
     }
 
     func testPrefetchFollowsTheFinger() {

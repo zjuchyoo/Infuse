@@ -97,6 +97,8 @@ final class LabShelf {
     var jobs = 0
     var peakMemory = 0
     var endings: [String] = []
+    /// 每一段实际从哪解到哪
+    var spans: [ClosedRange<Double>] = []
     private var nextID = 0
 
     /// 这台虚拟机没有编码芯片，按 App 的规则（.automatic）会改存没压缩的小图，所以平时专门测压缩的。
@@ -129,22 +131,23 @@ final class LabShelf {
         }
     }
 
-    /// 开始备下一段；没有要备的返回 false。
-    func startNext(anchor: Double, reach: Double, finish: @escaping () -> Void) -> Bool {
+    /// 开始备下一段；没有要备的返回 false。`isPlaying`：播放中一次要一整段（见 ScrubPrefetch.pieceLength）。
+    func startNext(anchor: Double, reach: Double, isPlaying: Bool = false, finish: @escaping () -> Void) -> Bool {
         guard let range = ScrubPrefetch.nextRange(
             index: index, anchor: anchor, reach: reach,
-            chunk: ScrubPrefetch.chunkLength(keyFrameInterval: keyFrameInterval),
+            chunk: ScrubPrefetch.pieceLength(keyFrameInterval: keyFrameInterval, isPlaying: isPlaying),
             duration: duration, skipping: attempted
         ) else { return false }
         jobs += 1
         filler.start(
             ScrubFiller.Job(range: range, keep: max(anchor - reach, 0)...(anchor + reach), existing: index),
             urgent: true,
+            began: { [weak self] in self?.spans.append($0) },
             deliver: { [weak self] in self?.store($0) },
             finish: { [weak self] ending in
                 guard let self else { return }
                 self.endings.append("\(ending)")
-                if ending == .done { self.attempted += self.index.uncovered(in: range) }
+                if case let .done(tried) = ending { self.attempted += self.index.uncovered(in: tried) }
                 finish()
             }
         )
@@ -815,7 +818,7 @@ func speedAndPlayback(_ url: URL) {
             shelf.filler.setPace(pace)
             func next() {
                 guard running else { return }
-                _ = shelf.startNext(anchor: player.currentTime().seconds, reach: 60, finish: { next() })
+                _ = shelf.startNext(anchor: player.currentTime().seconds, reach: 60, isPlaying: true, finish: { next() })
             }
             next()
         }
@@ -887,6 +890,54 @@ func speedAndPlayback(_ url: URL) {
         }
         print("刚跳到新地方就往前滑 · \(name)：头一下 \(firsts.map { ms($0) }.joined(separator: " / ")) 毫秒，"
             + "后面每下平均 \(ms(others.reduce(0, +) / Double(others.count)))，最慢 \(ms(others.max() ?? 0))")
+    }
+
+    // 停在新地方：过多久前后各连着备好几秒。一次要一整段是 1.4 原来的做法，拿来对照
+    for (name, whole) in [("一次要一整段（对照）", true), ("一次只要一小截", false)] {
+        let shelf = LabShelf(asset: asset, track: track, duration: duration, keyFrameInterval: 10.4, recipe: recipe, mode: .plain)
+        let place = 34.6
+        var running = true
+        func next() {
+            guard running else { return }
+            _ = shelf.startNext(anchor: place, reach: 30, isPlaying: whole, finish: { next() })
+        }
+        let began = CACurrentMediaTime()
+        next()
+        var parts: [String] = []
+        for mark in [0.5, 1, 2, 3, 5] {
+            spin(timeout: max(began + mark - CACurrentMediaTime(), 0)) { false }
+            let behind = shelf.index.ready(from: place, forward: false, limit: 60)
+            let ahead = shelf.index.ready(from: place, forward: true, limit: 60)
+            parts.append(String(format: "%.1f 秒后 前 %.1f / 后 %.1f", mark, behind, ahead))
+        }
+        running = false
+        shelf.filler.stop()
+        print("停在 \(place) 秒 · \(name)：" + parts.joined(separator: "，") + "；依次解了 "
+            + shelf.spans.map { String(format: "%.1f～%.1f", $0.lowerBound, $0.upperBound) }.joined(separator: "、"))
+        spin(timeout: 2) { ScrubFiller.runningNow == 0 }
+    }
+
+    // 中间有一小段早就备好的（播放时抄下来的）：也要一口气解完这一整截，不能停在那里、留下后面的又从头解
+    do {
+        let shelf = LabShelf(asset: asset, track: track, duration: duration, keyFrameInterval: 10.4, recipe: recipe, mode: .plain)
+        shelf.index.spacing = 1.0 / 15
+        var finished = false
+        shelf.filler.start(
+            ScrubFiller.Job(range: 36...37, keep: 35...37, existing: shelf.index), urgent: true,
+            began: { _ in }, deliver: { shelf.store($0) }, finish: { _ in finished = true }
+        )
+        spin(timeout: 20) { finished }
+        let before = shelf.index.count
+        finished = false
+        _ = shelf.startNext(anchor: 33.5, reach: 30, finish: { finished = true })
+        spin(timeout: 20) { finished }
+        let span = shelf.spans.last ?? 0...0
+        let holes = shelf.index.uncovered(in: span)
+        let good = before > 0 && span.upperBound - span.lowerBound > 9 && holes.isEmpty
+        if !good { problems += 1 }
+        print("\(good ? "✔" : "✘") 中间早就备好 \(before) 张：接着备一段，解了 "
+            + String(format: "%.1f～%.1f", span.lowerBound, span.upperBound) + "，一共 \(shelf.index.count) 张，还空着 \(holes.count) 处")
+        shelf.filler.release()
     }
 
     // 叫停、让开要多久真正停下来

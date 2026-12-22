@@ -82,7 +82,8 @@ final class ScrubFrameCache {
 
     private struct Job {
         let id: Int
-        let range: ClosedRange<Double>
+        /// 正在解的一整截：从关键帧到下一个关键帧。刚开始、还没找到关键帧时，是要的那一小截
+        var span: ClosedRange<Double>
         var stopping = false
         /// 备的时候内存满了、扔过画面：这一段的空档不能当成「备不出来」
         var evicted = false
@@ -590,13 +591,18 @@ final class ScrubFrameCache {
         jobsStarted += 1
         let id = jobsStarted
         let token = generation
-        job = Job(id: id, range: range)
+        job = Job(id: id, span: range)
         // 从关键帧解起、解到下一个关键帧，路上解出来的都留下（比 `reach` 稍远一点也留，不然过一会儿又要重解）
         let reach = self.reach
         let spare = keyFrameInterval + chunk
         filler.start(
             ScrubFiller.Job(range: range, keep: max(anchor - reach - spare, 0)...(anchor + reach + spare), existing: index),
             urgent: !isPlaying,
+            began: { [weak self] span in
+                MainActor.assumeIsolated {
+                    if self?.job?.id == id { self?.job?.span = span }
+                }
+            },
             deliver: { [weak self] batch in
                 MainActor.assumeIsolated {
                     guard let self, token == self.generation else { return }
@@ -620,7 +626,9 @@ final class ScrubFrameCache {
             index: index,
             anchor: anchor,
             reach: reach,
-            chunk: chunk,
+            chunk: ScrubPrefetch.pieceLength(
+                keyFrameInterval: keyFrameInterval, isPlaying: isPlaying, reachesKeyFrames: filler?.reachesKeyFrames ?? true
+            ),
             duration: duration,
             heading: heading,
             // 播放中位置一直往前走：前面空出一整段再备
@@ -631,9 +639,9 @@ final class ScrubFrameCache {
 
     /// 正在备的这一段先放下：离手指太远了；或者手指已经停在别处，手指旁边还没备好。
     private func isUseless(_ job: Job, slack: Double) -> Bool {
-        if ScrubPrefetch.distance(from: anchor, to: job.range) > reach + 10 { return true }
+        if ScrubPrefetch.distance(from: anchor, to: job.span) > reach + 10 { return true }
         guard !fingerMoving, let nearest = nextRange() else { return false }
-        return ScrubPrefetch.shouldSwitch(from: job.range, to: nearest, anchor: anchor, slack: slack)
+        return ScrubPrefetch.shouldSwitch(from: job.span, to: nearest, anchor: anchor, slack: slack)
     }
 
     /// 叫停正在备的一段。它真正退出后（`jobFinished`）再开下一段，同一时间最多一段在解。
@@ -652,12 +660,12 @@ final class ScrubFrameCache {
             return
         }
         switch ending {
-        case .done:
+        case let .done(tried):
             failures = 0
             if isPlaying { fellBehind = 0 }
             if !finished.evicted {
-                // 备完了还有空档：这里解不出画面，记下来不再备
-                attempted += index.uncovered(in: finished.range)
+                // 解过了还有空档：这里解不出画面，记下来不再备
+                attempted += index.uncovered(in: tried)
             }
         case .stopped:
             break
