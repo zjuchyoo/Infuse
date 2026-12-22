@@ -10,6 +10,7 @@
 //
 // check 有错就以失败退出；speed 是云端虚拟机上的数字，只用来前后对比，不代表真机。
 import AVFoundation
+import CoreImage
 import CoreVideo
 import Foundation
 import QuartzCore
@@ -234,13 +235,12 @@ func checkFilm(_ url: URL) {
     var worst = 0.0
     var opened = 0
     var timesOf: [Int: [Double]] = [:] // 时间线开头是空的片子，第一帧会出现两次
-    var lookOf: [Int: LabLook] = [:]
+    let start = track.segments.first { !$0.isEmpty }?.timeMapping.target.start.seconds ?? 0
     var expected = ScrubFrameIndex()
     expected.frameDuration = shelf.index.frameDuration
     for frame in truth {
         timesOf[frame.look.number, default: []].append(frame.time)
-        lookOf[frame.look.number] = lookOf[frame.look.number] ?? frame.look
-        expected.insert(time: frame.time, id: frame.look.number)
+        if frame.time >= start - 0.001 { expected.insert(time: frame.time, id: frame.look.number) }
     }
     var numberAt: [(time: Double, number: Int)] = []
     for entry in shelf.index.entries {
@@ -249,8 +249,8 @@ func checkFilm(_ url: URL) {
         else { continue }
         opened += 1
         numberAt.append((entry.time, look.number))
-        if let times = timesOf[look.number], times.contains(where: { abs($0 - entry.time) < 0.002 }) {
-            let difference = lookOf[look.number]!.difference(look)
+        if let same = truth.first(where: { $0.look.number == look.number && abs($0.time - entry.time) < 0.002 }) {
+            let difference = same.look.difference(look)
             worst = max(worst, difference)
             if difference > 6 { ugly += 1 }
         } else {
@@ -261,7 +261,6 @@ func checkFilm(_ url: URL) {
     // 标准答案里有、我们没备到的（60 帧的片子隔一帧存一张，按 Core 的规则数该有几张）
     let spacing = truth.count > 1 ? (truth.last!.time - truth.first!.time) / Double(truth.count - 1) : 0.04
     let expectedCount = expected.count
-    let start = track.segments.first { !$0.isEmpty }?.timeMapping.target.start.seconds ?? 0
     let missing = truth.filter { $0.time >= start - 0.001 && shelf.index.nearest(to: $0.time) == nil }.count
     // 前后两张最多隔多久（稳稳的才匀）
     let widest = zip(shelf.index.entries, shelf.index.entries.dropFirst()).map { $1.time - $0.time }.max() ?? 0
@@ -314,16 +313,114 @@ func checkFilm(_ url: URL) {
     for text in wrong.prefix(4) { print("    时间不对：" + text) }
     for text in mismatched.prefix(4) { print("    和播放器不同：" + text) }
     if !holes.isEmpty { print("    空档：" + holes.prefix(4).map { String(format: "%.2f～%.2f", $0.lowerBound, $0.upperBound) }.joined(separator: "、")) }
-    if !good { print("    每段的结果：" + shelf.endings.joined(separator: " ")) }
+    if !good {
+        print("    每段的结果：" + shelf.endings.joined(separator: " "))
+        let have = Set(numberAt.map(\.number))
+        let lost = expected.entries.map(\.id).filter { !have.contains($0) }
+        print("    漏掉 \(lost.count) 帧：" + lost.prefix(40).map(String.init).joined(separator: " "))
+    }
     if !good {
         dumpSamples(asset, track, from: 0, count: 8)
         dumpSamples(asset, track, from: middle, count: 8)
+        if !enough { huntMissing(asset, track) }
     }
-    compareBrightened(asset, player: player, item: item, shelf: shelf, at: [duration * 0.3, duration * 0.62], isHDR: track.hasMediaCharacteristic(.containsHDRVideo))
+    describeColors(video, item, shelf)
+    let turned = abs(track.preferredTransform.b) > 0.5
+    compareBrightened(asset, player: player, item: item, shelf: shelf, at: [duration * 0.3, duration * 0.62],
+                      turned: turned, isHDR: track.hasMediaCharacteristic(.containsHDRVideo))
+}
+
+/// 漏画面时用：同一个片子换几种解码设置各解一遍，看哪些画面没交出来、系统给了什么理由。
+func huntMissing(_ asset: AVAsset, _ track: AVAssetTrack) {
+    let now: VTDecodeFrameFlags = [._EnableAsynchronousDecompression]
+    let setups: [(name: String, flags: VTDecodeFrameFlags, realTime: Bool?, strip: Bool, pack: Bool)] = [
+        ("同步", [], nil, false, false),
+        ("异步", now, nil, false, false),
+        ("异步、不赶时间（App 现在用的）", now, false, false, false),
+        ("异步、赶时间", now, true, false, false),
+        ("异步、不赶时间、去掉「没人靠它」的标记", now, false, true, false),
+        ("异步、不赶时间、接着压缩", now, false, false, true),
+    ]
+    for setup in setups {
+        guard let reader = try? AVAssetReader(asset: asset) else { return }
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        output.alwaysCopiesSampleData = true
+        reader.add(output)
+        guard reader.startReading() else { return }
+        let packer = PicturePacker(recipe: PicturePacker.Recipe(longEdge: 1280, bytesPerPicture: 48_000, budget: 1))
+        let lock = NSLock()
+        var session: VTDecompressionSession?
+        var total = 0, images = 0, packed = 0
+        var reasons: [String: Int] = [:]
+        var lost: [String] = []
+        while let sample = output.copyNextSampleBuffer() {
+            guard CMSampleBufferGetNumSamples(sample) > 0, let format = CMSampleBufferGetFormatDescription(sample) else { continue }
+            if session == nil {
+                VTDecompressionSessionCreate(
+                    allocator: nil, formatDescription: format, decoderSpecification: nil,
+                    imageBufferAttributes: [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange] as CFDictionary,
+                    outputCallback: nil, decompressionSessionOut: &session
+                )
+                if let session, let realTime = setup.realTime {
+                    VTSessionSetProperty(session, key: kVTDecompressionPropertyKey_RealTime, value: realTime ? kCFBooleanTrue : kCFBooleanFalse)
+                }
+            }
+            guard let session else { print("    \(setup.name)：解码器没建起来"); return }
+            let traits = SampleTraits(sample)
+            if setup.strip, let raw = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false),
+               let first = (raw as NSArray).firstObject as? NSMutableDictionary {
+                first.removeObject(forKey: kCMSampleAttachmentKey_IsDependedOnByOthers)
+            }
+            let number = Int((CMSampleBufferGetOutputPresentationTimeStamp(sample).seconds * Double(track.nominalFrameRate)).rounded())
+            total += 1
+            let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: setup.flags, infoFlagsOut: nil) { status, info, image, _, _ in
+                lock.lock()
+                if image != nil {
+                    images += 1
+                } else {
+                    reasons["状态 \(status) 标志 \(info.rawValue)", default: 0] += 1
+                    lost.append("\(number)\(traits.neededByOthers ? "" : "b")")
+                }
+                lock.unlock()
+                if let image, setup.pack {
+                    packer.pack(image) { picture in
+                        lock.lock()
+                        if picture != nil { packed += 1 }
+                        lock.unlock()
+                    }
+                }
+            }
+            if status != noErr {
+                lock.lock()
+                reasons["直接返回 \(status)", default: 0] += 1
+                lock.unlock()
+            }
+        }
+        if let session { VTDecompressionSessionWaitForAsynchronousFrames(session) }
+        packer.finish()
+        lock.lock()
+        print("    \(setup.name)：\(total) 帧交出来 \(images)" + (setup.pack ? "、压缩好 \(packed)" : "") + "，没交的：\(reasons)，第 "
+            + lost.prefix(16).joined(separator: " ") + " 帧")
+        lock.unlock()
+    }
+}
+
+/// 播放器和小图的颜色标记一不一样（没写颜色信息的片子，两边要按同一种猜）。
+func describeColors(_ video: AVPlayerItemVideoOutput, _ item: AVPlayerItem, _ shelf: LabShelf) {
+    func tags(_ buffer: CVPixelBuffer?) -> String {
+        guard let buffer else { return "没拿到" }
+        return [kCVImageBufferColorPrimariesKey, kCVImageBufferTransferFunctionKey, kCVImageBufferYCbCrMatrixKey].map { key in
+            (CVBufferCopyAttachment(buffer, key, nil) as? String).map { $0.replacingOccurrences(of: "ITU_R_", with: "") } ?? "无"
+        }.joined(separator: "/")
+    }
+    let theirs = video.copyPixelBuffer(forItemTime: item.currentTime(), itemTimeForDisplay: nil)
+    let ours = shelf.pictures.values.first.flatMap { PictureUnpacker().unpack($0) }
+    let a = tags(theirs), b = tags(ours)
+    print("    颜色标记（色域/曲线/矩阵）：播放器 \(a)，小图 \(b)" + (a == b ? "" : " ← 不一样"))
 }
 
 /// 亮度超过 100%：播放器调亮的画面，和拖动时用的小图调亮以后，颜色要一样。
-func compareBrightened(_ asset: AVAsset, player: AVPlayer, item: AVPlayerItem, shelf: LabShelf, at times: [Double], isHDR: Bool) {
+func compareBrightened(_ asset: AVAsset, player: AVPlayer, item: AVPlayerItem, shelf: LabShelf, at times: [Double], turned: Bool, isHDR: Bool) {
     let renderer = BoostRenderer()
     var ready = false
     renderer.setStrength(0.6) { ready = true }
@@ -337,48 +434,54 @@ func compareBrightened(_ asset: AVAsset, player: AVPlayer, item: AVPlayerItem, s
     let points = [(0.2, 0.42), (0.5, 0.42), (0.8, 0.42)]
     var lines: [String] = []
     var worst = 0
+    var sizes = ""
     for time in times {
         var done = false
         player.seek(to: CMTime(seconds: time, preferredTimescale: 90_000), toleranceBefore: .zero, toleranceAfter: .zero) { _ in done = true }
         spin(timeout: 5) { done }
         var theirs: CVPixelBuffer?
-        spin(timeout: 2) {
-            theirs = video.copyPixelBuffer(forItemTime: item.currentTime(), itemTimeForDisplay: nil)
-            return theirs != nil
+        spin(timeout: 3) {
+            var display = CMTime.invalid
+            guard let buffer = video.copyPixelBuffer(forItemTime: item.currentTime(), itemTimeForDisplay: &display),
+                  display.isValid, abs(display.seconds - time) < 0.2
+            else { return false }
+            theirs = buffer
+            return true
         }
-        func open(_ tint: BoostRenderer?) -> CVPixelBuffer? {
-            viewer.setTint(tint)
-            viewer.want(Array(shelf.wishes(at: time, velocity: 0).prefix(1)))
-            var result: CVPixelBuffer?
-            spin(timeout: 2) { result = viewer.best(near: time, shown: nil)?.buffer; return result != nil }
-            return result
-        }
-        let ours = open(renderer)
-        guard let theirs, let ours else { lines.append("没拿到画面"); continue }
+        viewer.setTint(renderer)
+        viewer.want(Array(shelf.wishes(at: time, velocity: 0).prefix(1)))
+        var ours: CVPixelBuffer?
+        spin(timeout: 2) { ours = viewer.best(near: time, shown: nil)?.buffer; return ours != nil }
+        guard let theirs, let ours else { lines.append("没拿到画面"); worst = 999; continue }
+        sizes = "\(CVPixelBufferGetWidth(theirs))×\(CVPixelBufferGetHeight(theirs))/\(CVPixelBufferGetWidth(ours))×\(CVPixelBufferGetHeight(ours))"
         for (x, y) in points {
-            let a = color(theirs, x, y), b = color(ours, x, y)
+            // 小图是文件里原样的方向，播放器给的是转好的
+            let a = turned ? color(theirs, 1 - y, x) : color(theirs, x, y), b = color(ours, x, y)
             worst = max(worst, zip(a, b).map { abs($0 - $1) }.max() ?? 0)
             lines.append("\(a)/\(b)")
         }
     }
     item.videoComposition = nil
-    print("    调亮以后的颜色\(isHDR ? "（HDR）" : "")：最多差 \(worst)（播放器/小图，红绿蓝 0～255）：" + lines.prefix(4).joined(separator: " "))
+    let good = worst <= 6 || isHDR
+    if !good { problems += 1 }
+    print("    \(good ? "✔" : "✘") 调亮以后的颜色\(isHDR ? "（HDR，App 里这时不用小图，只看看）" : "")：最多差 \(worst)（播放器/小图，红绿蓝 0～255，\(sizes)）："
+        + (good ? lines.prefix(4) : lines.prefix(6)).joined(separator: " "))
 }
 
-/// BGRA 画面里一点的颜色（周围 3×3 平均）。
+private let colorContext = CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!])
+
+/// 画面里一点的颜色（周围 3×3 平均）：按画面自己的颜色标记换算成 sRGB。
 func color(_ buffer: CVPixelBuffer, _ x: Double, _ y: Double) -> [Int] {
-    CVPixelBufferLockBaseAddress(buffer, .readOnly)
-    defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-    guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA, let raw = CVPixelBufferGetBaseAddress(buffer) else { return [-1, -1, -1] }
-    let base = raw.assumingMemoryBound(to: UInt8.self)
-    let stride = CVPixelBufferGetBytesPerRow(buffer)
-    let cx = Int(x * Double(CVPixelBufferGetWidth(buffer))), cy = Int(y * Double(CVPixelBufferGetHeight(buffer)))
-    var sum = [0, 0, 0]
-    for dy in -1...1 { for dx in -1...1 {
-        let pixel = base + (cy + dy) * stride + (cx + dx) * 4
-        sum[0] += Int(pixel[2]); sum[1] += Int(pixel[1]); sum[2] += Int(pixel[0])
-    } }
-    return sum.map { $0 / 9 }
+    let image = CIImage(cvPixelBuffer: buffer)
+    let side = 3
+    let left = Int(x * Double(CVPixelBufferGetWidth(buffer))) - 1
+    let top = Int(y * Double(CVPixelBufferGetHeight(buffer))) - 1
+    let rect = CGRect(x: left, y: CVPixelBufferGetHeight(buffer) - top - side, width: side, height: side)
+    var pixels = [UInt8](repeating: 0, count: side * side * 4)
+    colorContext.render(image, toBitmap: &pixels, rowBytes: side * 4, bounds: rect, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+    return (0..<3).map { channel in
+        (0..<side * side).reduce(0) { $0 + Int(pixels[$1 * 4 + channel]) } / (side * side)
+    }
 }
 
 /// 模仿手指：每次屏幕刷新（120Hz）往前走一点，数 `seconds` 秒里换了几张不同的画面、最长多久没换。
@@ -522,7 +625,7 @@ func speedAndPlayback(_ url: URL) {
         let plain = shelf.pictures.values.contains { if case .plain = $0 { return true } else { return false } }
         let each = count > 0 ? shelf.index.byteCount / count : 0
         print("长边 \(recipe.longEdge)：备 \(count) 张用了 \(String(format: "%.1f", seconds)) 秒（每秒 \(Int(Double(count) / seconds)) 张），分 \(shelf.jobs) 段，"
-            + "一张 \(each / 1000) KB，前后各 60 秒约 \(each * 24 * 120 >> 20) MB\(plain ? "（没压缩！）" : "")；"
+            + "一张 \(each / 1000) KB，前后各 60 秒约 \((each * 24 * 120) >> 20) MB\(plain ? "（没压缩！）" : "")；"
             + "解开一张：平均 \(ms(costs.reduce(0, +) / Double(max(costs.count, 1)))) 毫秒，95% 在 \(ms(costs.isEmpty ? 0 : costs[costs.count * 95 / 100])) 毫秒内，最慢 \(ms(costs.last ?? 0))")
         guard recipe.longEdge == 1280 else { continue }
         // 滑动：每秒走 12、24 秒视频，旁边没有备 / 慢慢备 / 全速备

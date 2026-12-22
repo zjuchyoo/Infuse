@@ -113,10 +113,17 @@ final class PicturePacker: @unchecked Sendable {
     private var pool: CVPixelBufferPool?
     private var poolSize = (width: 0, height: 0)
     private var ticks: Int64 = 0
-    private var failures = 0
 
+    /// 失败次数单独一把锁：压缩好的画面在系统的线程里交回来，那时 `lock` 可能正被占着
+    private let failureLock = NSLock()
+    private var failures = 0
+    private var givenUp = false
     /// 压缩连着失败几次：改存没压缩的小图。
-    private(set) var usesPlainPictures = false
+    var usesPlainPictures: Bool {
+        failureLock.lock()
+        defer { failureLock.unlock() }
+        return givenUp
+    }
 
     init(recipe: Recipe) {
         self.recipe = recipe
@@ -135,6 +142,7 @@ final class PicturePacker: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         let look = PictureLook(of: source)
+        let usesPlainPictures = self.usesPlainPictures
         let longEdge = usesPlainPictures ? Self.plainLongEdge : recipe.longEdge
         guard let small = shrink(source, longEdge: longEdge) else {
             done(nil)
@@ -158,12 +166,12 @@ final class PicturePacker: @unchecked Sendable {
             duration: CMTime(value: 1, timescale: 30),
             frameProperties: [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary,
             infoFlagsOut: nil
-        ) { status, _, sample in
-            done(status == noErr ? sample.flatMap { Self.picture(from: $0, look: look) } : nil)
+        ) { [weak self] status, _, sample in
+            let picture = status == noErr ? sample.flatMap { Self.picture(from: $0, look: look) } : nil
+            self?.count(success: picture != nil)
+            done(picture)
         }
-        if status == noErr {
-            failures = 0
-        } else {
+        if status != noErr {
             // 切到后台、系统的媒体服务重启后，编码器会失效：扔掉，下一张重新建
             encoderFailed()
             done(nil)
@@ -185,14 +193,25 @@ final class PicturePacker: @unchecked Sendable {
         lock.lock()
         invalidate()
         lock.unlock()
+        // 切后台时手上没做完的几张会失败，不算它压缩不了
+        failureLock.lock()
+        failures = 0
+        failureLock.unlock()
     }
 
     private func encoderFailed() {
         invalidate()
-        failures += 1
-        if failures >= 3 {
-            usesPlainPictures = true
+        count(success: false)
+    }
+
+    private func count(success: Bool) {
+        failureLock.lock()
+        failures = success ? 0 : failures + 1
+        if failures == 8, !givenUp {
+            givenUp = true
+            NSLog("Nyx：画面压缩不了，改存没压缩的小图")
         }
+        failureLock.unlock()
     }
 
     private func invalidate() {
