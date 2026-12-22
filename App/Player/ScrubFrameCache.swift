@@ -64,6 +64,7 @@ final class ScrubFrameCache {
     /// 刚打开视频、刚从后台回来：先让播放器把画面放出来，过一会儿再开始备。
     private var isWarmedUp = false
     private var warmUpTask: Task<Void, Never>?
+    private var openSoonTask: Task<Void, Never>?
     private var savePower = false
     private var lastPlanned: Double = 0
 
@@ -107,8 +108,9 @@ final class ScrubFrameCache {
     var byteCount: Int { index.byteCount }
     /// 压缩用不了、太慢，存的是没压缩的小图（「显示滑动数据」和界面测试的探针里显示）。
     var usesPlainPictures: Bool { packer.usesPlainPictures }
-    /// 压缩一张实测要多久（秒，「显示滑动数据」里显示）。
+    /// 压缩一张、解开一张实测要多久（秒，「显示滑动数据」里显示）。
     var packingCost: Double? { packer.measuredCost }
+    var openingCost: (average: Double, longest: Double)? { viewer.openingCost }
 
     /// 画面要怎么转（视频文件里写的方向，比如手机竖着拍的）。
     private(set) var rotation: CGFloat = 0
@@ -282,6 +284,14 @@ final class ScrubFrameCache {
         viewer.setTint(renderer)
         updateCapture()
         plan()
+        // 强度定下来以后，先把当前位置旁边的几张解开、调亮：第一次最慢，别等手指滑起来才做
+        openSoonTask?.cancel()
+        guard renderer != nil else { return }
+        openSoonTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, let self, !self.isScrubbing else { return }
+            self.open(at: self.anchor, velocity: 0)
+        }
     }
 
     /// 手指刚按下、还没开始拖：后台先让开，等会儿第一跳、第一张换图不用排在它手上那几张后面。
@@ -368,6 +378,8 @@ final class ScrubFrameCache {
         fingerRestTask = nil
         warmUpTask?.cancel()
         warmUpTask = nil
+        openSoonTask?.cancel()
+        openSoonTask = nil
         captureLink?.invalidate()
         captureLink = nil
         for observer in observers {

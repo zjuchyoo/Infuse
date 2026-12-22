@@ -73,16 +73,16 @@ final class ScrubStatsTests: XCTestCase {
     func testReportLines() {
         let stats = drag(speed: 24, seconds: 1, every: 1)
         XCTAssertEqual(
-            stats.report(behind: 60, ahead: 42.4, landing: 35.2, megabytes: 152, packing: 0.0031, isPlain: false),
-            ["每秒换 \(Int(stats.picturesPerSecond!.rounded())) 张", "最长卡 0 毫秒", "松手后 35 毫秒停好", "备好前 60 秒、后 42 秒", "占 152 MB、压一张 3.1 毫秒"]
+            stats.report(behind: 60, ahead: 42.4, landing: 35.2, megabytes: 152, packing: 0.0031, opening: 0.0042, isPlain: false),
+            ["每秒换 \(Int(stats.picturesPerSecond!.rounded())) 张", "最长卡 0 毫秒", "松手后 35 毫秒停好", "备好前 60 秒、后 42 秒", "占 152 MB", "压一张 3.1 毫秒、解一张 4.2 毫秒"]
         )
         XCTAssertEqual(
-            ScrubStats().report(behind: 3, ahead: 0, landing: nil, megabytes: 0, packing: nil, isPlain: false),
+            ScrubStats().report(behind: 3, ahead: 0, landing: nil, megabytes: 0, packing: nil, opening: nil, isPlain: false),
             ["备好前 3 秒、后 0 秒", "占 0 MB"], "还没滑过、还没试压"
         )
         XCTAssertEqual(
-            ScrubStats().report(behind: 3, ahead: 0, landing: nil, megabytes: 40, packing: 0.06, isPlain: true).last,
-            "占 40 MB、没压缩", "压缩太慢的机器"
+            ScrubStats().report(behind: 3, ahead: 0, landing: nil, megabytes: 40, packing: 0.06, opening: 0.0001, isPlain: true).suffix(2),
+            ["占 40 MB，没压缩", "解一张 0.1 毫秒"], "压缩太慢的机器"
         )
     }
 

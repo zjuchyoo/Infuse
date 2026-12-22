@@ -43,6 +43,14 @@ final class ScrubViewer: @unchecked Sendable {
     /// 清空一次加一：清空之前开始解的，解出来也不要
     private var generation = 0
     private var tint: BoostRenderer?
+    private var costs = (count: 0, total: 0.0, longest: 0.0)
+
+    /// 解开一张（亮度超过 100% 时连调亮一起算）要多久（秒）：平均、最长。还没解过是 nil。
+    var openingCost: (average: Double, longest: Double)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return costs.count > 0 ? (costs.total / Double(costs.count), costs.longest) : nil
+    }
 
     /// 留几张：普通的一张约 1.4MB；调亮过的是 RGB，一张约 3.7MB，少留几张。
     private var capacity: Int { tint == nil ? 24 : 12 }
@@ -79,6 +87,7 @@ final class ScrubViewer: @unchecked Sendable {
     func setTint(_ renderer: BoostRenderer?) {
         lock.lock()
         tint = renderer
+        costs = (0, 0, 0)
         lock.unlock()
         flush()
         if let renderer {
@@ -122,14 +131,17 @@ final class ScrubViewer: @unchecked Sendable {
             let tint = self.tint
             lock.unlock()
 
+            let began = DispatchTime.now().uptimeNanoseconds
             let buffer = autoreleasepool { () -> CVPixelBuffer? in
                 guard let plain = unpacker.unpack(wish.picture) else { return nil }
                 guard let tint else { return plain }
                 return tinter.brighten(plain, with: tint) ?? plain
             }
+            let cost = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e9
 
             lock.lock()
             opening = nil
+            costs = (costs.count + 1, costs.total + cost, max(costs.longest, cost))
             let stillWanted = token == generation
             if stillWanted, let buffer {
                 opened.append(Opened(id: wish.id, time: wish.time, buffer: buffer))
@@ -177,6 +189,14 @@ private final class PictureTinter {
             kCVPixelBufferIOSurfacePropertiesKey: [String: Any](),
         ] as CFDictionary, &blank)
         guard let blank else { return }
+        // 颜色信息写得和常见的片子一样：不一样的话，准备出来的是另一套显卡程序，白热身
+        for (key, value) in [
+            (kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2),
+            (kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2),
+            (kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2),
+        ] {
+            CVBufferSetAttachment(blank, key, value, .shouldPropagate)
+        }
         isWarm = brighten(blank, with: renderer) != nil
     }
 

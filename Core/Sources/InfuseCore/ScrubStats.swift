@@ -105,8 +105,12 @@ struct ScrubStats {
     }
 
     /// 给用户看的几行字。`behind`、`ahead`：现在前后各备好了多少秒；`landing`：松手后多少毫秒停好；
-    /// `megabytes`：备好的画面占多少内存；`packing`：压缩一张要多少秒（还没量出来是 nil）；`isPlain`：这台机器压缩太慢，存的是没压缩的小图。
-    func report(behind: Double, ahead: Double, landing: Double?, megabytes: Int, packing: Double?, isPlain: Bool) -> [String] {
+    /// `megabytes`：备好的画面占多少内存；`packing`、`opening`：压缩、解开一张各要多少秒（还没量出来是 nil）；
+    /// `isPlain`：这台机器压缩太慢，存的是没压缩的小图。
+    func report(
+        behind: Double, ahead: Double, landing: Double?,
+        megabytes: Int, packing: Double?, opening: Double?, isPlain: Bool
+    ) -> [String] {
         var lines: [String] = []
         if began > 0 {
             lines.append(picturesPerSecond.map { "每秒换 \(Int($0.rounded())) 张" } ?? "每秒换 - 张")
@@ -116,13 +120,11 @@ struct ScrubStats {
             }
         }
         lines.append("备好前 \(Int(behind.rounded())) 秒、后 \(Int(ahead.rounded())) 秒")
-        var storage = "占 \(megabytes) MB"
-        if isPlain {
-            storage += "、没压缩"
-        } else if let packing {
-            storage += "、压一张 \(String(format: "%.1f", packing * 1000)) 毫秒"
-        }
-        lines.append(storage)
+        lines.append("占 \(megabytes) MB" + (isPlain ? "，没压缩" : ""))
+        var costs: [String] = []
+        if !isPlain, let packing { costs.append("压一张 \(String(format: "%.1f", packing * 1000)) 毫秒") }
+        if let opening { costs.append("解一张 \(String(format: "%.1f", opening * 1000)) 毫秒") }
+        if !costs.isEmpty { lines.append(costs.joined(separator: "、")) }
         return lines
     }
 

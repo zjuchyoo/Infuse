@@ -431,6 +431,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             landing: scrubber.lastLandingMs,
             megabytes: frameCache.byteCount >> 20,
             packing: frameCache.packingCost,
+            opening: frameCache.openingCost?.average,
             isPlain: frameCache.usesPlainPictures
         ))
     }
@@ -1399,6 +1400,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             // 1.4：前后各连着备好了多少秒、一共占多少 MB（后面带 plain 是没压缩）
             "around=" + String(format: "%.1f/%.1f", around.behind, around.ahead),
             "mem=\(frameCache.byteCount >> 20)" + (frameCache.usesPlainPictures ? "plain" : ""),
+            // 1.4：解开一张（调亮时连调亮一起）要多少毫秒：平均/最长
+            "open=" + (frameCache.openingCost.map { String(format: "%.0f/%.0f", $0.average * 1000, $0.longest * 1000) } ?? "-"),
             // 1.3：画中画支不支持（没按钮就是 0）、现在能不能开、开过几次
             "pip=" + (pipController == nil ? "unsupported" : (pipActive ? "active" : "off")),
             "pipPossible=" + (pipController?.isPictureInPicturePossible == true ? "1" : "0"),
