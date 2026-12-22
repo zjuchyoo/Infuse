@@ -1,0 +1,40 @@
+# 底层试验：后台备画面的代码（ScrubFiller、ScrubPicture）在真的系统解码器上对不对、快不快、抢不抢播放。
+# 只编一个命令行小程序，不编 App、不开模拟器，几分钟就完。改了相关文件推到 claude/ 开头的分支会自动跑。
+name: 底层试验
+
+on:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "tools/scrub-lab/**"
+      - "App/Player/ScrubFiller.swift"
+      - "App/Player/ScrubPicture.swift"
+      - "Core/Sources/InfuseCore/FrameCache.swift"
+      - ".github/workflows/scrub-lab.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scrub-lab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lab:
+    name: 底层试验
+    runs-on: macos-26-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 编译
+        run: |
+          swiftc -O -swift-version 5 -suppress-warnings -o "$RUNNER_TEMP/lab" \
+            tools/scrub-lab/main.swift App/Player/ScrubFiller.swift App/Player/ScrubPicture.swift \
+            Core/Sources/InfuseCore/*.swift
+
+      - name: 跑试验
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu
+          "$RUNNER_TEMP/lab" tools/scrub-lab/films "$RUNNER_TEMP/lab-work"

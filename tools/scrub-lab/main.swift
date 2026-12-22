@@ -1,0 +1,547 @@
+// 底层试验（1.4）：在云端 Mac 上直接编译 App 里备画面的那两个文件（ScrubFiller、ScrubPicture），拿真的系统解码器来测。
+// 不编整个 App、不开模拟器，几分钟出结果。改了那两个文件、或者 Core 的 FrameCache 就会自动跑（.github/workflows/scrub-lab.yml）。
+//
+//   swiftc -O -swift-version 5 -o lab tools/scrub-lab/main.swift App/Player/ScrubFiller.swift App/Player/ScrubPicture.swift Core/Sources/InfuseCore/*.swift
+//   ./lab tools/scrub-lab/films <放临时片子的文件夹>
+//
+// 1. 对不对：films 里每种结构的片子，备好的每张画面是不是那个时间该有的那一帧、有没有花、和播放器停下来的是不是同一帧；
+// 2. 快不快：1080p、10 秒一个关键帧的片子，备好前后各 50 秒要多久，一张多大，拿出来看一张要多久；
+// 3. 抢不抢：后台备画面时，播放掉不掉帧，播放器跳转慢不慢。
+//
+// 第 1 部分有错就以失败退出；2、3 是云端虚拟机上的数字，只用来前后对比，不代表真机。
+import AVFoundation
+import CoreVideo
+import Foundation
+import QuartzCore
+import VideoToolbox
+
+setvbuf(stdout, nil, _IOLBF, 0)
+
+func spin(timeout: Double, _ condition: () -> Bool) {
+    let end = CACurrentMediaTime() + timeout
+    while !condition(), CACurrentMediaTime() < end {
+        RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.002))
+    }
+}
+
+func ms(_ seconds: Double) -> String { String(format: "%.1f", seconds * 1000) }
+
+// MARK: - 看一张画面
+
+/// 画面里的帧号（最上面一排黑白方块）和 64×36 的缩影（用来查有没有花）。
+struct LabLook {
+    static let bits = 12
+    let number: Int
+    let thumb: [Int]
+
+    /// `width`、`height`：片子原来的尺寸（方块的位置按原尺寸算）。
+    init?(_ buffer: CVPixelBuffer, width: Int, height: Int) {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let raw = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return nil }
+        let base = raw.assumingMemoryBound(to: UInt8.self)
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        let w = CVPixelBufferGetWidth(buffer)
+        let h = CVPixelBufferGetHeight(buffer)
+        func luma(_ x: Double, _ y: Double) -> Int {
+            let cx = min(max(Int(x * Double(w)), 1), w - 2)
+            let cy = min(max(Int(y * Double(h)), 1), h - 2)
+            var sum = 0
+            for dy in -1...1 { for dx in -1...1 { sum += Int(base[(cy + dy) * stride + cx + dx]) } }
+            return sum / 9
+        }
+        let block = Double(width / 16)
+        var value = 0
+        for bit in 0..<Self.bits {
+            let x = (Double(2 + bit) + 0.5) * block / Double(width)
+            let y = 1.5 * block / Double(height)
+            value = value << 1 | (luma(x, y) > 125 ? 1 : 0)
+        }
+        number = value
+        var grid: [Int] = []
+        for row in 0..<36 { for column in 0..<64 { grid.append(luma((Double(column) + 0.5) / 64, (Double(row) + 0.5) / 36)) } }
+        thumb = grid
+    }
+
+    /// 平均每个点差多少（0～255）。
+    func difference(_ other: LabLook) -> Double {
+        var sum = 0
+        for (a, b) in zip(thumb, other.thumb) { sum += abs(a - b) }
+        return Double(sum) / Double(thumb.count)
+    }
+}
+
+// MARK: - 模仿 App 里的 ScrubFrameCache：按 Core 的规则一段一段备
+
+final class LabShelf {
+    let filler: ScrubFiller
+    let duration: Double
+    let keyFrameInterval: Double
+    var index = ScrubFrameIndex()
+    var pictures: [Int: ScrubPicture] = [:]
+    var attempted: [ClosedRange<Double>] = []
+    var jobs = 0
+    var endings: [String] = []
+    private var nextID = 0
+
+    init(asset: AVAsset, track: AVAssetTrack, duration: Double, keyFrameInterval: Double, recipe: PicturePacker.Recipe) {
+        filler = ScrubFiller(asset: asset, track: track, packer: PicturePacker(recipe: recipe))
+        self.duration = duration
+        self.keyFrameInterval = keyFrameInterval
+    }
+
+    func store(_ batch: [TimedPicture]) {
+        for item in batch where index.insert(time: item.time, id: nextID, bytes: item.picture.byteCount) {
+            pictures[nextID] = item.picture
+            nextID += 1
+        }
+    }
+
+    /// 开始备下一段；没有要备的返回 false。
+    func startNext(anchor: Double, reach: Double, finish: @escaping () -> Void) -> Bool {
+        guard let range = ScrubPrefetch.nextRange(
+            index: index, anchor: anchor, reach: reach,
+            chunk: ScrubPrefetch.chunkLength(keyFrameInterval: keyFrameInterval),
+            duration: duration, skipping: attempted
+        ) else { return false }
+        jobs += 1
+        filler.start(
+            ScrubFiller.Job(range: range, keep: max(anchor - reach, 0)...(anchor + reach), existing: index),
+            urgent: true,
+            deliver: { [weak self] in self?.store($0) },
+            finish: { [weak self] ending in
+                guard let self else { return }
+                self.endings.append("\(ending)")
+                if ending == .done { self.attempted += self.index.uncovered(in: range) }
+                finish()
+            }
+        )
+        return true
+    }
+
+    func fillAll(anchor: Double, reach: Double, timeout: Double = 60) {
+        let end = CACurrentMediaTime() + timeout
+        while CACurrentMediaTime() < end, jobs < 60 {
+            var finished = false
+            guard startNext(anchor: anchor, reach: reach, finish: { finished = true }) else { return }
+            spin(timeout: timeout) { finished }
+        }
+    }
+}
+
+// MARK: - 1. 对不对
+
+struct LabFrame {
+    let time: Double
+    let look: LabLook
+}
+
+/// 系统自己解码（AVAssetReader）得到的标准答案。
+func systemFrames(_ asset: AVAsset, _ track: AVAssetTrack, width: Int, height: Int) throws -> [LabFrame] {
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    ])
+    output.alwaysCopiesSampleData = false
+    reader.add(output)
+    guard reader.startReading() else { throw reader.error ?? NSError(domain: "lab", code: 1) }
+    var frames: [LabFrame] = []
+    while let sample = output.copyNextSampleBuffer() {
+        autoreleasepool {
+            guard let buffer = CMSampleBufferGetImageBuffer(sample), let look = LabLook(buffer, width: width, height: height) else { return }
+            frames.append(LabFrame(time: CMSampleBufferGetPresentationTimeStamp(sample).seconds, look: look))
+        }
+    }
+    return frames
+}
+
+/// 压缩着读出来的头几个样本长什么样（时间在哪条时间线上、从哪里开始）。
+func dumpSamples(_ asset: AVAsset, _ track: AVAssetTrack, from start: Double, count: Int) {
+    guard let reader = try? AVAssetReader(asset: asset) else { return }
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+    reader.add(output)
+    reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 90_000), duration: .positiveInfinity)
+    guard reader.startReading() else { print("    读不了：\(String(describing: reader.error))"); return }
+    var line: [String] = []
+    while line.count < count, let sample = output.copyNextSampleBuffer() {
+        let n = CMSampleBufferGetNumSamples(sample)
+        let traits = SampleTraits(sample)
+        var marks = traits.isKey ? "K" : (traits.neededByOthers ? "" : "b")
+        if let raw = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false),
+           let first = (raw as NSArray).firstObject as? NSDictionary, first[kCMSampleAttachmentKey_DoNotDisplay] != nil {
+            marks += "藏"
+        }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+        let out = CMSampleBufferGetOutputPresentationTimeStamp(sample).seconds
+        line.append(String(format: "%.3f", pts) + (abs(pts - out) > 0.0005 ? String(format: "→%.3f", out) : "") + marks + (n == 1 ? "" : "×\(n)"))
+    }
+    reader.cancelReading()
+    print("    从 \(String(format: "%.2f", start)) 秒读：" + line.joined(separator: " "))
+}
+
+var problems = 0
+
+func checkFilm(_ url: URL) {
+    let name = url.deletingPathExtension().lastPathComponent
+    let asset = AVURLAsset(url: url)
+    guard let track = asset.tracks(withMediaType: .video).first else {
+        print("✘ \(name)：打不开")
+        problems += 1
+        return
+    }
+    let size = track.naturalSize
+    var width = Int(size.width), height = Int(size.height)
+    if let format = track.formatDescriptions.first {
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format as! CMFormatDescription)
+        width = Int(dimensions.width)
+        height = Int(dimensions.height)
+    }
+    let duration = asset.duration.seconds
+    let segments = track.segments.map { segment in
+        let map = segment.timeMapping
+        return segment.isEmpty
+            ? String(format: "空 %.3f 秒", map.target.duration.seconds)
+            : String(format: "%.3f→%.3f", map.source.start.seconds, map.target.start.seconds)
+    }.joined(separator: "、")
+    let truth: [LabFrame]
+    do {
+        truth = try systemFrames(asset, track, width: width, height: height)
+    } catch {
+        print("－ \(name)：这台机器自己也解不了（\(error.localizedDescription)），跳过")
+        return
+    }
+    let middle = duration * 0.55
+    let recipe = PicturePacker.Recipe(longEdge: 1280, bytesPerPicture: 48_000, budget: 220 << 20)
+    let shelf = LabShelf(asset: asset, track: track, duration: duration, keyFrameInterval: 5, recipe: recipe)
+    let began = CACurrentMediaTime()
+    shelf.fillAll(anchor: middle, reach: 60)
+    let seconds = CACurrentMediaTime() - began
+
+    // 每张备好的画面：帧号对应的时间要和标准答案一样，画面不能花
+    let unpacker = PictureUnpacker()
+    var wrong: [String] = []
+    var ugly = 0
+    var worst = 0.0
+    var opened = 0
+    var timeOf: [Int: Double] = [:]
+    var lookOf: [Int: LabLook] = [:]
+    for frame in truth where timeOf[frame.look.number] == nil {
+        timeOf[frame.look.number] = frame.time
+        lookOf[frame.look.number] = frame.look
+    }
+    var numberAt: [(time: Double, number: Int)] = []
+    for entry in shelf.index.entries {
+        guard let picture = shelf.pictures[entry.id], let buffer = unpacker.unpack(picture),
+              let look = LabLook(buffer, width: width, height: height)
+        else { continue }
+        opened += 1
+        numberAt.append((entry.time, look.number))
+        if let expected = timeOf[look.number], abs(expected - entry.time) < 0.002 {
+            let difference = lookOf[look.number]!.difference(look)
+            worst = max(worst, difference)
+            if difference > 6 { ugly += 1 }
+        } else {
+            wrong.append(String(format: "%.3f 秒是第 %ld 帧（应在 %@）", entry.time, look.number,
+                                timeOf[look.number].map { String(format: "%.3f", $0) } ?? "没有"))
+        }
+    }
+    // 标准答案里有、我们没备到的（60 帧的片子只存一半，不算）
+    let spacing = truth.count > 1 ? (truth.last!.time - truth.first!.time) / Double(truth.count - 1) : 0.04
+    let expectedCount = spacing < 0.025 ? truth.count / 2 : truth.count
+    let missing = truth.filter { frame in shelf.index.nearest(to: frame.time) == nil }.count
+    let holes = shelf.index.uncovered(in: (truth.first?.time ?? 0)...(truth.last?.time ?? 0))
+
+    // 播放器精确跳过去，停下来的那一帧，要和我们在同一时间备好的是同一帧
+    let item = AVPlayerItem(asset: asset)
+    let video = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    ])
+    item.add(video)
+    let player = AVPlayer(playerItem: item)
+    player.isMuted = true
+    spin(timeout: 10) { item.status != .unknown }
+    var compared = 0
+    var mismatched: [String] = []
+    for step in 1...10 {
+        let target = duration * Double(step) / 11 + 0.013
+        var done = false
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 90_000), toleranceBefore: .zero, toleranceAfter: .zero) { _ in done = true }
+        spin(timeout: 5) { done }
+        var landed: (time: Double, number: Int)?
+        spin(timeout: 1.5) {
+            var display = CMTime.invalid
+            let now = item.currentTime()
+            guard let buffer = video.copyPixelBuffer(forItemTime: now, itemTimeForDisplay: &display),
+                  let look = LabLook(buffer, width: width, height: height), display.isValid,
+                  abs(display.seconds - target) < 0.3
+            else { return false }
+            landed = (display.seconds, look.number)
+            return true
+        }
+        guard let landed, let shown = shelf.index.picture(at: target),
+              let ours = numberAt.first(where: { $0.time == shown.time })
+        else { continue }
+        compared += 1
+        if ours.number != landed.number, spacing >= 0.025 || abs(ours.number - landed.number) > 1 {
+            mismatched.append(String(format: "%.3f 秒：播放器第 %ld 帧（%.3f），备好的第 %ld 帧（%.3f）", target, landed.number, landed.time, ours.number, ours.time))
+        }
+    }
+
+    let bytes = shelf.index.count > 0 ? shelf.index.byteCount / shelf.index.count : 0
+    let enough = shelf.index.count >= expectedCount * 95 / 100
+    let good = wrong.isEmpty && ugly == 0 && missing == 0 && mismatched.isEmpty && enough && opened == shelf.index.count
+    if !good { problems += 1 }
+    print("\(good ? "✔" : "✘") \(name)：\(truth.count) 帧，备了 \(shelf.index.count) 张（该有 \(expectedCount)），"
+        + "时间不对 \(wrong.count)，花 \(ugly)（最多差 \(String(format: "%.1f", worst))），没盖到 \(missing)，"
+        + "和播放器比 \(compared) 处、不同 \(mismatched.count)，一张 \(bytes / 1000) KB，"
+        + "分 \(shelf.jobs) 段、\(String(format: "%.1f", seconds)) 秒，时间线 \(segments)")
+    for text in wrong.prefix(4) { print("    时间不对：" + text) }
+    for text in mismatched.prefix(4) { print("    和播放器不同：" + text) }
+    if !holes.isEmpty { print("    空档：" + holes.prefix(4).map { String(format: "%.2f～%.2f", $0.lowerBound, $0.upperBound) }.joined(separator: "、")) }
+    if !good { print("    每段的结果：" + shelf.endings.joined(separator: " ")) }
+    if !good || ["h264-film", "h264-trimmed", "h264-late-start", "h264-opengop", "hevc-film"].contains(name) {
+        dumpSamples(asset, track, from: 0, count: 8)
+        dumpSamples(asset, track, from: middle, count: 8)
+    }
+}
+
+// MARK: - 2、3 用的 1080p 片子
+
+/// 1920×1080、24 帧、约 10 秒一个关键帧、有 B 帧，画面里有在动的花纹（像真的片子一样不好压）。
+func makeSpeedFilm(_ url: URL, seconds: Int) throws {
+    try? FileManager.default.removeItem(at: url)
+    let width = 1920, height = 1080
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
+        AVVideoCompressionPropertiesKey: [
+            AVVideoAverageBitRateKey: 5_000_000,
+            AVVideoMaxKeyFrameIntervalKey: 250,
+            AVVideoAllowFrameReorderingKey: true,
+        ] as [String: Any],
+    ])
+    input.expectsMediaDataInRealTime = false
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+    ])
+    writer.add(input)
+    guard writer.startWriting() else { throw writer.error ?? NSError(domain: "lab", code: 2) }
+    writer.startSession(atSourceTime: .zero)
+    // 一张大花纹，每帧挪一点再写进去
+    var seed: UInt32 = 12345
+    let side = 2048
+    var texture = [UInt8](repeating: 0, count: side * side)
+    for y in 0..<side {
+        for x in 0..<side {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let wave = 60 * sin(Double(x) / 37) + 50 * cos(Double(y) / 53)
+            texture[y * side + x] = UInt8(min(max(128 + wave + Double(seed >> 27) - 16, 16), 235))
+        }
+    }
+    for frame in 0..<(seconds * 24) {
+        while !input.isReadyForMoreMediaData { usleep(1000) }
+        var created: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &created)
+        guard let buffer = created else { throw NSError(domain: "lab", code: 3) }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let luma = CVPixelBufferGetBaseAddressOfPlane(buffer, 0)!
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        let dx = (frame * 3) % (side - width), dy = (frame * 2) % (side - height)
+        texture.withUnsafeBufferPointer { source in
+            for y in 0..<height {
+                memcpy(luma + y * stride, source.baseAddress! + (y + dy) * side + dx, width)
+            }
+        }
+        let chroma = CVPixelBufferGetBaseAddressOfPlane(buffer, 1)!
+        memset(chroma, Int32(100 + (frame / 24) % 50), CVPixelBufferGetBytesPerRowOfPlane(buffer, 1) * height / 2)
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 24)) else {
+            throw writer.error ?? NSError(domain: "lab", code: 4)
+        }
+    }
+    input.markAsFinished()
+    let finished = DispatchSemaphore(value: 0)
+    writer.finishWriting { finished.signal() }
+    finished.wait()
+    guard writer.status == .completed else { throw writer.error ?? NSError(domain: "lab", code: 5) }
+}
+
+/// 播 `seconds` 秒，数播放器真正换了几张画面、最长多久没换。
+func playback(_ player: AVPlayer, _ output: AVPlayerItemVideoOutput, seconds: Double) -> (frames: Int, longest: Double) {
+    var times = Set<Int>()
+    var last = CACurrentMediaTime()
+    var longest = 0.0
+    let end = last + seconds
+    while CACurrentMediaTime() < end {
+        let now = CACurrentMediaTime()
+        let itemTime = output.itemTime(forHostTime: now)
+        if output.hasNewPixelBuffer(forItemTime: itemTime) {
+            var display = CMTime.invalid
+            if output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: &display) != nil, display.isValid {
+                if times.insert(Int((display.seconds * 24).rounded())).inserted {
+                    if times.count > 1 { longest = max(longest, now - last) }
+                    last = now
+                }
+            }
+        }
+        RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.002))
+    }
+    return (times.count, longest)
+}
+
+func speedAndPlayback(_ url: URL) {
+    let asset = AVURLAsset(url: url)
+    guard let track = asset.tracks(withMediaType: .video).first else { return }
+    let duration = asset.duration.seconds
+    let anchor = duration / 2
+    let size = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.intValue ?? 0
+    print(String(format: "片子：1920×1080、24 帧、%.0f 秒、每秒 %.1f 兆比特", duration, Double(size) * 8 / duration / 1e6))
+
+    for recipe in [
+        PicturePacker.Recipe(longEdge: 1280, bytesPerPicture: 48_000, budget: 220 << 20),
+        PicturePacker.Recipe(longEdge: 960, bytesPerPicture: 28_000, budget: 120 << 20),
+    ] {
+        let shelf = LabShelf(asset: asset, track: track, duration: duration, keyFrameInterval: 10.4, recipe: recipe)
+        let began = CACurrentMediaTime()
+        shelf.fillAll(anchor: anchor, reach: 60, timeout: 120)
+        let seconds = CACurrentMediaTime() - began
+        let count = shelf.index.count
+        let unpacker = PictureUnpacker()
+        var costs: [Double] = []
+        var generator = SystemRandomNumberGenerator()
+        for _ in 0..<150 {
+            guard let entry = shelf.index.entries.randomElement(using: &generator), let picture = shelf.pictures[entry.id] else { continue }
+            let start = CACurrentMediaTime()
+            _ = unpacker.unpack(picture)
+            costs.append(CACurrentMediaTime() - start)
+        }
+        costs.sort()
+        let plain = shelf.pictures.values.contains { if case .plain = $0 { return true } else { return false } }
+        print("长边 \(recipe.longEdge)：备 \(count) 张用了 \(String(format: "%.1f", seconds)) 秒（每秒 \(Int(Double(count) / seconds)) 张），分 \(shelf.jobs) 段，"
+            + "一张 \(count > 0 ? shelf.index.byteCount / count / 1000 : 0) KB、一共 \(shelf.index.byteCount >> 20) MB\(plain ? "（没压缩！）" : "")；"
+            + "拿出来看一张：平均 \(ms(costs.reduce(0, +) / Double(max(costs.count, 1)))) 毫秒，95% 在 \(ms(costs.isEmpty ? 0 : costs[costs.count * 95 / 100])) 毫秒内，最慢 \(ms(costs.last ?? 0))")
+        shelf.filler.release()
+    }
+
+    let item = AVPlayerItem(asset: asset)
+    let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    ])
+    item.add(output)
+    let player = AVPlayer(playerItem: item)
+    player.isMuted = true
+    spin(timeout: 15) { item.status != .unknown }
+    let recipe = PicturePacker.Recipe(longEdge: 1280, bytesPerPicture: 48_000, budget: 220 << 20)
+
+    func seek(_ time: Double) -> Double {
+        var done = false
+        let start = CACurrentMediaTime()
+        player.seek(to: CMTime(seconds: time, preferredTimescale: 90_000), toleranceBefore: .zero, toleranceAfter: .zero) { _ in done = true }
+        spin(timeout: 20) { done }
+        return CACurrentMediaTime() - start
+    }
+
+    // 播放：什么都不做 / 慢慢备 / 全速备（全速只是对照，App 播放中不会这样）
+    for (name, pace) in [("不备画面", ScrubFillPace?.none), ("播放中慢慢备", .gentle), ("全速备（对照）", .full), ("不备画面（再来一次）", nil)] {
+        _ = seek(5)
+        let shelf = LabShelf(asset: asset, track: track, duration: duration, keyFrameInterval: 10.4, recipe: recipe)
+        var running = true
+        if let pace {
+            shelf.filler.setPace(pace)
+            func next() {
+                guard running else { return }
+                _ = shelf.startNext(anchor: player.currentTime().seconds, reach: 60, finish: { next() })
+            }
+            next()
+        }
+        player.play()
+        spin(timeout: 5) { player.timeControlStatus == .playing }
+        _ = playback(player, output, seconds: 0.5)
+        let position = player.currentTime().seconds
+        let result = playback(player, output, seconds: 6)
+        let advanced = player.currentTime().seconds - position
+        running = false
+        shelf.filler.stop()
+        player.pause()
+        let ready = shelf.index.ready(from: player.currentTime().seconds, forward: true, limit: 60)
+        print("播放 6 秒 · \(name)：换了 \(result.frames) 张（该有 \(Int(advanced * 24))），最长 \(ms(result.longest)) 毫秒没换；这段时间备了 \(shelf.index.count) 张，后面连着备好 \(String(format: "%.0f", ready)) 秒")
+        spin(timeout: 1) { ScrubFiller.runningNow == 0 }
+    }
+
+    // 播放器精确跳转：旁边什么都没有 / 正在全速备、跳之前让开 / 正在全速备、不让开（对照）
+    for (name, fills, yields) in [("旁边没有备画面", false, false), ("正在备、跳之前让开", true, true), ("正在备、不让开（对照）", true, false)] {
+        let shelf = LabShelf(asset: asset, track: track, duration: duration, keyFrameInterval: 10.4, recipe: recipe)
+        var running = true
+        if fills {
+            func next() {
+                guard running else { return }
+                _ = shelf.startNext(anchor: anchor, reach: 60, finish: { next() })
+            }
+            next()
+            spin(timeout: 0.6) { false }
+        }
+        var costs: [Double] = []
+        for step in 0..<6 {
+            if fills, yields { shelf.filler.setPace(.paused) }
+            costs.append(seek(12 + Double(step) * 7.7))
+            if fills, yields {
+                shelf.filler.setPace(.full)
+                spin(timeout: 0.25) { false }
+            }
+        }
+        running = false
+        shelf.filler.stop()
+        print("播放器精确跳一次 · \(name)：平均 \(ms(costs.reduce(0, +) / Double(costs.count))) 毫秒，最慢 \(ms(costs.max() ?? 0))")
+        spin(timeout: 1) { ScrubFiller.runningNow == 0 }
+    }
+
+    // 叫停、让开要多久真正停下来
+    let shelf = LabShelf(asset: asset, track: track, duration: duration, keyFrameInterval: 10.4, recipe: recipe)
+    var stops: [Double] = []
+    for _ in 0..<5 {
+        shelf.index = ScrubFrameIndex()
+        _ = shelf.startNext(anchor: anchor, reach: 60, finish: {})
+        spin(timeout: 0.4) { false }
+        let start = CACurrentMediaTime()
+        shelf.filler.stop()
+        spin(timeout: 10) { ScrubFiller.runningNow == 0 }
+        stops.append(CACurrentMediaTime() - start)
+    }
+    print("叫停后多久退出：平均 \(ms(stops.reduce(0, +) / Double(stops.count))) 毫秒，最慢 \(ms(stops.max() ?? 0))；同时最多 \(ScrubFiller.peakRunning) 段在解")
+}
+
+// MARK: - 主程序
+
+let arguments = CommandLine.arguments
+let films = URL(fileURLWithPath: arguments.count > 1 ? arguments[1] : "tools/scrub-lab/films")
+let work = URL(fileURLWithPath: arguments.count > 2 ? arguments[2] : NSTemporaryDirectory())
+try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+
+let speedFilm = work.appendingPathComponent("speed.mp4")
+var speedFilmError: Error?
+let making = DispatchGroup()
+making.enter()
+Thread.detachNewThread {
+    do { try makeSpeedFilm(speedFilm, seconds: 100) } catch { speedFilmError = error }
+    making.leave()
+}
+
+print("==== 1. 画面和时间对不对 ====")
+let urls = ((try? FileManager.default.contentsOfDirectory(at: films, includingPropertiesForKeys: nil)) ?? [])
+    .filter { $0.pathExtension == "mp4" }
+    .sorted { $0.lastPathComponent < $1.lastPathComponent }
+for url in urls { autoreleasepool { checkFilm(url) } }
+if urls.isEmpty { problems += 1; print("✘ 没找到片子") }
+
+print("")
+print("==== 2、3. 快不快、抢不抢（虚拟机上的数字，只用来前后对比）====")
+making.wait()
+if let speedFilmError {
+    print("1080p 片子没生成出来：\(speedFilmError)")
+} else {
+    speedAndPlayback(speedFilm)
+}
+print("")
+print(problems == 0 ? "画面和时间全部对得上" : "有 \(problems) 段片子不对")
+exit(problems == 0 ? 0 : 1)

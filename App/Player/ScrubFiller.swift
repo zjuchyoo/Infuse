@@ -1,0 +1,566 @@
+import AVFoundation
+import CoreMedia
+import CoreVideo
+import Foundation
+import VideoToolbox
+
+/// 在后台把片子的一段解出来、缩小、压缩，交给 ScrubFrameCache 存着（1.4）。
+///
+/// 1.3.7 以前用 AVAssetReader 解码：它自己在里面提前解一批，叫停要等它解完，播放中叫停过 8 秒还没退出；
+/// 每一段都从关键帧重新解起，前面那截白解。现在 AVAssetReader 只负责把文件里压缩着的画面按顺序读出来（不解码，很快），
+/// 解码自己用 VideoToolbox 做：
+/// - 随时能停在两张画面之间：播放器要跳转时马上让开，跳完接着解，不用重来；
+/// - 从关键帧解起、解到下一个关键帧之前，路上解出来的都留下，一段只解一遍；
+/// - 播放中只用四分之一的力气（解一会儿、歇三倍的时间），机器快慢都适用。
+///
+/// 一个串行队列，同一时间最多一段在解（1.3.3：几个后台解码叠在一起会把播放器的跳转拖慢好几倍）。
+/// 这个文件不碰界面，云端 Mac 上的底层试验（tools/scrub-lab）直接编译它来测。
+final class ScrubFiller: @unchecked Sendable {
+    struct Job {
+        /// 要备好的这一段（秒）
+        let range: ClosedRange<Double>
+        /// 这个范围里的画面都留下：从关键帧解起时顺路解出来的，也在里面就留
+        let keep: ClosedRange<Double>
+        /// 已经备好的画面，不重复备
+        let existing: ScrubFrameIndex
+    }
+
+    enum Ending {
+        /// 这一段解完了
+        case done
+        /// 半路被叫停
+        case stopped
+        /// 解不了（文件读不出来、解码器用不了）
+        case failed
+    }
+
+    let packer: PicturePacker
+    private let asset: AVAsset
+    private let track: AVAssetTrack
+    private let queue = DispatchQueue(label: "dev.local.infuse.scrub-fill", qos: .utility)
+    private let decoder = SourceDecoder()
+
+    private let lock = NSLock()
+    private var pace = ScrubFillPace.full
+    private var current: FillGate?
+    /// 自己解码连着失败两次：改用 AVAssetReader 解（慢一点，什么片子都能解）
+    private var failures = 0
+    private var usesSystemDecoder: Bool
+
+    /// 界面测试的探针用：开过几段、现在几段在解、同时最多几段在解。
+    private static let countLock = NSLock()
+    nonisolated(unsafe) private static var running = 0
+    nonisolated(unsafe) private static var peak = 0
+    static var runningNow: Int { counted { running } }
+    static var peakRunning: Int { counted { peak } }
+
+    init(asset: AVAsset, track: AVAssetTrack, packer: PicturePacker) {
+        self.asset = asset
+        self.track = track
+        self.packer = packer
+        // 由几段拼起来的（比如相册里的慢动作视频）：时间换算复杂，交给系统解
+        usesSystemDecoder = !(asset is AVURLAsset)
+    }
+
+    /// 解一段。`deliver`、`finish` 都在主线程调用，`finish` 一定在最后，只调用一次。
+    func start(
+        _ job: Job,
+        urgent: Bool,
+        deliver: @escaping ([TimedPicture]) -> Void,
+        finish: @escaping (Ending) -> Void
+    ) {
+        let gate = FillGate()
+        lock.lock()
+        current?.stop()
+        current = gate
+        gate.set(pace)
+        lock.unlock()
+        let mailbox = PictureMailbox(deliver: deliver)
+        queue.async(qos: urgent ? .userInitiated : .utility, flags: .enforceQoS) { [self] in
+            Self.counted {
+                Self.running += 1
+                Self.peak = max(Self.peak, Self.running)
+            }
+            let ending = run(job, gate: gate, mailbox: mailbox)
+            Self.counted { Self.running -= 1 }
+            DispatchQueue.main.async {
+                mailbox.flush()
+                finish(ending)
+            }
+        }
+    }
+
+    /// 换快慢：让开、慢慢来、全速。
+    func setPace(_ newPace: ScrubFillPace) {
+        lock.lock()
+        pace = newPace
+        let gate = current
+        lock.unlock()
+        gate?.set(newPace)
+    }
+
+    /// 叫停现在这一段（手上解着的几张出来就退出）。
+    func stop() {
+        lock.lock()
+        let gate = current
+        current = nil
+        lock.unlock()
+        gate?.stop()
+    }
+
+    /// 放掉解码器、编码器（切到后台时），下次用时重新建。
+    func release() {
+        stop()
+        queue.async { [self] in
+            decoder.reset()
+            packer.reset()
+        }
+    }
+
+    private static func counted<T>(_ body: () -> T) -> T {
+        countLock.lock()
+        defer { countLock.unlock() }
+        return body()
+    }
+
+    // MARK: - 解一段
+
+    private func run(_ job: Job, gate: FillGate, mailbox: PictureMailbox) -> Ending {
+        guard gate.pass() else { return .stopped }
+        guard !usesSystemDecoder else { return runWithSystemDecoder(job, gate: gate, mailbox: mailbox) }
+        let ending = runWithToolbox(job, gate: gate, mailbox: mailbox)
+        if ending == .failed {
+            decoder.reset()
+            failures += 1
+            if failures >= 2 {
+                usesSystemDecoder = true
+                NSLog("Nyx：自己解码不行，改用系统解码备画面")
+            }
+        } else if ending == .done {
+            failures = 0
+        }
+        return ending
+    }
+
+    private enum Step {
+        case next
+        case end
+        case failed
+    }
+
+    private func runWithToolbox(_ job: Job, gate: FillGate, mailbox: PictureMailbox) -> Ending {
+        guard let reader = try? AVAssetReader(asset: asset) else { return .failed }
+        // outputSettings 为 nil：原样读出压缩着的画面，按解码顺序，从这一段之前最近的关键帧开始
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { return .failed }
+        reader.add(output)
+        // 停在哪里自己决定（下一个关键帧之前），所以不设终点
+        reader.timeRange = CMTimeRange(
+            start: CMTime(seconds: max(job.range.lowerBound, 0), preferredTimescale: 90_000),
+            duration: .positiveInfinity
+        )
+        guard reader.startReading() else { return .failed }
+        defer {
+            if reader.status == .reading {
+                reader.cancelReading()
+            }
+        }
+
+        var planned = job.existing
+        var firstKey: Double?
+        var alreadyThere = 0
+        var rhythm = GentleRhythm()
+        decoder.begin()
+        // 关键帧间隔特别长的片子：最多比要的这一段多解这么久就停
+        let hardEnd = job.range.upperBound + 12
+
+        var ending = Ending.done
+        loop: while true {
+            guard gate.pass() else {
+                ending = .stopped
+                break
+            }
+            let step = autoreleasepool { () -> Step in
+                guard let sample = output.copyNextSampleBuffer() else {
+                    return reader.status == .failed ? .failed : .end
+                }
+                guard CMSampleBufferGetNumSamples(sample) > 0 else { return .next }
+                let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                guard time.isFinite else { return .next }
+                let traits = SampleTraits(sample)
+                if traits.isKey {
+                    // 下一个关键帧已经在这一段后面：前面的都解完了
+                    if firstKey != nil, time >= job.range.upperBound { return .end }
+                    if firstKey == nil { firstKey = time }
+                }
+                // 关键帧之前的、开放式片段开头要靠上一段才能解的：跳过
+                guard let firstKey, time >= firstKey else { return .next }
+                if time > hardEnd { return .end }
+                let wanted = job.keep.contains(time) && planned.insert(time: time, id: 0)
+                if time > job.range.upperBound + 0.5 {
+                    // 已经走进早就备好的地方了，不用再往下解
+                    alreadyThere = wanted ? 0 : alreadyThere + 1
+                    if alreadyThere >= 24 { return .end }
+                }
+                // 不要它、也没有别的画面靠它：不用解
+                if !wanted, !traits.neededByOthers { return .next }
+                let packer = self.packer
+                let ok = decoder.decode(sample, wanted: wanted) { buffer in
+                    guard let buffer else { return }
+                    packer.pack(buffer) { picture in
+                        if let picture {
+                            mailbox.add(TimedPicture(time: time, picture: picture))
+                        }
+                    }
+                }
+                return ok ? .next : .failed
+            }
+            switch step {
+            case .next:
+                rhythm.tick(gate: gate, drain: decoder.drain)
+            case .end:
+                break loop
+            case .failed:
+                ending = .failed
+                break loop
+            }
+        }
+        decoder.drain()
+        packer.finish()
+        // 一张都没解出来、全是错误：这个解码器不认识这个片子
+        if ending == .done, decoder.outputs == 0, decoder.errors > 0 {
+            return .failed
+        }
+        return ending
+    }
+
+    /// 退路：让 AVAssetReader 解码（1.3.7 以前的办法）。
+    private func runWithSystemDecoder(_ job: Job, gate: FillGate, mailbox: PictureMailbox) -> Ending {
+        guard let reader = try? AVAssetReader(asset: asset) else { return .failed }
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+        ])
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { return .failed }
+        reader.add(output)
+        reader.timeRange = CMTimeRange(
+            start: CMTime(seconds: max(job.range.lowerBound, 0), preferredTimescale: 600),
+            end: CMTime(seconds: job.range.upperBound + 0.02, preferredTimescale: 600)
+        )
+        guard reader.startReading() else { return .failed }
+        defer {
+            if reader.status == .reading {
+                reader.cancelReading()
+            }
+        }
+        var planned = job.existing
+        var rhythm = GentleRhythm()
+        var ending = Ending.done
+        loop: while true {
+            guard gate.pass() else {
+                ending = .stopped
+                break
+            }
+            let step = autoreleasepool { () -> Step in
+                guard let sample = output.copyNextSampleBuffer() else {
+                    return reader.status == .failed ? .failed : .end
+                }
+                guard let buffer = CMSampleBufferGetImageBuffer(sample) else { return .next }
+                let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                guard time.isFinite, planned.insert(time: time, id: 0) else { return .next }
+                packer.pack(buffer) { picture in
+                    if let picture {
+                        mailbox.add(TimedPicture(time: time, picture: picture))
+                    }
+                }
+                return .next
+            }
+            switch step {
+            case .next:
+                rhythm.tick(gate: gate, drain: {})
+            case .end:
+                break loop
+            case .failed:
+                ending = .failed
+                break loop
+            }
+        }
+        packer.finish()
+        return ending
+    }
+}
+
+// MARK: - 自己解码
+
+/// 用 VideoToolbox 解片子里压缩着的画面。只在 ScrubFiller 的队列里用；解好的画面在系统的线程里交回来。
+private final class SourceDecoder: @unchecked Sendable {
+    private var session: VTDecompressionSession?
+    private var format: CMFormatDescription?
+
+    /// 正在解、还没交回来的有几张。原尺寸的画面很大（4K 一张十几 MB），不能放太多。
+    private let condition = NSCondition()
+    private var inFlight = 0
+    private var capacity = 6
+    private(set) var outputs = 0
+    private(set) var errors = 0
+
+    deinit {
+        reset()
+    }
+
+    /// 开始解新的一段：计数清零。
+    func begin() {
+        condition.lock()
+        outputs = 0
+        errors = 0
+        condition.unlock()
+    }
+
+    func reset() {
+        if let session {
+            VTDecompressionSessionWaitForAsynchronousFrames(session)
+            VTDecompressionSessionInvalidate(session)
+        }
+        session = nil
+        format = nil
+    }
+
+    /// 等手上的都解完。
+    func drain() {
+        if let session {
+            VTDecompressionSessionWaitForAsynchronousFrames(session)
+        }
+    }
+
+    /// 解一张。`wanted` 为 false：只是后面的画面要参考它，不用交出来。返回 false：解码器用不了。
+    func decode(_ sample: CMSampleBuffer, wanted: Bool, output: @escaping (CVPixelBuffer?) -> Void) -> Bool {
+        guard let session = session(for: sample) else { return false }
+        enter()
+        var flags: VTDecodeFrameFlags = [._EnableAsynchronousDecompression]
+        if !wanted {
+            flags.insert(._DoNotOutputFrame)
+        }
+        let ticket = Ticket()
+        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: flags, infoFlagsOut: nil) { [self] status, _, image, _, _ in
+            if wanted {
+                output(status == noErr ? image : nil)
+            }
+            if ticket.use() {
+                leave(status: status, produced: image != nil)
+            }
+        }
+        if status != noErr {
+            if ticket.use() {
+                leave(status: status, produced: false)
+            }
+            // 解码器整个失效了（切过后台、系统的媒体服务重启）；其他错误多半是这一张坏了，跳过就行
+            return status != kVTInvalidSessionErr && status != kVTVideoDecoderMalfunctionErr
+        }
+        return true
+    }
+
+    private func session(for sample: CMSampleBuffer) -> VTDecompressionSession? {
+        guard let wanted = CMSampleBufferGetFormatDescription(sample) else { return session }
+        if let session, let format {
+            if CFEqual(format, wanted) { return session }
+            if VTDecompressionSessionCanAcceptFormatDescription(session, formatDescription: wanted) {
+                self.format = wanted
+                return session
+            }
+        }
+        reset()
+        let attributes: [CFString: Any] = [
+            // 10 位的 HDR 片子就按 10 位交出来，缩小时一次转好，省一道工
+            kCVPixelBufferPixelFormatTypeKey: [
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
+            ],
+            kCVPixelBufferIOSurfacePropertiesKey: [String: Any](),
+        ]
+        var created: VTDecompressionSession?
+        let status = VTDecompressionSessionCreate(
+            allocator: nil,
+            formatDescription: wanted,
+            decoderSpecification: nil,
+            imageBufferAttributes: attributes as CFDictionary,
+            outputCallback: nil,
+            decompressionSessionOut: &created
+        )
+        guard status == noErr, let created else {
+            NSLog("Nyx：备画面用的解码器没建起来（%d）", Int32(status))
+            return nil
+        }
+        // 不是实时任务：让系统把它排在播放后面
+        VTSessionSetProperty(created, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanFalse)
+        let size = CMVideoFormatDescriptionGetDimensions(wanted)
+        let frameBytes = max(Int(size.width) * Int(size.height) * 3, 1) // 按 10 位算，宁多勿少
+        capacity = min(max((64 << 20) / frameBytes, 2), 6)
+        session = created
+        format = wanted
+        return created
+    }
+
+    private func enter() {
+        condition.lock()
+        while inFlight >= capacity {
+            // 万一系统漏交了一张，最多等 2 秒，不会一直卡住
+            if !condition.wait(until: Date(timeIntervalSinceNow: 2)) {
+                inFlight = 0
+            }
+        }
+        inFlight += 1
+        condition.unlock()
+    }
+
+    private func leave(status: OSStatus, produced: Bool) {
+        condition.lock()
+        inFlight = max(inFlight - 1, 0)
+        if status != noErr {
+            errors += 1
+        } else if produced {
+            outputs += 1
+        }
+        condition.signal()
+        condition.unlock()
+    }
+
+    /// 一张画面只算一次「解完了」（出错时系统可能既返回错误又交一次）。
+    private final class Ticket: @unchecked Sendable {
+        private let lock = NSLock()
+        private var used = false
+
+        func use() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if used { return false }
+            used = true
+            return true
+        }
+    }
+}
+
+/// 压缩着的一张画面：是不是关键帧、有没有别的画面要参考它。
+struct SampleTraits {
+    let isKey: Bool
+    let neededByOthers: Bool
+
+    init(_ sample: CMSampleBuffer) {
+        guard let raw = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false),
+              let first = (raw as NSArray).firstObject as? NSDictionary
+        else {
+            isKey = true
+            neededByOthers = true
+            return
+        }
+        isKey = !((first.object(forKey: kCMSampleAttachmentKey_NotSync) as? Bool) ?? false)
+        neededByOthers = (first.object(forKey: kCMSampleAttachmentKey_IsDependedOnByOthers) as? Bool) ?? true
+    }
+}
+
+// MARK: - 快慢、收发
+
+/// 后台解码的闸门：主线程随时能让它停下、让开、放慢。
+private final class FillGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var pace = ScrubFillPace.full
+    private var stopped = false
+
+    func set(_ newPace: ScrubFillPace) {
+        condition.lock()
+        pace = newPace
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    func stop() {
+        condition.lock()
+        stopped = true
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    /// 可以往下解返回 true；要让开时在这里等着；被叫停返回 false。
+    func pass() -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        while pace == .paused, !stopped {
+            condition.wait()
+        }
+        return !stopped
+    }
+
+    var isGentle: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return pace == .gentle
+    }
+
+    /// 歇一会儿；被叫停或者换了快慢，马上醒。
+    func rest(_ seconds: Double) {
+        let end = Date(timeIntervalSinceNow: seconds)
+        condition.lock()
+        defer { condition.unlock() }
+        while pace == .gentle, !stopped, condition.wait(until: end) {}
+    }
+}
+
+/// 播放中的节奏：解 4 张，量量花了多久，再歇三倍的时间。快的机器一眨眼就解完，慢的机器也不会把播放挤卡。
+private struct GentleRhythm {
+    private static let batch = 4
+    private var count = 0
+    private var began = DispatchTime.now().uptimeNanoseconds
+
+    mutating func tick(gate: FillGate, drain: () -> Void) {
+        guard gate.isGentle else {
+            count = 0
+            began = DispatchTime.now().uptimeNanoseconds
+            return
+        }
+        count += 1
+        guard count >= Self.batch else { return }
+        drain()
+        let busy = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e9
+        gate.rest(min(busy * 3, 0.5))
+        count = 0
+        began = DispatchTime.now().uptimeNanoseconds
+    }
+}
+
+/// 把后台做好的画面攒一攒再送到主线程：主线程忙时自动攒多几张，不会一张一张地打断它。
+private final class PictureMailbox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [TimedPicture] = []
+    private var scheduled = false
+    private let deliver: ([TimedPicture]) -> Void
+
+    init(deliver: @escaping ([TimedPicture]) -> Void) {
+        self.deliver = deliver
+    }
+
+    func add(_ picture: TimedPicture) {
+        lock.lock()
+        waiting.append(picture)
+        let first = !scheduled
+        scheduled = true
+        lock.unlock()
+        if first {
+            DispatchQueue.main.async { [self] in flush() }
+        }
+    }
+
+    /// 在主线程调用。
+    func flush() {
+        lock.lock()
+        let batch = waiting
+        waiting.removeAll()
+        scheduled = false
+        lock.unlock()
+        if !batch.isEmpty {
+            deliver(batch)
+        }
+    }
+}
