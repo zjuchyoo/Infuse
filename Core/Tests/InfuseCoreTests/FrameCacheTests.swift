@@ -289,6 +289,16 @@ final class FrameCacheTests: XCTestCase {
         XCTAssertFalse(ScrubPrefetch.shouldSwitch(from: old, to: 42...50, anchor: 42), "正在备的就是手指下的")
     }
 
+    /// 播放着往前走，刚走过正在备的这一段：10 秒一个关键帧的片子，走过 10 秒以上才换到前面去备。
+    func testKeepsGoingWhenPlaybackJustPassedTheSegment() {
+        let current = 20.0...30.0
+        let slack = ScrubPrefetch.slackWhilePlaying(keyFrameInterval: 10)
+        XCTAssertFalse(ScrubPrefetch.shouldSwitch(from: current, to: 36...46, anchor: 36, slack: slack))
+        XCTAssertTrue(ScrubPrefetch.shouldSwitch(from: current, to: 41...51, anchor: 41, slack: slack))
+        // 关键帧很密的片子：换一段几乎不用重解，走过 3 秒就换
+        XCTAssertEqual(ScrubPrefetch.slackWhilePlaying(keyFrameInterval: 0.5), 3)
+    }
+
     func testPrefetchClampsToVideoAndSkipsTriedParts() {
         let index = ScrubFrameIndex()
         // 片头、片尾：不会备到视频外面去

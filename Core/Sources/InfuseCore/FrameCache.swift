@@ -367,9 +367,17 @@ enum ScrubPrefetch {
     }
 
     /// 正在备 `current` 时，要不要放下它、先去备 `nearest`（现在离手指最近的空档）。
-    /// 一下跳到别处以后，手指旁边的更要紧，不能等原来那一段备完。差不到 3 秒就不换：半路停下，从关键帧解过来的那一截就白解了。
-    static func shouldSwitch(from current: ClosedRange<Double>, to nearest: ClosedRange<Double>, anchor: Double) -> Bool {
-        distance(from: anchor, to: nearest) + 3 < distance(from: anchor, to: current)
+    /// 一下跳到别处以后，手指旁边的更要紧，不能等原来那一段备完。差不到 `slack` 秒就不换：半路停下，从关键帧解过来的那一截就白解了。
+    static func shouldSwitch(
+        from current: ClosedRange<Double>, to nearest: ClosedRange<Double>, anchor: Double, slack: Double = 3
+    ) -> Bool {
+        distance(from: anchor, to: nearest) + slack < distance(from: anchor, to: current)
+    }
+
+    /// 只是播放着往前走、刚走过正在备的这一段：不到一个关键帧间隔就接着解。
+    /// 换一段也要从前一个关键帧重新解起，解的还是同一截，只会更慢。
+    static func slackWhilePlaying(keyFrameInterval: Double) -> Double {
+        max(keyFrameInterval, 3)
     }
 
     /// 现在该用多大力气备画面。

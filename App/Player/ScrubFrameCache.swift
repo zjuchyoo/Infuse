@@ -251,7 +251,7 @@ final class ScrubFrameCache {
         // 离上次安排走了半秒才重新看一眼，平时不费力气。正在备的时候也要看：那一段可能已经播过去了；
         // 也可能因为跟不上正停着，到时间该再试了
         if abs(position - lastPlanned) >= 0.5 {
-            plan()
+            plan(slack: ScrubPrefetch.slackWhilePlaying(keyFrameInterval: keyFrameInterval))
         }
     }
 
@@ -562,7 +562,8 @@ final class ScrubFrameCache {
         return pace
     }
 
-    private func plan() {
+    /// `slack`：手指旁边没备好的，要比正在备的近这么多秒，才放下正在备的（见 ScrubPrefetch.shouldSwitch）。
+    private func plan(slack: Double = 3) {
         guard let filler, isWarmedUp else { return }
         guard canShow, failures < 4 else {
             stopJob()
@@ -571,7 +572,7 @@ final class ScrubFrameCache {
         lastPlanned = anchor
         let pace = updatePace()
         if let job {
-            if !job.stopping, isUseless(job) { stopJob() }
+            if !job.stopping, isUseless(job, slack: slack) { stopJob() }
             return
         }
         guard pace != .paused, let range = nextRange() else { return }
@@ -619,10 +620,10 @@ final class ScrubFrameCache {
     }
 
     /// 正在备的这一段先放下：离手指太远了；或者手指已经停在别处，手指旁边还没备好。
-    private func isUseless(_ job: Job) -> Bool {
+    private func isUseless(_ job: Job, slack: Double) -> Bool {
         if ScrubPrefetch.distance(from: anchor, to: job.range) > reach + 10 { return true }
         guard !fingerMoving, let nearest = nextRange() else { return false }
-        return ScrubPrefetch.shouldSwitch(from: job.range, to: nearest, anchor: anchor)
+        return ScrubPrefetch.shouldSwitch(from: job.range, to: nearest, anchor: anchor, slack: slack)
     }
 
     /// 叫停正在备的一段。它真正退出后（`jobFinished`）再开下一段，同一时间最多一段在解。
