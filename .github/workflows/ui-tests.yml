@@ -181,7 +181,7 @@ jobs:
             [ "$load" -ge 30 ] || break
             sleep 10
           done
-          echo "电脑现在排队的活：$load（$(date +%T)）。最忙的几个："
+          echo "电脑现在排队的活：${load}（$(date +%T)）。最忙的几个："
           ps -Ao pcpu,comm -r | head -8 | sed 's|/.*/||' || true
           grep -aE -A1 "AttachmentLifetime|ScreenCaptureFormat" build/Build/Products/*.xctestrun | head -12 || true
 
@@ -220,7 +220,7 @@ jobs:
               -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 300 \
               "${only[@]}" 2>&1) | tee -a "$RESULTS/compare.log" \
               | grep --line-buffered -E "Test Case.*(passed|failed)|error:|探针" \
-              | while IFS= read -r line; do echo "$(date +%T) 【$name】$line"; done
+              | while IFS= read -r line; do echo "$(date +%T) 【${name}】$line"; done
           }
           # 卡住时记下 App 和模拟器各卡在哪
           tools/watch-hang.sh "$RESULTS/compare.log" &
