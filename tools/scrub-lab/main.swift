@@ -99,8 +99,9 @@ final class LabShelf {
     var endings: [String] = []
     private var nextID = 0
 
-    init(asset: AVAsset, track: AVAssetTrack, duration: Double, keyFrameInterval: Double, recipe: PicturePacker.Recipe) {
-        filler = ScrubFiller(asset: asset, track: track, packer: PicturePacker(recipe: recipe))
+    /// 这台虚拟机没有编码芯片，按 App 的规则（.automatic）会改存没压缩的小图，所以平时专门测压缩的。
+    init(asset: AVAsset, track: AVAssetTrack, duration: Double, keyFrameInterval: Double, recipe: PicturePacker.Recipe, mode: PicturePacker.Mode = .packed) {
+        filler = ScrubFiller(asset: asset, track: track, packer: PicturePacker(recipe: recipe, mode: mode))
         self.duration = duration
         self.keyFrameInterval = keyFrameInterval
         if track.nominalFrameRate > 1 { index.frameDuration = 1 / Double(track.nominalFrameRate) }
@@ -120,6 +121,11 @@ final class LabShelf {
         for item in batch where index.insert(time: item.time, id: nextID, bytes: item.picture.byteCount) {
             pictures[nextID] = item.picture
             nextID += 1
+        }
+        // 和 App 里的 ScrubFrameCache.store 一样
+        if filler.packer.usesPlainPictures, index.spacing < 1.0 / 15 {
+            index.spacing = 1.0 / 15
+            attempted.removeAll()
         }
     }
 
@@ -395,7 +401,7 @@ func huntMissing(_ asset: AVAsset, _ track: AVAssetTrack) {
         output.alwaysCopiesSampleData = true
         reader.add(output)
         guard reader.startReading() else { return }
-        let packer = PicturePacker(recipe: PicturePacker.Recipe(longEdge: 1280, bytesPerPicture: 48_000, budget: 1))
+        let packer = PicturePacker(recipe: PicturePacker.Recipe(longEdge: 1280, bytesPerPicture: 48_000, budget: 1), mode: .packed)
         let lock = NSLock()
         var session: VTDecompressionSession?
         var total = 0, images = 0, packed = 0
@@ -751,6 +757,20 @@ func speedAndPlayback(_ url: URL) {
         shelf.filler.release()
     }
 
+    // 压缩太慢的机器自动改存没压缩的小图：这台虚拟机没有编码芯片，应该会改
+    do {
+        let recipe = PicturePacker.Recipe(longEdge: 1280, bytesPerPicture: 48_000, budget: 220 << 20)
+        let shelf = LabShelf(asset: asset, track: track, duration: duration, keyFrameInterval: 10.4, recipe: recipe, mode: .automatic)
+        let began = CACurrentMediaTime()
+        shelf.fillAll(anchor: anchor, reach: 12, timeout: 60)
+        let seconds = CACurrentMediaTime() - began
+        let plain = shelf.pictures.values.filter { if case .plain = $0 { return true } else { return false } }.count
+        let holes = shelf.index.uncovered(in: (anchor - 12)...(anchor + 12)).count
+        print("自动改存没压缩的：试压一张 \(ms(shelf.filler.packer.measuredCost ?? 0)) 毫秒，\(shelf.filler.packer.usesPlainPictures ? "改了" : "没改")；"
+            + "备 \(shelf.index.count) 张用了 \(String(format: "%.1f", seconds)) 秒，其中没压缩的 \(plain) 张，没盖到的空档 \(holes) 处")
+        shelf.filler.release()
+    }
+
     let item = AVPlayerItem(asset: asset)
     let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -884,7 +904,7 @@ func compareSharpness() {
         let mean = max(Double(sum) / Double(width * height), 0.0001)
         return 10 * log10(255 * 255 / mean)
     }
-    let packer = PicturePacker(recipe: PicturePacker.Recipe(longEdge: 1280, bytesPerPicture: 48_000, budget: 1))
+    let packer = PicturePacker(recipe: PicturePacker.Recipe(longEdge: 1280, bytesPerPicture: 48_000, budget: 1), mode: .packed)
     let unpacker = PictureUnpacker()
     var old: [Double] = [], new: [Double] = [], bytes: [Int] = []
     // 每张照片切几块不同的地方，按 1080p 的样子摆好；同一块连着压几张，让编码器稳下来，和真的片子一样

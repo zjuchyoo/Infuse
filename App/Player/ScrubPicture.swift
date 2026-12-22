@@ -114,31 +114,48 @@ final class PicturePacker: @unchecked Sendable {
     private var poolSize = (width: 0, height: 0)
     private var ticks: Int64 = 0
 
-    /// 正在压缩、还没交回来的有几张：解码比压缩快时要等一等，不然小图越积越多，占很多内存
-    private static let maxInFlight = 8
-    private let flightCondition = NSCondition()
-    private var inFlight = 0
-    private var nudgeCount = 0
-    /// 等编码器交画面等太久、只好催一下的次数（正常是 0）。
-    var nudges: Int {
-        flightCondition.lock()
-        defer { flightCondition.unlock() }
-        return nudgeCount
+    /// 编码器喜欢攒够十几张才一起交（底层试验里量到的），不催就一直等下去，所以每 8 张收一次。
+    /// 这也管住了内存：解码比压缩快时，小图不会越积越多。
+    private static let batch = 8
+    private var handedIn = 0
+
+    /// 压缩划不划算：手机有专门的编码芯片，一张几毫秒。
+    /// 全靠 CPU 硬算的机器（云端的模拟器）一张要几十毫秒，会把播放和拖动一起拖慢，还不如像 1.3.7 那样存没压缩的小图。
+    private static let slowestWorthwhile = 0.02
+    enum Mode {
+        /// 先试压几张：够快就压缩，太慢就存没压缩的小图
+        case automatic
+        /// 只存压缩的 / 只存没压缩的（底层试验、界面测试专门测其中一种时用）
+        case packed
+        case plain
     }
+    private let mode: Mode
+    private var speedKnown = false
+    private var slowTrials = 0
+    private var picturesUntilTrial = 0
 
     /// 失败次数单独一把锁：压缩好的画面在系统的线程里交回来，那时 `lock` 可能正被占着
     private let failureLock = NSLock()
     private var failures = 0
     private var givenUp = false
-    /// 压缩连着失败几次：改存没压缩的小图。
+    private var trialResult: Double?
+    /// 试压一张实测要多久（秒），还没试过是 nil。
+    var measuredCost: Double? {
+        failureLock.lock()
+        defer { failureLock.unlock() }
+        return trialResult
+    }
+    /// 压缩连着失败几次、或者太慢：改存没压缩的小图。
     var usesPlainPictures: Bool {
         failureLock.lock()
         defer { failureLock.unlock() }
         return givenUp
     }
 
-    init(recipe: Recipe) {
+    init(recipe: Recipe, mode: Mode = .automatic) {
         self.recipe = recipe
+        self.mode = mode
+        givenUp = mode == .plain
         VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transfer)
     }
 
@@ -150,80 +167,113 @@ final class PicturePacker: @unchecked Sendable {
     }
 
     /// 缩小并压缩一张。返回时已经不再用 `source`；压缩在后台做，做好后在任意线程调用一次 `done`（失败是 nil）。
+    /// 编码器可能攒着不交：最后几张、或者马上要用时，接着调 `finish()`。
     func pack(_ source: CVPixelBuffer, done: @escaping (ScrubPicture?) -> Void) {
         lock.lock()
         defer { lock.unlock() }
         let look = PictureLook(of: source)
-        let usesPlainPictures = self.usesPlainPictures
-        let longEdge = usesPlainPictures ? Self.plainLongEdge : recipe.longEdge
-        guard let small = shrink(source, longEdge: longEdge) else {
-            done(nil)
-            return
+        if !usesPlainPictures {
+            guard let small = shrink(source, longEdge: recipe.longEdge, look: look) else {
+                done(nil)
+                return
+            }
+            guard let encoder = makeEncoder(width: CVPixelBufferGetWidth(small), height: CVPixelBufferGetHeight(small), look: look) else {
+                encoderFailed()
+                done(nil)
+                return
+            }
+            if isWorthwhile(encoder, small) {
+                compress(small, with: encoder, look: look, done: done)
+                return
+            }
         }
-        look.apply(to: small)
-        guard !usesPlainPictures else {
-            done(.plain(small))
-            return
-        }
-        guard let encoder = makeEncoder(width: CVPixelBufferGetWidth(small), height: CVPixelBufferGetHeight(small), look: look) else {
-            encoderFailed()
-            done(nil)
-            return
-        }
-        ticks += 1
-        takeOff(encoder)
+        done(shrink(source, longEdge: Self.plainLongEdge, look: look).map { .plain($0) })
+    }
+
+    private func compress(_ small: CVPixelBuffer, with encoder: VTCompressionSession, look: PictureLook, done: @escaping (ScrubPicture?) -> Void) {
         let ticket = Ticket()
-        let status = VTCompressionSessionEncodeFrame(
+        let status = encode(small, with: encoder) { [weak self] status, sample in
+            guard ticket.use() else { return }
+            let picture = status == noErr ? sample.flatMap { Self.picture(from: $0, look: look) } : nil
+            self?.count(success: picture != nil)
+            done(picture)
+        }
+        if status != noErr {
+            // 切到后台、系统的媒体服务重启后，编码器会失效：扔掉，下一张重新建
+            if ticket.use() {
+                encoderFailed()
+                done(nil)
+            }
+            return
+        }
+        handedIn += 1
+        if handedIn >= Self.batch {
+            collect(from: encoder)
+        }
+    }
+
+    private func encode(_ picture: CVPixelBuffer, with encoder: VTCompressionSession, output: @escaping (OSStatus, CMSampleBuffer?) -> Void) -> OSStatus {
+        ticks += 1
+        return VTCompressionSessionEncodeFrame(
             encoder,
-            imageBuffer: small,
+            imageBuffer: picture,
             presentationTimeStamp: CMTime(value: ticks, timescale: 30),
             duration: CMTime(value: 1, timescale: 30),
             frameProperties: [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary,
             infoFlagsOut: nil
-        ) { [weak self] status, _, sample in
-            guard ticket.use() else { return }
-            let picture = status == noErr ? sample.flatMap { Self.picture(from: $0, look: look) } : nil
-            self?.land()
-            self?.count(success: picture != nil)
-            done(picture)
-        }
-        if status != noErr, ticket.use() {
-            // 切到后台、系统的媒体服务重启后，编码器会失效：扔掉，下一张重新建
-            land()
-            encoderFailed()
-            done(nil)
-        }
+        ) { status, _, sample in output(status, sample) }
     }
 
-    private func takeOff(_ encoder: VTCompressionSession) {
-        flightCondition.lock()
-        defer { flightCondition.unlock() }
-        while inFlight >= Self.maxInFlight {
-            if flightCondition.wait(until: Date(timeIntervalSinceNow: 0.3)) { continue }
-            // 有的编码器喜欢攒够一批才交：催它把手上的都交了，不会一直卡住
-            nudgeCount += 1
-            flightCondition.unlock()
-            VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: .invalid)
-            flightCondition.lock()
-            inFlight = 0
+    /// 让编码器把手上的都交出来（返回时都已经交了）。
+    private func collect(from encoder: VTCompressionSession) {
+        handedIn = 0
+        VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: .invalid)
+    }
+
+    /// 试压 4 张，看一张要多久。够快就再也不试；隔一阵试一次，三次都慢才改存没压缩的，免得碰巧那一刻手机忙。
+    private func isWorthwhile(_ encoder: VTCompressionSession, _ picture: CVPixelBuffer) -> Bool {
+        guard mode == .automatic, !speedKnown else { return true }
+        guard picturesUntilTrial == 0 else {
+            picturesUntilTrial -= 1
+            return true
         }
-        inFlight += 1
+        // 压不了的话不算慢：接下来真压的时候会失败，走那边的处理
+        guard let cost = trialCost(encoder, picture) else { return true }
+        failureLock.lock()
+        trialResult = cost
+        failureLock.unlock()
+        if cost <= Self.slowestWorthwhile {
+            speedKnown = true
+            return true
+        }
+        slowTrials += 1
+        picturesUntilTrial = 8
+        guard slowTrials >= 3 else { return true }
+        NSLog("Nyx：这台机器压缩一张要 %.0f 毫秒，太慢，改存没压缩的小图", cost * 1000)
+        giveUp()
+        return false
     }
 
-    private func land() {
-        flightCondition.lock()
-        inFlight = max(inFlight - 1, 0)
-        flightCondition.signal()
-        flightCondition.unlock()
+    /// 一张要压多久（秒）；压不了返回 nil。
+    private func trialCost(_ encoder: VTCompressionSession, _ picture: CVPixelBuffer) -> Double? {
+        collect(from: encoder)
+        // 第一张要热身，不算
+        guard encode(picture, with: encoder, output: { _, _ in }) == noErr else { return nil }
+        collect(from: encoder)
+        let began = DispatchTime.now().uptimeNanoseconds
+        for _ in 0..<4 {
+            guard encode(picture, with: encoder, output: { _, _ in }) == noErr else { return nil }
+        }
+        collect(from: encoder)
+        return Double(DispatchTime.now().uptimeNanoseconds - began) / 1e9 / 4
     }
 
-    /// 等手上的都压缩完。
+    /// 等手上的都压缩完、交出来。
     func finish() {
         lock.lock()
-        let encoder = self.encoder
-        lock.unlock()
-        if let encoder {
-            VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: .invalid)
+        defer { lock.unlock() }
+        if let encoder, handedIn > 0 {
+            collect(from: encoder)
         }
     }
 
@@ -253,7 +303,14 @@ final class PicturePacker: @unchecked Sendable {
         failureLock.unlock()
     }
 
+    private func giveUp() {
+        failureLock.lock()
+        givenUp = true
+        failureLock.unlock()
+    }
+
     private func invalidate() {
+        handedIn = 0
         if let encoder {
             VTCompressionSessionInvalidate(encoder)
         }
@@ -270,7 +327,7 @@ final class PicturePacker: @unchecked Sendable {
         )
     }
 
-    private func shrink(_ source: CVPixelBuffer, longEdge: Int) -> CVPixelBuffer? {
+    private func shrink(_ source: CVPixelBuffer, longEdge: Int, look: PictureLook) -> CVPixelBuffer? {
         guard let transfer else { return nil }
         let size = Self.targetSize(
             width: CVPixelBufferGetWidth(source), height: CVPixelBufferGetHeight(source), longEdge: longEdge
@@ -292,6 +349,7 @@ final class PicturePacker: @unchecked Sendable {
         // 颜色信息先跟原画面一样，缩小时就不会顺手换算颜色
         CVBufferPropagateAttachments(source, small)
         guard VTPixelTransferSessionTransferImage(transfer, from: source, to: small) == noErr else { return nil }
+        look.apply(to: small)
         return small
     }
 

@@ -54,8 +54,8 @@ final class ScrubFiller: @unchecked Sendable {
     nonisolated(unsafe) private static var peak = 0
     static var runningNow: Int { counted { running } }
     static var peakRunning: Int { counted { peak } }
-    /// 等系统交画面等太久、只好催一下的次数（正常是 0，底层试验里看）。
-    var nudges: Int { decoder.nudges + packer.nudges }
+    /// 等解码器交画面等太久、只好催一下的次数（正常是 0，底层试验里看）。
+    var nudges: Int { decoder.nudges }
 
     init(asset: AVAsset, track: AVAssetTrack, packer: PicturePacker) {
         self.asset = asset
@@ -232,6 +232,20 @@ final class ScrubFiller: @unchecked Sendable {
         decoder.begin()
         // 关键帧间隔特别长的片子：最多比要的这一段多解这么久就停
         let hardEnd = job.range.upperBound + 12
+        // 解码器在它自己的线程里交画面。不在那里缩小、压缩（会把它堵住），都拿回这个队列里做
+        func pack(_ frames: [SourceDecoder.Frame]) {
+            for frame in frames {
+                packer.pack(frame.buffer) { picture in
+                    if let picture {
+                        mailbox.add(TimedPicture(time: frame.time, picture: picture))
+                    }
+                }
+            }
+        }
+        func collect() {
+            pack(decoder.finish())
+            packer.finish()
+        }
 
         var ending = Ending.done
         loop: while true {
@@ -240,6 +254,7 @@ final class ScrubFiller: @unchecked Sendable {
                 break
             }
             let step = autoreleasepool { () -> Step in
+                pack(decoder.makeRoom(gentle: gate.isGentle))
                 guard let sample = source.output.copyNextSampleBuffer() else {
                     return source.reader.status == .failed ? .failed : .end
                 }
@@ -269,20 +284,11 @@ final class ScrubFiller: @unchecked Sendable {
                 }
                 // 不要它、也没有别的画面靠它：不用解
                 if !wanted, !traits.neededByOthers { return .next }
-                let packer = self.packer
-                let ok = decoder.decode(sample, wanted: wanted, gentle: gate.isGentle) { buffer in
-                    guard let buffer else { return }
-                    packer.pack(buffer) { picture in
-                        if let picture {
-                            mailbox.add(TimedPicture(time: time, picture: picture))
-                        }
-                    }
-                }
-                return ok ? .next : .failed
+                return decoder.decode(sample, time: time, wanted: wanted) ? .next : .failed
             }
             switch step {
             case .next:
-                rhythm.tick(gate: gate, drain: decoder.drain)
+                rhythm.tick(gate: gate, collect: collect)
             case .end:
                 break loop
             case .failed:
@@ -290,8 +296,7 @@ final class ScrubFiller: @unchecked Sendable {
                 break loop
             }
         }
-        decoder.drain()
-        packer.finish()
+        autoreleasepool { collect() }
         // 一张都没解出来、全是错误：这个解码器不认识这个片子
         if ending == .done, decoder.outputs == 0, decoder.errors > 0 {
             return .failed
@@ -343,7 +348,7 @@ final class ScrubFiller: @unchecked Sendable {
             }
             switch step {
             case .next:
-                rhythm.tick(gate: gate, drain: {})
+                rhythm.tick(gate: gate, collect: packer.finish)
             case .end:
                 break loop
             case .failed:
@@ -358,14 +363,23 @@ final class ScrubFiller: @unchecked Sendable {
 
 // MARK: - 自己解码
 
-/// 用 VideoToolbox 解片子里压缩着的画面。只在 ScrubFiller 的队列里用；解好的画面在系统的线程里交回来。
+/// 用 VideoToolbox 解片子里压缩着的画面。只在 ScrubFiller 的队列里用；
+/// 解好的画面系统在它自己的线程里交回来，先放在这里，等 ScrubFiller 来拿。
 private final class SourceDecoder: @unchecked Sendable {
+    struct Frame: @unchecked Sendable {
+        let time: Double
+        let buffer: CVPixelBuffer
+    }
+
     private var session: VTDecompressionSession?
     private var format: CMFormatDescription?
 
-    /// 正在解、还没交回来的有几张。原尺寸的画面很大（4K 一张十几 MB），不能放太多。
     private let condition = NSCondition()
+    /// 正在解、还没交回来的有几张
     private var inFlight = 0
+    /// 解好了、还没被拿走的
+    private var ready: [Frame] = []
+    /// 手上最多放几张（正在解的加上没拿走的）。原尺寸的画面很大（4K 一张十几 MB），不能放太多。
     private var capacity = 6
     private(set) var outputs = 0
     private(set) var errors = 0
@@ -385,51 +399,104 @@ private final class SourceDecoder: @unchecked Sendable {
         condition.lock()
         outputs = 0
         errors = 0
+        ready.removeAll()
         condition.unlock()
     }
 
     func reset() {
+        dropSession()
+        condition.lock()
+        ready.removeAll()
+        condition.unlock()
+    }
+
+    /// 放掉解码器；已经解好、还没被拿走的画面留着。
+    private func dropSession() {
         if let session {
             VTDecompressionSessionWaitForAsynchronousFrames(session)
             VTDecompressionSessionInvalidate(session)
         }
         session = nil
         format = nil
+        condition.lock()
+        inFlight = 0
+        condition.unlock()
     }
 
-    /// 等手上的都解完。
-    func drain() {
+    /// 腾出位置再解一张：交出已经解好的；手上还是满的，就等到有一张解好。
+    /// `gentle`：手上最多放两张，播放器、换图要用解码器时不用排长队。
+    func makeRoom(gentle: Bool) -> [Frame] {
+        condition.lock()
+        defer { condition.unlock() }
+        let limit = gentle ? 2 : capacity
+        while ready.isEmpty, inFlight >= limit {
+            if condition.wait(until: Date(timeIntervalSinceNow: 0.5)) { continue }
+            // 半秒一张都没交出来：催它把手上的都交了，不会一直卡住
+            nudgeCount += 1
+            guard let session else { break }
+            condition.unlock()
+            VTDecompressionSessionWaitForAsynchronousFrames(session)
+            condition.lock()
+            inFlight = 0
+        }
+        return takeReady()
+    }
+
+    /// 等手上的都解完，全部交出来。
+    func finish() -> [Frame] {
         if let session {
             VTDecompressionSessionWaitForAsynchronousFrames(session)
         }
+        condition.lock()
+        defer { condition.unlock() }
+        inFlight = 0
+        return takeReady()
+    }
+
+    private func takeReady() -> [Frame] {
+        let frames = ready
+        ready.removeAll(keepingCapacity: true)
+        return frames
     }
 
     /// 解一张。`wanted` 为 false：只是后面的画面要参考它，不用交出来。返回 false：解码器用不了。
-    /// `gentle`：手上最多放两张，播放器、换图要用解码器时不用排长队。
-    func decode(_ sample: CMSampleBuffer, wanted: Bool, gentle: Bool, output: @escaping (CVPixelBuffer?) -> Void) -> Bool {
+    func decode(_ sample: CMSampleBuffer, time: Double, wanted: Bool) -> Bool {
         guard let session = session(for: sample) else { return false }
-        enter(limit: gentle ? 2 : capacity, session: session)
+        condition.lock()
+        inFlight += 1
+        condition.unlock()
         var flags: VTDecodeFrameFlags = [._EnableAsynchronousDecompression]
         if !wanted {
             flags.insert(._DoNotOutputFrame)
         }
         let ticket = Ticket()
         let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: flags, infoFlagsOut: nil) { [self] status, _, image, _, _ in
-            if wanted {
-                output(status == noErr ? image : nil)
-            }
             if ticket.use() {
-                leave(status: status, produced: image != nil)
+                landed(status: status, frame: wanted && status == noErr ? image.map { Frame(time: time, buffer: $0) } : nil)
             }
         }
         if status != noErr {
             if ticket.use() {
-                leave(status: status, produced: false)
+                landed(status: status, frame: nil)
             }
             // 解码器整个失效了（切过后台、系统的媒体服务重启）；其他错误多半是这一张坏了，跳过就行
             return status != kVTInvalidSessionErr && status != kVTVideoDecoderMalfunctionErr
         }
         return true
+    }
+
+    private func landed(status: OSStatus, frame: Frame?) {
+        condition.lock()
+        inFlight = max(inFlight - 1, 0)
+        if status != noErr {
+            errors += 1
+        }
+        if let frame {
+            outputs += 1
+            ready.append(frame)
+        }
+        condition.signal()
+        condition.unlock()
     }
 
     private func session(for sample: CMSampleBuffer) -> VTDecompressionSession? {
@@ -441,7 +508,7 @@ private final class SourceDecoder: @unchecked Sendable {
                 return session
             }
         }
-        reset()
+        dropSession()
         let attributes: [CFString: Any] = [
             // 10 位的 HDR 片子就按 10 位交出来，缩小时一次转好，省一道工
             kCVPixelBufferPixelFormatTypeKey: [
@@ -473,33 +540,6 @@ private final class SourceDecoder: @unchecked Sendable {
         session = created
         format = wanted
         return created
-    }
-
-    private func enter(limit: Int, session: VTDecompressionSession) {
-        condition.lock()
-        defer { condition.unlock() }
-        while inFlight >= limit {
-            if condition.wait(until: Date(timeIntervalSinceNow: 0.5)) { continue }
-            // 半秒一张都没交出来：催它把手上的都交了，不会一直卡住
-            nudgeCount += 1
-            condition.unlock()
-            VTDecompressionSessionWaitForAsynchronousFrames(session)
-            condition.lock()
-            inFlight = 0
-        }
-        inFlight += 1
-    }
-
-    private func leave(status: OSStatus, produced: Bool) {
-        condition.lock()
-        inFlight = max(inFlight - 1, 0)
-        if status != noErr {
-            errors += 1
-        } else if produced {
-            outputs += 1
-        }
-        condition.signal()
-        condition.unlock()
     }
 }
 
@@ -625,7 +665,8 @@ private struct GentleRhythm {
         self.frameDuration = frameDuration
     }
 
-    mutating func tick(gate: FillGate, drain: () -> Void) {
+    /// `collect`：把手上的都做完、交出去（这样量到的时间才是真的，做好的画面也不会压在手里）。
+    mutating func tick(gate: FillGate, collect: () -> Void) {
         guard gate.isGentle else {
             count = 0
             began = DispatchTime.now().uptimeNanoseconds
@@ -633,7 +674,7 @@ private struct GentleRhythm {
         }
         count += 1
         guard count >= Self.batch else { return }
-        drain()
+        collect()
         let busy = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e9
         gate.rest(ScrubPrefetch.rest(afterBusy: busy, pictures: Self.batch, frameDuration: frameDuration))
         count = 0

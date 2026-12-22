@@ -81,6 +81,10 @@ final class ScrubViewer: @unchecked Sendable {
         tint = renderer
         lock.unlock()
         flush()
+        if let renderer {
+            // 第一次调亮要现准备显卡程序，得等一会儿：先拿一小块空画面调一次，真滑的时候就不卡
+            queue.async { [self] in tinter.warmUp(with: renderer) }
+        }
     }
 
     /// 解好的、排队等着解的，全部扔掉。
@@ -158,10 +162,22 @@ private final class PictureTinter {
     private var context: CIContext?
     private var pool: CVPixelBufferPool?
     private var poolSize = (width: 0, height: 0)
+    private var isWarm = false
 
     func reset() {
         context = nil
         pool = nil
+        isWarm = false
+    }
+
+    func warmUp(with renderer: BoostRenderer) {
+        guard !isWarm else { return }
+        var blank: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, [
+            kCVPixelBufferIOSurfacePropertiesKey: [String: Any](),
+        ] as CFDictionary, &blank)
+        guard let blank else { return }
+        isWarm = brighten(blank, with: renderer) != nil
     }
 
     /// 强度是 0（没在调亮）时返回 nil，直接用原图。

@@ -15,7 +15,11 @@ on:
           - macos-26-intel
           - macos-26
       only:
-        description: 只跑一部分（可不填），比如 InfuseUITests/HomeUITests
+        description: 只跑一部分（可不填），比如 InfuseUITests/HomeUITests；几个之间用空格隔开
+        type: string
+        default: ""
+      part:
+        description: 拆成几份同时跑时，每份起个不同的名字（同名的后一次会顶掉前一次）
         type: string
         default: ""
       device:
@@ -38,7 +42,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ui-tests-${{ github.ref }}-${{ inputs.device }}-${{ inputs.demo }}-${{ inputs.sparse }}
+  group: ui-tests-${{ github.ref }}-${{ inputs.device }}-${{ inputs.demo }}-${{ inputs.sparse }}-${{ inputs.part }}
   cancel-in-progress: true
 
 jobs:
@@ -137,11 +141,13 @@ jobs:
           echo "准备完毕 $(date +%T)"
 
       - name: 运行界面测试
+        env:
+          ONLY_TESTS: ${{ inputs.only }}
         run: |
           set -o pipefail
           mkdir -p "$RESULTS"
           ONLY=()
-          if [ -n "${{ inputs.only }}" ]; then ONLY=(-only-testing:"${{ inputs.only }}"); fi
+          for name in $ONLY_TESTS; do ONLY+=("-only-testing:$name"); done
           # 每个测试最多 5 分钟，卡住的那个会失败，不会拖垮整轮。
           # 边跑边打出每个测试的开始、结束和失败原因（xcbeautify 要整组跑完才打印，卡住时什么都看不到）。
           # 云端模拟器偶尔起不来测试（「Timed out while loading Accessibility」），这种情况重来一次。

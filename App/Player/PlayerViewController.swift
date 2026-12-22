@@ -428,7 +428,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         scrubStatsView.show(scrubber.stats.report(
             behind: ready.behind,
             ahead: ready.ahead,
-            landing: scrubber.lastLandingMs
+            landing: scrubber.lastLandingMs,
+            megabytes: frameCache.byteCount >> 20,
+            packing: frameCache.packingCost,
+            isPlain: frameCache.usesPlainPictures
         ))
     }
 

@@ -28,10 +28,21 @@ final class SwipeMeasureUITests: XCTestCase {
         try measure(SwipeMeasure.sparseVideo, "1280×720 十秒一个关键帧", playing: true)
     }
 
+    /// 1.4：模拟器没有编码芯片，默认会自动改存没压缩的小图；这两项用很小的压缩画面，压缩、解开都很快，更接近真机。
+    @MainActor
+    func testMeasureSmallPicturesOnSparseVideoPaused() throws {
+        try measure(SwipeMeasure.sparseVideo, "1280×720 十秒一个关键帧 压缩的小图", playing: false, arguments: ["-uiTestingSmallPictures"])
+    }
+
+    @MainActor
+    func testMeasureSmallPicturesOnSparseVideoPlaying() throws {
+        try measure(SwipeMeasure.sparseVideo, "1280×720 十秒一个关键帧 压缩的小图", playing: true, arguments: ["-uiTestingSmallPictures"])
+    }
+
     /// 播放中的几项打开视频就播（模拟器上播放中点按钮会让测试一直等 App 空闲，所以不点播放键）。
     @MainActor
-    private func measure(_ video: String, _ name: String, playing: Bool) throws {
-        let ui = AppDriver(test: self, startPaused: !playing)
+    private func measure(_ video: String, _ name: String, playing: Bool, arguments: [String] = []) throws {
+        let ui = AppDriver(test: self, startPaused: !playing, extraArguments: arguments)
         let card = ui.app.buttons.matching(identifier: video).firstMatch
         if !card.waitForExistence(timeout: 20) {
             ui.app.swipeDown()

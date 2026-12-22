@@ -18,7 +18,7 @@ final class ScrubFrameCache {
     private let playerItem: AVPlayerItem
     private let asset: AVAsset
     private let output: AVPlayerItemVideoOutput
-    private let packer = PicturePacker(recipe: .forThisDevice())
+    private let packer = ScrubFrameCache.makePacker()
     private let viewer = ScrubViewer()
     private var filler: ScrubFiller?
     private var duration: Double = 0
@@ -104,8 +104,10 @@ final class ScrubFrameCache {
     nonisolated static var runningJobs: Int { ScrubFiller.runningNow }
     /// 一共占多少内存（字节，界面测试的探针里显示）。
     var byteCount: Int { index.byteCount }
-    /// 压缩用不了，存的是没压缩的小图（界面测试的探针里显示）。
+    /// 压缩用不了、太慢，存的是没压缩的小图（「显示滑动数据」和界面测试的探针里显示）。
     var usesPlainPictures: Bool { packer.usesPlainPictures }
+    /// 压缩一张实测要多久（秒，「显示滑动数据」里显示）。
+    var packingCost: Double? { packer.measuredCost }
 
     /// 画面要怎么转（视频文件里写的方向，比如手机竖着拍的）。
     private(set) var rotation: CGFloat = 0
@@ -132,6 +134,20 @@ final class ScrubFrameCache {
 
     deinit {
         filler?.stop()
+    }
+
+    private static func makePacker() -> PicturePacker {
+        #if DEBUG
+        // 界面测试用（正式安装包里没有）。模拟器没有编码芯片，压缩太慢时会自动改存没压缩的：要测压缩的画面，就用很小的图
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-uiTestingSmallPictures") {
+            return PicturePacker(recipe: .init(longEdge: 320, bytesPerPicture: 8_000, budget: 60 << 20), mode: .packed)
+        }
+        if arguments.contains("-uiTestingPlainPictures") {
+            return PicturePacker(recipe: .forThisDevice(), mode: .plain)
+        }
+        #endif
+        return PicturePacker(recipe: .forThisDevice())
     }
 
     /// 视频能播放之后调用一次：确认能不能备，过一会儿开始备。
@@ -426,13 +442,21 @@ final class ScrubFrameCache {
         let frame = SendableBuffer(buffer: source)
         captureQueue.async { [weak self] in
             packer.pack(frame.buffer) { picture in
-                let result = picture.map { TimedPicture(time: time, picture: $0) }
+                guard let picture else { return }
+                let result = TimedPicture(time: time, picture: picture)
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard let self, token == self.generation else { return }
-                        self.captureBusy = false
-                        if let result { self.store([result]) }
+                        self.store([result])
                     }
+                }
+            }
+            // 编码器喜欢攒一批才交：一张一张地抄，每张都要催它马上交出来
+            packer.finish()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, token == self.generation else { return }
+                    self.captureBusy = false
                 }
             }
         }

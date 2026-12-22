@@ -76,18 +76,32 @@ final class PlayerUITests: XCTestCase {
     // MARK: - 提前备好的画面（1.4：前后各 60 秒）
 
     /// 暂停时在后台把当前位置前后都备好；往回滑、往前滑都直接换备好的画面（播放器不跳），松手后精确落到手指下。
-    /// 启动参数 -uiTestingKeepScrubOverlay（只在 Debug 编译生效）：松手后备好的画面留在屏幕上、藏起播放器画面，
-    /// 截图看它的颜色对不对（测试视频每秒换一种底色）。
+    /// 启动参数（只在 Debug 编译生效）：
+    /// - -uiTestingKeepScrubOverlay：松手后备好的画面留在屏幕上、藏起播放器画面，截图看它的颜色对不对（测试视频每秒换一种底色）；
+    /// - -uiTestingSmallPictures：模拟器没有编码芯片，压缩太慢会自动改存没压缩的。要测压缩的画面，就用很小的图；
+    /// - -uiTestingPlainPictures：直接存没压缩的。
     @MainActor
     func testSwipesBothWaysShowPreparedPictures() throws {
-        let ui = AppDriver(test: self, extraArguments: ["-uiTestingKeepScrubOverlay"])
+        try checkSwipesBothWays(arguments: ["-uiTestingSmallPictures"], reach: 20, isPlain: false)
+    }
+
+    /// 压缩太慢的机器会改存没压缩的小图：备得短一点，但照样前后都能用。
+    @MainActor
+    func testSwipesBothWaysShowPlainPictures() throws {
+        try checkSwipesBothWays(arguments: ["-uiTestingPlainPictures"], reach: 12, isPlain: true)
+    }
+
+    @MainActor
+    private func checkSwipesBothWays(arguments: [String], reach: Double, isPlain: Bool) throws {
+        let ui = AppDriver(test: self, extraArguments: ["-uiTestingKeepScrubOverlay"] + arguments)
         ui.openVideo(AppDriver.portraitVideo)
         ui.setControls(visible: false)
         let start = ui.position()
         ui.swipe(fromX: 0.2, toX: 0.8)
         ui.waitForPosition("先往右滑快进约 35 秒（起点 \(start) 秒）") { $0 >= start + 25 }
-        let ready = ui.waitForPrepared(behind: 20, ahead: 20)
+        let ready = ui.waitForPrepared(behind: reach, ahead: reach)
         print("备好以后的探针：\(ready)")
+        XCTAssertEqual((ready["mem"] ?? "").hasSuffix("plain"), isPlain, "存的画面\(isPlain ? "应该没压缩" : "应该是压缩的")（探针：\(ready)）")
         for (name, from, to) in [("往回", 0.7, 0.5), ("往前", 0.4, 0.6)] as [(String, CGFloat, CGFloat)] {
             let before = ui.probe()
             let origin = Double(before["pos"] ?? "") ?? -1
@@ -114,7 +128,7 @@ final class PlayerUITests: XCTestCase {
     /// 边播边备：播放不受影响，前后慢慢备起来；滑动时照样能用。
     @MainActor
     func testPreparesWhilePlaying() throws {
-        let ui = AppDriver(test: self, startPaused: false)
+        let ui = AppDriver(test: self, startPaused: false, extraArguments: ["-uiTestingSmallPictures"])
         ui.openVideo(AppDriver.portraitVideo)
         ui.waitForProbe("播放 4 秒后控制栏应该自动隐藏", timeout: 12) { $0["controls"] == "hidden" }
         let first = ui.probe()
@@ -135,7 +149,7 @@ final class PlayerUITests: XCTestCase {
     /// 亮度超过 100% 时：播放器的画面调亮了，拖动时换上的小图也要一样亮（1.3.7 以前这时候提前备好的画面会整个关掉）。
     @MainActor
     func testPreparedPicturesFollowBoostedBrightness() throws {
-        let ui = AppDriver(test: self, extraArguments: ["-uiTestingKeepScrubOverlay"])
+        let ui = AppDriver(test: self, extraArguments: ["-uiTestingKeepScrubOverlay", "-uiTestingSmallPictures"])
         ui.openVideo(AppDriver.portraitVideo)
         ui.setControls(visible: false)
         let start = ui.position()
@@ -183,13 +197,13 @@ final class PlayerUITests: XCTestCase {
         XCTAssertTrue(numbers.waitForExistence(timeout: 10), "打开开关后，播放界面应该有滑动数据")
         ui.screenshot("滑动数据和控制栏", intoLog: true)
         ui.setControls(visible: false)
-        ui.waitForPrepared(behind: 0, ahead: 20)
-        ui.swipe(fromX: 0.3, toX: 0.6)
+        ui.waitForPrepared(behind: 0, ahead: 10)
+        ui.swipe(fromX: 0.3, toX: 0.45, velocity: 150)
         ui.waitForProbe("松手后画面应该停好", timeout: 8) { $0["land"] != nil && $0["land"] != "-" }
         Thread.sleep(forTimeInterval: 0.6)
         let text = numbers.label
         print("滑动数据的探针：\(text.replacingOccurrences(of: "\n", with: " / "))，\(ui.probe()["sw"] ?? "-")")
-        for part in ["每秒换", "最长卡", "松手后", "备好前"] {
+        for part in ["每秒换", "最长卡", "松手后", "备好前", "MB"] {
             XCTAssertTrue(text.contains(part), "滑动数据里应该有「\(part)」：\(text)")
         }
         ui.screenshot("滑动数据", intoLog: true)
