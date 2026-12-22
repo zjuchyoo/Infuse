@@ -331,20 +331,25 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         afterReturnTurn = action
         returnTurnStarted = false
         returnTurnToken += 1
-        let token = returnTurnToken
         applyOrientation()
-        // 万一系统没转（请求失败），最多等 1 秒就照样退出。
-        // 1.4：已经在转、只是机器正忙转得慢，就接着等它转完（最多 4 秒）：转到一半就退出，首页会按转之前的方向排版
-        for (seconds, evenIfTurning) in [(1.0, false), (4.0, true)] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
-                guard let self, token == self.returnTurnToken, self.afterReturnTurn != nil,
-                      evenIfTurning || !self.returnTurnStarted
-                else { return }
-                #if DEBUG
-                OrientationLog.shared.mark("gaveUp")
-                #endif
-                self.finishReturnTurn()
+        waitForReturnTurn(token: returnTurnToken, looks: 1)
+    }
+
+    /// 转完会自己退出（`viewWillTransition`）；这里只管万一：系统没转（请求失败），等 1.5 秒就照样退出。
+    ///
+    /// 1.4：已经在转就等它转完：转到一半就退，首页会按转之前的方向排版，甚至横躺在屏幕上。
+    /// 半秒看一眼，数看了几眼、不数过了几秒：手机很忙时主线程会一卡好几秒，按秒数一醒来就「等太久了」，其实还没转完。
+    private func waitForReturnTurn(token: Int, looks: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, token == self.returnTurnToken, self.afterReturnTurn != nil else { return }
+            guard looks >= (self.returnTurnStarted ? 10 : 3) else {
+                self.waitForReturnTurn(token: token, looks: looks + 1)
+                return
             }
+            #if DEBUG
+            OrientationLog.shared.mark("gaveUp")
+            #endif
+            self.finishReturnTurn()
         }
     }
 
