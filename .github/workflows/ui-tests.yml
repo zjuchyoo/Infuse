@@ -37,6 +37,14 @@ on:
         description: 多放一段 720p、10 秒一个关键帧的视频（实测左右滑手感用，平时不用勾）
         type: boolean
         default: false
+      repeat:
+        description: 每一项重复跑几遍（分辨是偶尔失败还是真有毛病，平时填 1）
+        type: string
+        default: "1"
+      compare:
+        description: 和另一个版本在同一台机器上轮流实测左右滑，填分支名或提交（比如 main）；要同时勾 sparse，平时不填
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -55,6 +63,14 @@ jobs:
       BUNDLE_ID: dev.local.infuse
     steps:
       - uses: actions/checkout@v7
+
+      # 云端每台机器快慢差很多，两个版本要在同一台上轮流量才能比
+      - name: 取另一个版本
+        if: inputs.compare != ''
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.compare }}
+          path: other
 
       - name: 准备文件夹
         run: |
@@ -112,6 +128,17 @@ jobs:
             exit 65
           fi
 
+      - name: 编译另一个版本
+        if: inputs.compare != ''
+        run: |
+          set -o pipefail
+          cd other
+          xcodegen generate
+          xcodebuild build-for-testing \
+            -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
+            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build \
+            2>&1 | tee "$RUNNER_TEMP/build-other.log" | grep -E "error:|TEST BUILD" | head -40
+
       - name: 等模拟器启动好
         timeout-minutes: 15
         run: |
@@ -144,14 +171,42 @@ jobs:
           ls -l "$DATA/Documents"
           echo "准备完毕 $(date +%T)"
 
+      - name: 两个版本轮流实测
+        if: inputs.compare != ''
+        run: |
+          mkdir -p "$RESULTS"
+          SUITE=InfuseUITests/SwipeMeasureUITests
+          measure() { # measure <名字> <工程文件夹> <测试…>
+            local name="$1" folder="$2"
+            shift 2
+            local only=()
+            for test in "$@"; do only+=("-only-testing:$SUITE/$test"); done
+            echo "======== $name"
+            (cd "$folder" && xcodebuild test-without-building \
+              -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
+              -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build \
+              -test-timeouts-enabled YES \
+              -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 300 \
+              "${only[@]}" 2>&1) | tee -a "$RESULTS/compare.log" \
+              | grep --line-buffered -E "Test Case.*(passed|failed)|error:|探针" \
+              | while IFS= read -r line; do echo "$(date +%T) 【$name】$line"; done
+          }
+          for round in 1 2; do
+            measure "第 $round 轮 ${{ inputs.compare }}" other testMeasureSwipeOnSparseVideoPaused testMeasureSwipeOnSparseVideoPlaying
+            measure "第 $round 轮 现在" . testMeasureSmallPicturesOnSparseVideoPaused testMeasureSmallPicturesOnSparseVideoPlaying
+          done
+
       - name: 运行界面测试
+        if: inputs.compare == ''
         env:
           ONLY_TESTS: ${{ inputs.only }}
+          REPEAT: ${{ inputs.repeat }}
         run: |
           set -o pipefail
           mkdir -p "$RESULTS"
           ONLY=()
           for name in $ONLY_TESTS; do ONLY+=("-only-testing:$name"); done
+          if [ "${REPEAT:-1}" -gt 1 ]; then ONLY+=(-test-iterations "$REPEAT"); fi
           # 每个测试最多 5 分钟，卡住的那个会失败，不会拖垮整轮。
           # 边跑边打出每个测试的开始、结束和失败原因（xcbeautify 要整组跑完才打印，卡住时什么都看不到）。
           # 云端模拟器偶尔起不来测试（「Timed out while loading Accessibility」），这种情况重来一次。
@@ -188,6 +243,7 @@ jobs:
               --path "$RUNNER_TEMP/UITests.xcresult" | tee "$RESULTS/summary.json" || true
           fi
           ls -la "$RESULTS" "$RESULTS/attachments" | head -80
+          if [ ! -f "$RESULTS/xcodebuild-test.log" ]; then exit 0; fi
           # 失败的测试在页面上标出来
           xcbeautify --renderer github-actions < "$RESULTS/xcodebuild-test.log" || true
           grep -E "Test Case .*(passed|failed)|Executed" "$RESULTS/xcodebuild-test.log" || true

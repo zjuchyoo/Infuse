@@ -487,7 +487,7 @@ final class AppDriver {
         var last = probe()
         while !condition(last) {
             if Date() > deadline {
-                screenshot("失败：\(message)")
+                screenshot("失败：\(message)", intoLog: true)
                 XCTFail("\(message)（探针：\(last)）")
                 return last
             }
@@ -537,8 +537,10 @@ final class AppDriver {
         let deadline = Date().addingTimeInterval(timeout)
         while !(element.exists && condition(element.label)) {
             if Date() > deadline {
-                screenshot("失败：\(message)")
-                XCTFail("\(message)（首页探针：\(element.exists ? element.label : "没找到")）")
+                screenshot("失败：\(message)", intoLog: true)
+                // 顺便带上方向记录：分得清是系统没转过来，还是首页没跟着重新排版
+                let log = app.descendants(matching: .any).matching(identifier: "home.orientLog").firstMatch
+                XCTFail("\(message)（首页探针：\(element.exists ? element.label : "没找到")；方向记录：\(log.exists ? log.label : "没找到")）")
                 return
             }
             Thread.sleep(forTimeInterval: 0.2)
