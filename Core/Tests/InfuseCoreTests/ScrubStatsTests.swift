@@ -183,4 +183,19 @@ final class ScrubStatsTests: XCTestCase {
         XCTAssertTrue(text.hasPrefix("t500 c"), text)
         XCTAssertTrue(text.contains(" f0 b2:200:300 k1:5:5 j1 m10 r"), text)
     }
+
+    /// 播放器连着几次都跳到同一个关键帧：画面没变，不算换了几张，卡着的也还卡着（1.4 都算上了，关键帧稀的片子数字偏好看）。
+    func testLandingOnTheSamePictureIsNotAChange() {
+        var stats = ScrubStats(began: 100, position: 50, frameDuration: 1.0 / 30, readyFrames: 0)
+        for n in 1...30 {
+            let now = 100 + Double(n) / 60
+            stats.fingerMoved(to: 50 + Double(n) * 0.2, at: now)
+            if n % 3 == 0 { stats.changed(to: 50, at: now, prepared: false, gap: 10) }
+        }
+        XCTAssertEqual(stats.changes, 0)
+        stats.changed(to: 60, at: 100.6, prepared: false, gap: 10)
+        stats.changed(to: 60, at: 100.62, prepared: false, gap: 10)
+        XCTAssertEqual(stats.changes, 1)
+        XCTAssertGreaterThan(stats.longestFreeze, 0.5)
+    }
 }

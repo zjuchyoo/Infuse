@@ -308,6 +308,53 @@ final class ScrubPlannerTests: XCTestCase {
         XCTAssertEqual(ScrubPrefetch.distance(from: 304, to: near), 0, accuracy: 0.01)
     }
 
+    /// 手指飞快地划、后台正在备一小批关键帧：这一批马上就好（手机上几十毫秒）才等它；要半秒的机器，播放器自己跳更快。
+    func testWaitsForKeyFramesOnlyWhenTheyAreQuick() {
+        let film = Film(duration: 1200, gop: 2)
+        /// `cost`：单独备一个关键帧要多久（秒），nil：还没量过
+        func isWaiting(cost: Double?, delivered: Int = 0) -> Bool {
+            var planner = planner(film)
+            planner.setKeyFrames(film.keyFrames)
+            planner.scrubbingBegan(at: 100, source: .seekBar)
+            planner.fingerMoved(to: 200, speed: 100)
+            if let cost {
+                guard case let .start(first) = planner.plan(at: 1), case let .keyFrames(times) = first.errand else { XCTFail("先备关键帧"); return false }
+                for time in times { _ = planner.store(time: time, bytes: 40_000, forOverview: true) }
+                planner.finished(first.id, .done(tried: first.span), cost: cost, at: 1.1)
+                XCTAssertEqual(planner.keyFrameCost, cost, accuracy: 0.0001, "头一次量到的直接算数")
+            }
+            planner.fingerMoved(to: 400, speed: 100)
+            guard case let .start(job) = planner.plan(at: 1.2), case let .keyFrames(times) = job.errand else { XCTFail("接着备关键帧"); return false }
+            XCTAssertEqual(times.count, ScrubOverview.shortBatch)
+            for time in times.prefix(delivered) { _ = planner.store(time: time, bytes: 40_000, forOverview: true) }
+            planner.fingerMoved(to: 430, speed: 100)
+            if case .coming = planner.prepared(at: 430) { return true }
+            return false
+        }
+        XCTAssertTrue(isWaiting(cost: nil), "没量过先按手机估")
+        XCTAssertTrue(isWaiting(cost: 0.005))
+        XCTAssertFalse(isWaiting(cost: 0.045), "云端的模拟器：一个要 45 毫秒，一批三分之一秒多")
+        XCTAssertTrue(isWaiting(cost: 0.045, delivered: 7), "就差最后一张了")
+    }
+
+    /// 还没备到手指这边时，先换上离得最近的；远得在进度条上都看得出不是一个地方的不换，免得闪一下不相干的画面。
+    func testDoesNotShowAPictureFromSomewhereElse() {
+        let film = Film(duration: 1200, gop: 10)
+        var planner = planner(film)
+        planner.setKeyFrames(film.keyFrames)
+        for time in film.keyFrames where time < 300 { _ = planner.store(time: time, bytes: 40_000, forOverview: true) }
+        planner.scrubbingBegan(at: 100, source: .seekBar)
+        planner.fingerMoved(to: 340, speed: 100)
+        guard case .start = planner.plan(at: 1) else { return XCTFail() }
+        guard case let .coming(near, _) = planner.prepared(at: 340) else { return XCTFail() }
+        XCTAssertEqual(near, 290, "差 50 秒，在进度条上就在手指旁边")
+        XCTAssertEqual(planner.wishes(at: 340, velocity: 0).first?.time, 290)
+        planner.fingerMoved(to: 900, speed: 100)
+        guard case let .coming(far, _) = planner.prepared(at: 900) else { return XCTFail() }
+        XCTAssertNil(far)
+        XCTAssertTrue(planner.wishes(at: 900, velocity: 0).isEmpty)
+    }
+
     /// 后台眼看就到手指下：先等它，不让播放器跳（跳了后台就得让开）；还远、或者播放器已经在跳，就不等。
     func testSaysWhenThePictureIsAboutToArrive() {
         let film = Film(gop: 5)

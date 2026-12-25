@@ -751,9 +751,9 @@ final class FrameCacheTests: XCTestCase {
                        .seek(SeekCommand(time: 404, exact: true)), "真停住了：换回原画")
     }
 
-    /// 后台说马上就到：先换上离得最近的、不让播放器跳；画面越来越近就一直等，等了半秒还是老样子就让播放器跳。
+    /// 后台说马上就到：先换上离得最近的、不让播放器跳。屏幕上一直在换就一直等；停着不动了，等一小会儿就让播放器跳。
     func testWaitsForPicturesThatAreAboutToArrive() {
-        func waited(_ cache: @escaping (Double, Double) -> ScrubPrepared) -> Double? {
+        func waited(screen: (Double) -> Double, _ nearest: @escaping (Double) -> Double?) -> Double? {
             var core = ScrubCore()
             core.keyFrameInterval = 10
             core.start(source: .swipe, from: 100)
@@ -762,13 +762,48 @@ final class FrameCacheTests: XCTestCase {
                 now = 1 + Double(n) * frame
                 let position = 100 + Double(n) * 0.2
                 core.scrub(to: position, at: now)
-                if case .seek? = core.action(at: now, seekInFlight: false, cache: { cache($0, now) }) { return now - 1 }
+                if case .seek? = core.action(at: now, seekInFlight: false, screen: screen(position), cache: { .coming(nearest($0), gap: 10) }) {
+                    return now - 1
+                }
             }
             return nil
         }
-        XCTAssertNil(waited { position, _ in .coming(position - 0.5, gap: 1) }, "紧跟在手指后面：一直等")
-        XCTAssertEqual(waited { _, _ in .coming(90, gap: 10) } ?? 0, ScrubCore.comingPatience, accuracy: 0.03)
-        XCTAssertEqual(waited { _, _ in .coming(nil, gap: 600) } ?? 0, ScrubCore.comingPatience, accuracy: 0.03, "一张都没有也一样")
+        XCTAssertNil(waited(screen: { $0 - 0.5 }) { $0 - 0.5 }, "紧跟在手指后面：一直等")
+        XCTAssertEqual(waited(screen: { _ in 100 }) { _ in 90 } ?? 0, ScrubCore.comingPatience, accuracy: 0.03)
+        XCTAssertEqual(waited(screen: { _ in 100 }) { _ in nil } ?? 0, ScrubCore.comingPatience, accuracy: 0.03, "一张都没有也一样")
+        // 后台慢：备好的一张张多起来，可是都没赶到手指这边，屏幕上还是老样子（1.5 发布前改掉的：这时会一直等，停住一秒多）
+        XCTAssertEqual(waited(screen: { _ in 100 }) { $0 - 30 } ?? 0, ScrubCore.comingPatience, accuracy: 0.03)
+    }
+
+    /// 白等过一回，就不再信后台说的「马上就到」，一直让播放器跳；手指旁边真有了备好的画面，再重新信它。
+    func testStopsWaitingOnceItWaitedInVain() {
+        var core = ScrubCore()
+        core.keyFrameInterval = 10
+        core.start(source: .seekBar, from: 100)
+        var now = 1.0
+        var position = 100.0
+        func step(screen: Double, _ prepared: ScrubPrepared) -> ScrubAction? {
+            now += frame
+            position += 0.5
+            core.scrub(to: position, at: now)
+            return core.action(at: now, seekInFlight: false, screen: screen, cache: { _ in prepared })
+        }
+        func waited(screen: Double) -> Double {
+            let start = now
+            while now < start + 2 {
+                if case .seek? = step(screen: screen, .coming(90, gap: 600)) { break }
+            }
+            return now - start
+        }
+        XCTAssertEqual(waited(screen: 100), ScrubCore.comingPatience, accuracy: 0.03)
+        XCTAssertEqual(waited(screen: 110), frame, accuracy: 0.001, "播放器跳到了、画面换了：不再等，马上接着跳")
+        XCTAssertEqual(waited(screen: 120), frame, accuracy: 0.001)
+        // 只有老远的关键帧：不算等到了
+        _ = step(screen: 130, .rough(130, gap: 10))
+        XCTAssertEqual(waited(screen: 130), frame, accuracy: 0.001)
+        // 手指旁边有了：又信它
+        guard case .show? = step(screen: 140, .rough(position, gap: 0.5)) else { return XCTFail() }
+        XCTAssertEqual(waited(screen: 150), ScrubCore.comingPatience, accuracy: 0.03)
     }
 
     /// 手指停下了：换画面的规则照旧等满 0.12 秒，后台备画面 35 毫秒就知道。

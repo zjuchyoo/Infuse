@@ -57,6 +57,8 @@ struct ScrubPlanner {
         var span: ClosedRange<Double>
         /// 已经解到哪了（收下的最晚一张）。
         var reached: Double?
+        /// 已经收到几张。
+        var delivered = 0
         /// 已经叫停，等它退出。
         var stopping = false
         /// 备的时候内存满了、扔过画面：这一段的空档不能当成「备不出来」。
@@ -88,6 +90,12 @@ struct ScrubPlanner {
     static let worthSkipping = 0.05
     /// 后台还要这么久以内备到手指下，就等它，不让播放器跳（秒）。
     static let soon = 0.5
+    /// 赶着备的时候，干活的时间占多少（其余歇着，见 ScrubFillRhythm）。
+    static let duty = 0.85
+    /// 离手指这么远以内（占整部片子多少）的画面，还没有更近的时先换上。
+    static let vicinity = 0.05
+    /// 手上这一小批关键帧，这么久以内能备完才等它（秒）；手机上一批几十毫秒，没有编解码芯片的机器要半秒。
+    static let moment = 0.1
     /// 新开一段，到第一张能换上要多久（秒）：找关键帧、读、解、压、再解开。
     static let lead = 0.03
     /// 后台紧跟在手指后面、落下不到这么多秒，就算跟得上：画面一直在换，只是慢半拍，比跳到前面去等更顺。
@@ -112,6 +120,11 @@ struct ScrubPlanner {
     /// 片子每走一帧实测要多久（秒，不算歇着的）：每一帧都备时；只备一部分、能跳过的都跳过时（没量过是 nil）。
     private(set) var fineCost = 0.0025
     private(set) var coarseCost: Double?
+    /// 单独备一个关键帧实测要多久（秒）。
+    private(set) var keyFrameCost = 0.008
+    /// 上面两样量过没有。没量过时按手机估，头一次量到的直接算数，以后慢慢调
+    private var hasFineCost = false
+    private var hasKeyFrameCost = false
     /// 片子里没有别的画面靠它、可以跳过不解的帧占多少（B 帧，不少片子占一半）。
     var skippable = 0.0
     /// 解码会不会自己走到下一个关键帧（退路用的系统解码不会，要多少给多少）。
@@ -195,6 +208,7 @@ struct ScrubPlanner {
     mutating func store(time: Double, bytes: Int, forOverview: Bool = false, captured: Bool = false) -> (id: Int?, dropped: [Int]) {
         if !captured {
             if let reached = job?.reached { job?.reached = max(reached, time) } else { job?.reached = time }
+            job?.delivered += 1
         }
         let id = nextID
         var wanted = false
@@ -305,10 +319,11 @@ struct ScrubPlanner {
         return far.map { .rough($0.entry.time, gap: $0.gap) }
     }
 
-    /// 两套里离 `time` 最近的一张，不管多远。
+    /// 两套里离 `time` 最近的一张。远得在进度条上都看得出不是一个地方的不算：换上去像闪了一下不相干的画面。
     private func nearestPicture(to time: Double) -> ScrubFrameIndex.Entry? {
-        [nearby.around(time, duration: duration)?.entry, overview.index.around(time, duration: duration)?.entry]
-            .compactMap { $0 }.min { abs($0.time - time) < abs($1.time - time) }
+        let far = max(duration * Self.vicinity, 10)
+        return [nearby.around(time, duration: duration)?.entry, overview.index.around(time, duration: duration)?.entry]
+            .compactMap { $0 }.filter { abs($0.time - time) <= far }.min { abs($0.time - time) < abs($1.time - time) }
     }
 
     /// 后台正往手指这边备，眼看就到？那就等它：播放器解的也是这一截，它一跳后台就得让开，解完还只得到一张。
@@ -319,7 +334,7 @@ struct ScrubPlanner {
             if job.stopping { return (chase()?.wait ?? .infinity) <= Self.soon }
             switch job.errand {
             case .nearby: return wait(for: job) <= Self.soon
-            case .keyFrames: return true // 一小批，几十毫秒
+            case let .keyFrames(times): return Double(times.count - job.delivered) * keyFrameCost / Self.duty <= Self.moment
             case .between: return false
             }
         }
@@ -577,7 +592,7 @@ struct ScrubPlanner {
     }
 
     /// 赶着备的时候，后台每秒走多少秒片子（隔一截备一张、歇一成半）。
-    private var rush: Double { 0.85 / max(workPerSecond(coarse: coarsePays), 0.0001) }
+    private var rush: Double { Self.duty / max(workPerSecond(coarse: coarsePays), 0.0001) }
 
     /// 手指滑得快：前面哪一截还没备好、现在去解又赶得上，挑手指最早看得到的。`wait`：手指多久以后看得到（秒）。
     ///
@@ -750,9 +765,13 @@ struct ScrubPlanner {
         job = nil
         if let cost, cost > 0 {
             switch finished.errand {
-            case .nearby(_, coarse: false): fineCost += (cost - fineCost) * 0.4
+            case .nearby(_, coarse: false):
+                fineCost += (cost - fineCost) * (hasFineCost ? 0.4 : 1)
+                hasFineCost = true
             case .nearby, .between: coarseCost = coarseCost.map { $0 + (cost - $0) * 0.4 } ?? cost
-            case .keyFrames: break
+            case .keyFrames:
+                keyFrameCost += (cost - keyFrameCost) * (hasKeyFrameCost ? 0.4 : 1)
+                hasKeyFrameCost = true
             }
         }
         guard counts else { return finished }

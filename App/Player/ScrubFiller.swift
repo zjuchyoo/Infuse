@@ -40,7 +40,7 @@ final class ScrubFiller: @unchecked Sendable {
 
     /// 一趟下来量到的；走得太少、量不准的是 nil。
     struct Report {
-        /// 片子每走一帧平均花了多久（秒，歇着的、让开的不算）
+        /// 片子每走一帧平均花了多久（秒，歇着的、让开的不算）；单独的几个关键帧，是平均一个花了多久
         var cost: Double?
         /// 没有别的画面靠它、可以跳过不解的帧占多少（0～1）
         var skippable: Double?
@@ -204,8 +204,8 @@ final class ScrubFiller: @unchecked Sendable {
             return (ending, report)
         case let .keyFrames(times):
             guard !usesSystemDecoder else { return (.failed, Report()) }
-            let ending = runKeyFrames(times, gate: gate, mailbox: mailbox)
-            guard ending == .failed else { return (ending, Report()) }
+            let (ending, report) = runKeyFrames(times, gate: gate, mailbox: mailbox)
+            guard ending == .failed else { return (ending, report) }
             decoder.reset()
             return (gate.isStopped ? .stopped : .failed, Report())
         }
@@ -305,7 +305,7 @@ final class ScrubFiller: @unchecked Sendable {
     }
 
     /// 几个关键帧：一张一张单独读、单独解，哪张在前都行。
-    private func runKeyFrames(_ times: [Double], gate: FillGate, mailbox: PictureMailbox) -> ScrubErrandEnding {
+    private func runKeyFrames(_ times: [Double], gate: FillGate, mailbox: PictureMailbox) -> (ScrubErrandEnding, Report) {
         var pacer = makePacer(gate: gate, frameDuration: rhythm?.frameDuration ?? ScrubCore.defaultFrameDuration, tracksPlayback: false)
         defer { rhythm = pacer.rhythm }
         decoder.begin()
@@ -337,9 +337,10 @@ final class ScrubFiller: @unchecked Sendable {
             pack(decoder.finish(), batch: 4, gate: gate, mailbox: mailbox)
             packer.finish()
         }
-        if ending == .stopped || ending == .failed { return ending }
+        let report = Report(cost: pacer.wholeCost())
+        if ending == .stopped || ending == .failed { return (ending, report) }
         // 一张都没有：读不到，或者解码器不认
-        return misses == times.count || (decoder.outputs == 0 && decoder.errors > 0) ? .failed : ending
+        return misses == times.count || (decoder.outputs == 0 && decoder.errors > 0) ? (.failed, Report()) : (ending, report)
     }
 
     private func runWithToolbox(
@@ -894,6 +895,14 @@ private struct FillPacer {
     var report: ScrubFiller.Report {
         guard frames >= 30 else { return ScrubFiller.Report() }
         return ScrubFiller.Report(cost: spent / Double(frames), skippable: Double(skippable) / Double(frames))
+    }
+
+    /// 单独的几个关键帧，平均一个花了多久（秒）。一趟就几张，最后等手上的解完、压完也要算进去。太少算不准。
+    mutating func wholeCost() -> Double? {
+        let time = Self.now(gate)
+        spent += Double(time - last) / 1e9
+        last = time
+        return frames >= 4 ? spent / Double(frames) : nil
     }
 
     /// 片子又往下走了一帧（解了，或者跳过了）。该歇了就在这里歇。返回 false：备得比播得还慢，追不上，别备了。

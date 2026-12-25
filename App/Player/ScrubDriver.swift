@@ -197,7 +197,7 @@ final class ScrubDriver: NSObject {
         // 手指按着没动：后台马上回头备它停的地方
         cache?.fingerSpeed(core.liveVelocity(at: now))
         let lookup: ((Double) -> ScrubPrepared?)? = cache.map { cache in { cache.prepared(at: $0) } }
-        switch core.action(at: now, seekInFlight: seekInFlight, cache: lookup) {
+        switch core.action(at: now, seekInFlight: seekInFlight, screen: overlayTime ?? playerTime, cache: lookup) {
         case let .seek(command):
             wantedTime = nil
             stats.askedPlayer()

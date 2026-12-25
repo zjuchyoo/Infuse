@@ -231,8 +231,9 @@ struct ScrubCore {
     static let roughHysteresis = 1.6
     /// 手指刚动、还不知道快慢时，最多等这么久再决定要不要让播放器跳（秒）。
     static let firstMoveWait = 0.025
-    /// 后台说马上就到、可是这么久都没换上更近的画面（秒）：不等了，让播放器跳。
-    static let comingPatience = 0.5
+    /// 后台说马上就到，可是画面这么久都没换过（秒）：不等了，让播放器跳。
+    /// 原来是半秒，而且只要「最近的一张」变了就重新等：后台慢的机器上会干停一秒多，比 1.4 还久（云端对比时发现的）。
+    static let comingPatience = 0.25
     static let defaultFrameDuration = 1.0 / 30.0
 
     /// 一帧的时长（秒），按视频帧率设置。
@@ -259,8 +260,10 @@ struct ScrubCore {
     var showingCache: Bool { showing != nil }
     /// 上面那张是手指在哪时换上的：手指和画面都没变，就不用再说一遍
     private var shownFor: Double?
-    /// 等后台等了多久：从什么时候起、那时最近的一张是哪张
-    private var waitingSince: (at: Double, nearest: Double?)?
+    /// 等后台：从什么时候起画面就没换过、停在哪一刻
+    private var waitingSince: (at: Double, screen: Double?)?
+    /// 这次拖动里白等过一回（后台比它自己说的慢）：手指旁边真有了它备的画面以前，不再等它
+    private var waitedInVain = false
 
     /// 手指现在拖得多快（每秒多少秒视频，往回是负的）。
     func velocity(at now: Double) -> Double {
@@ -344,8 +347,8 @@ struct ScrubCore {
     }
 
     /// 每个屏幕刷新帧调用一次，返回这一帧要做的事。
-    /// `cache`：问「这个位置有没有备好的画面」（nil：没有可用的）。
-    mutating func action(at now: Double, seekInFlight: Bool, cache: ((Double) -> ScrubPrepared?)?) -> ScrubAction? {
+    /// `screen`：屏幕上现在是哪一刻的画面；`cache`：问「这个位置有没有备好的画面」（nil：没有可用的）。
+    mutating func action(at now: Double, seekInFlight: Bool, screen: Double? = nil, cache: ((Double) -> ScrubPrepared?)?) -> ScrubAction? {
         guard isActive else { return nil }
         if let moveTime = lastMoveTime, now - moveTime >= settleDelayNow {
             // 手停下了：接下来从精确模式重新开始，并补一次精确跳转（正在显示备好的画面时也一定要跳，换回清晰的原画）。
@@ -359,7 +362,7 @@ struct ScrubCore {
         guard let position = pending else { return nil }
         // 备好的画面不用等播放器：上一次跳转还没完成也能马上显示
         if !forceExact, let cache, usesCache(for: position), let prepared = cache(position) {
-            switch choice(prepared, for: position, at: now) {
+            switch choice(prepared, for: position, screen: screen, at: now) {
             case .show:
                 // 还不是手指下这一帧的，手指不动也接着看：后台正在备旁边的，备出来就换上
                 if case .exact = prepared { pending = nil }
@@ -433,21 +436,28 @@ struct ScrubCore {
     /// 备好的这一张要不要用。就是手指下这一帧：用。整部片子那套（隔一截才有一张）：
     /// - 隔得近：用，播放器不跳，后台好把手指旁边的每一帧备出来；
     /// - 隔得远（只有关键帧的）：手指走得快，它换得比播放器勤，用；走得慢，还是让播放器一帧一帧跳更细。
-    private mutating func choice(_ prepared: ScrubPrepared, for position: Double, at now: Double) -> Choice {
+    private mutating func choice(_ prepared: ScrubPrepared, for position: Double, screen: Double?, at now: Double) -> Choice {
         guard case let .rough(time, gap) = prepared else {
-            guard case let .coming(nearest, _) = prepared else {
+            guard case .coming = prepared else {
                 waitingSince = nil
+                waitedInVain = false
                 return .show
             }
-            // 后台眼看就到：等它。一直没有更近的就不等了
-            if let waitingSince, waitingSince.nearest == nearest {
-                return now - waitingSince.at < Self.comingPatience ? .show : .seek
+            // 后台眼看就到：等它。可画面不能一直停着
+            if waitedInVain { return .seek }
+            guard let waitingSince, waitingSince.screen == screen else {
+                waitingSince = (now, screen)
+                return .show
             }
-            waitingSince = (now, nearest)
-            return .show
+            guard now - waitingSince.at >= Self.comingPatience else { return .show }
+            waitedInVain = true
+            return .seek
         }
         waitingSince = nil
-        if gap <= Self.denseGap { return .show }
+        if gap <= Self.denseGap {
+            waitedInVain = false
+            return .show
+        }
         let speed = velocity.speed(at: now)
         guard speed > 0 else {
             // 一下按到进度条别处：先换上附近的一张，不用干等播放器；停住了再精确跳
@@ -491,6 +501,7 @@ struct ScrubCore {
         showing = nil
         shownFor = nil
         waitingSince = nil
+        waitedInVain = false
         policy.reset()
         velocity.reset()
     }

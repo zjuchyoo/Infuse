@@ -104,6 +104,8 @@ struct ScrubStats {
 
     /// 屏幕上换成了 `time` 这一刻的画面。`gap`：它是整部片子那套里的，两边的画面隔多久（秒）。
     mutating func changed(to time: Double, at now: Double, prepared: Bool, gap: Double = 0) {
+        // 播放器连着跳到同一个关键帧：画面没变，不算换了一张，卡着的也还卡着
+        guard abs(time - shown) > 0.001 else { return }
         if fingerMovedSinceChange {
             maxGap = max(maxGap, now - lastChange)
         }

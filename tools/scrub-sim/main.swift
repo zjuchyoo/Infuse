@@ -70,6 +70,8 @@ struct Device {
     var single = 0.002        // 单独读一个关键帧
     var keyDecode = 2.0       // 关键帧比平均一帧难解多少倍
     var bytes = 48_000
+    /// 没有编解码芯片的机器：压一张要几十毫秒（2026-12-25 云端模拟器上量的：走一帧 5～35 毫秒，跳一次关键帧 35 毫秒）
+    static let slow = Device(decode: 0.006, pack: 0.03, open: 0.009, openChip: 0.005, flush: 0.02, setup: 0.03, single: 0.004)
 }
 struct Budget { static let all = 260 << 20, overview = 60 << 20 }
 
@@ -100,9 +102,9 @@ final class Filler {
         w.after(0.004) { f?() }
     }
     /// 一张一张往下解：`next` 给出下一张（时间、要不要、读它要多久），没有了返回 nil
-    private func pump(_ me: Int, read: Double, decode: Double, group: Int = 8, next: @escaping () -> (Double, Bool, Bool)?, deliver: @escaping ([Double]) -> Void, done: @escaping (End, Double?) -> Void) {
+    private func pump(_ me: Int, read: Double, decode: Double, group: Int = 8, next: @escaping () -> (Double, Bool, Bool)?, deliver: @escaping ([Double]) -> Void, done: @escaping (End, Double?) -> Void, enough: Int = 30) {
         var walked = 0, spent = 0.0
-        let done: (End) -> Void = { done($0, walked >= 30 ? spent / Double(walked) : nil) }
+        let done: (End) -> Void = { done($0, walked >= enough ? spent / Double(walked) : nil) }
         var inFlight = 0, finished: [(Double, Bool)] = [], packed: [Double] = [], over = false
         var last = w.now, batch = 0, batchBusy = 0.0
         var keepUp = ScrubKeepUp(frameDuration: 1 / film.fps)
@@ -198,7 +200,7 @@ final class Filler {
         finishStopped = { finish(.stopped, nil) }
         var n = 0
         pump(me, read: dev.single, decode: dev.decode * dev.keyDecode, group: 4, next: { guard n < keyFrames.count else { return nil }; n += 1; return (keyFrames[n - 1], true, false) },
-             deliver: deliver, done: { [self] end, _ in active = false; finishStopped = nil; finish(end, nil) })
+             deliver: deliver, done: { [self] end, cost in active = false; finishStopped = nil; finish(end, cost) }, enough: 4)
     }
 }
 
@@ -487,7 +489,7 @@ final class Driver {
     }
     func step() {
         shelf.speed(core.liveVelocity(at: w.now))
-        switch core.action(at: w.now, seekInFlight: seekInFlight, cache: { [self] in shelf.prepared($0) }) {
+        switch core.action(at: w.now, seekInFlight: seekInFlight, screen: shown, cache: { [self] in shelf.prepared($0) }) {
         case .seek(let c)?: wanted = nil; stats.askedPlayer(); send(c)
         case .show(let p)?:
             wanted = core.target
@@ -551,6 +553,7 @@ struct Stroke { let name: String; let moves: [(Double, Double)]; var repeats = 1
 let third = Stroke(name: "滑三分之一屏", moves: [(20, 0.45), (0, 0.15)])
 let wide = Stroke(name: "滑大半屏", moves: [(42, 0.7), (0, 0.15)])
 let quick = Stroke(name: "连着往前快滑 4 次", moves: [(22, 0.35)], repeats: 4, gap: 0.35)
+let slowly = Stroke(name: "慢慢滑", moves: [(15, 1.8), (0, 0.15)])
 let stopGo = Stroke(name: "滑滑停停", moves: [(9, 0.3), (0, 0.18), (9, 0.3), (0, 0.22), (-7, 0.3), (0, 0.4), (10, 0.3), (0, 0.12)])
 struct Result { var r = 0.0, z = 0.0, unprepared = false, land = 0.0, late = 0.0, mb = 0, coarse = 0.0 }
 struct Version { let name: String; var old = false; var overview = true; var settle = 0.25; var tune: () -> Void = {} }
@@ -619,7 +622,9 @@ func pad(_ s: String, _ n: Int) -> String { s.padding(toLength: n, withPad: "　
 func all(_ film: Film, _ dev: Device, _ v: Version, playing: Bool, wait: Double, _ list: [Stroke], starts: [Double]) -> [Result] {
     starts.flatMap { s in [1.0, -1.0].flatMap { sign in list.flatMap { trial(film, dev, v, playing: playing, wait: wait, stroke: $0, start: s, sign: sign) } } }
 }
-func stuck(_ r: [Result]) -> String { String(format: "%3.0f%%（%3.0f）", 100 * Double(r.filter { $0.z > 100 }.count) / Double(r.count), r.map(\.z).max()!) }
+func stuck(_ r: [Result]) -> String {
+    String(format: "%3.0f%%（%4.0f）%3.0f 张", 100 * Double(r.filter { $0.z > 100 }.count) / Double(r.count), r.map(\.z).max()!, r.map(\.r).reduce(0, +) / Double(r.count))
+}
 /// 播放中一下跳到远处，前后各备好 30 秒、55 秒要多久；`late`：这段时间播放器一张最久等了多少毫秒
 func readyAfter(_ film: Film, _ dev: Device, _ v: Version, playing: Bool) -> (String, Double) {
     reset(v)
@@ -664,6 +669,8 @@ let kinds: [(String, Film, Device)] = [
     ("1080p 24 帧、10 秒一个关键帧", Film(fps: 24, gop: 10), Device()),
     ("1080p 60 帧、4 秒一个关键帧", Film(fps: 60, gop: 4), Device(decode: 0.0012)),
     ("4K 60 帧、2 秒一个关键帧", Film(fps: 60, gop: 2), Device(decode: 0.0035)),
+    ("后台很慢（和云端模拟器差不多）、2 秒一个关键帧", Film(gop: 2), Device.slow),
+    ("后台很慢（和云端模拟器差不多）、10 秒一个关键帧", Film(gop: 10), Device.slow),
 ]
 let which = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "0"
 let versions = [Version(name: "1.4", old: true), Version(name: "1.5")]
@@ -683,6 +690,10 @@ let films: [(String, Film, Device)] = [
     ("10 分钟，解一张 2.5 毫秒", Film(duration: 600, gop: 10), Device(decode: 0.0025)),
     ("2 小时、24 帧、10 秒一个关键帧", Film(duration: 7200, fps: 24, gop: 10), Device()),
     ("2 小时、24 帧、2 秒一个关键帧", Film(duration: 7200, fps: 24, gop: 2), Device()),
+    ("10 分钟、4K 60 帧、2 秒一个关键帧", Film(duration: 600, fps: 60, gop: 2), Device(decode: 0.0035, pack: 0.0025)),
+    ("2 小时、4K 24 帧、10 秒一个关键帧", Film(duration: 7200, fps: 24, gop: 10), Device(decode: 0.005, pack: 0.0025)),
+    ("后台很慢（和云端模拟器差不多）、3 分钟、2 秒一个关键帧", Film(duration: 175, gop: 2), Device.slow),
+    ("后台很慢（和云端模拟器差不多）、3 分钟、10 秒一个关键帧", Film(duration: 175, gop: 10), Device.slow),
 ]
 if which.hasPrefix("f") {
     // f<片子>：整部片子那套多久备完
@@ -713,12 +724,13 @@ if which.hasPrefix("f") {
     for x in list.sorted(by: { $0.0 > $1.0 }).prefix(12) { print(Int(x.0), x.1) }
 } else if let n = Int(which), n < kinds.count {
     let (label, film, dev) = kinds[n]
-    print("\n【左右滑】\(label)\n（到新地方看几秒再滑：中途卡过 0.1 秒的占多少，括号里是最长一次的毫秒）")
+    print("\n【左右滑】\(label)\n（到新地方看几秒再滑：中途卡过 0.1 秒的占多少，括号里是最长一次的毫秒，每秒换几张）")
     let starts = (0..<12).map { 400 + Double($0) * 2.74 }
     for v in versions {
         for playing in [true, false] {
             let (at, late) = readyAfter(film, dev, v, playing: playing)
             print(pad(v.name, 4), playing ? "播放" : "暂停",
+                  "1 秒慢慢滑", stuck(all(film, dev, v, playing: playing, wait: 1, [slowly], starts: starts)),
                   "2 秒", stuck(all(film, dev, v, playing: playing, wait: 2, [third, wide], starts: starts)),
                   "5 秒", stuck(all(film, dev, v, playing: playing, wait: 5, [third, wide], starts: starts)),
                   "10 秒", stuck(all(film, dev, v, playing: playing, wait: 10, [third, wide], starts: starts)),
@@ -732,8 +744,8 @@ if which.hasPrefix("f") {
     let (label, film, dev) = films[index]
     print("\n【进度条】\(label)（每秒换几张 / 最长卡多少毫秒 / 卡过 0.1 秒的占多少）")
     for stroke in bars(film) {
-        for wait in [2.0, 10, 40] {
-            var line = pad(stroke.name, 9) + " 放了 \(Int(wait)) 秒后："
+        for wait in [0.8, 2, 10, 40] {
+            var line = pad(stroke.name, 9) + " 放了 \(wait < 1 ? "不到 1" : String(Int(wait))) 秒后："
             for v in versions {
                 let r = [0.02, 0.05, 0.09].flatMap { trial(film, dev, v, playing: true, wait: wait, stroke: stroke, start: film.duration * $0, sign: 1) }
                 line += String(format: " %@ %3.0f 张 %4.0f 毫秒 %3.0f%% 停好 %3.0f |", v.name, r.map(\.r).reduce(0, +) / Double(r.count), r.map(\.z).max()!, 100 * Double(r.filter { $0.z > 100 }.count) / Double(r.count), r.map(\.land).max()!)
