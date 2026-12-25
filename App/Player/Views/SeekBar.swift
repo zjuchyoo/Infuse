@@ -72,6 +72,11 @@ final class SeekBar: UIControl {
         max(bounds.width - edge * 2, 1)
     }
 
+    /// 1.5：手指现在挪一个点，走多少秒片子（精调时变小）。
+    var secondsPerPoint: Double {
+        duration / Double(trackWidth) * FineScrub.scale(level: fineLevel)
+    }
+
     /// 播放中更新位置；拖动时不受影响。
     func setValue(_ seconds: Double) {
         guard !isDragging else { return }

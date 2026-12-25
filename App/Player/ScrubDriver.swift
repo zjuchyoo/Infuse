@@ -7,7 +7,10 @@ import QuartzCore
 ///   这样每次跳转都能真正把画面画出来，而不是一直被新的跳转打断；
 /// - 双击、±10 秒按钮、增亮后刷新画面这些单次跳转也走这里，同样只追最新目标；
 /// - 1.2.1 起：手指下有提前备好的画面（ScrubFrameCache）就直接盖上（ScrubOverlayView），播放器不跳，手指动只换图；
-///   1.4 起往前往后都用。手停下 / 松手时播放器精确跳过去，跳好后拿掉盖着的画面，换回原画。
+///   1.4 起往前往后都用；1.5 起拖进度条也用（整部片子疏疏的一套）。
+///   手停下 / 松手时播放器精确跳过去，跳好后拿掉盖着的画面，换回原画。
+///
+/// tools/scrub-sim 里的 Driver 是照着这里写的（电脑上模拟左右滑、拖进度条），改了一边要改另一边。
 @MainActor
 final class ScrubDriver: NSObject {
     private let player: AVPlayer
@@ -44,8 +47,10 @@ final class ScrubDriver: NSObject {
         }
     }
     weak var overlay: ScrubOverlayView?
-    /// 1.4：手指下该显示哪一张备好的画面（它的时间）。画面是压缩着的，解开要几毫秒，解好了马上换上。
+    /// 1.4：手指下该显示哪一刻的画面。备好的画面是压缩着的，解开要几毫秒，解开了马上换上离它最近的。
     private var wantedTime: Double?
+    /// 1.5：手指两边备好的画面隔多久（秒）；手指下这一帧就有的是 0。只用来算「滑动数据」。
+    private var wantedGap = 0.0
     /// 播放器自己的画面停在哪（没盖东西时，屏幕上就是它）。
     private var playerTime: Double = 0
     /// 现在盖在画面上的那张的时间（nil：没盖）。
@@ -90,6 +95,12 @@ final class ScrubDriver: NSObject {
 
     // MARK: - 拖动（左右滑动、拖进度条）
 
+    /// 1.5：手指挪一个点走多少秒片子（进度条精调时会变小）。只用来算「滑动数据」：差得比这多，才看得出画面没到手指下。
+    var secondsPerPoint: Double {
+        get { stats.secondsPerPoint }
+        set { stats.secondsPerPoint = newValue }
+    }
+
     /// 1.4：手指刚按下、还没开始拖：先把当前位置前后几张解开，一拖就能换。
     func fingerDown() {
         guard !isScrubbing else { return }
@@ -97,8 +108,8 @@ final class ScrubDriver: NSObject {
         frameCache?.open(at: currentTime, velocity: 0)
     }
 
-    /// 开始拖动。`source`：左右滑还是拖进度条（拖进度条保留 1.1.1 的门槛上限）。
-    func beginScrubbing(source: ScrubSource) {
+    /// 开始拖动。`source`：左右滑还是拖进度条（拖进度条保留 1.1.1 的门槛上限）；`secondsPerPoint` 见上面。
+    func beginScrubbing(source: ScrubSource, secondsPerPoint: Double) {
         guard !isScrubbing else { return }
         isScrubbing = true
         landingStart = nil
@@ -113,11 +124,12 @@ final class ScrubDriver: NSObject {
             frameDuration: core.frameDuration,
             readyFrames: frameCache?.frameCount ?? 0
         )
+        stats.secondsPerPoint = secondsPerPoint
         lastTarget = position
         playerTime = position
         wantedTime = nil
         core.start(source: source, from: position)
-        frameCache?.scrubbingBegan(at: position)
+        frameCache?.scrubbingBegan(at: position, source: source)
         frameCache?.open(at: position, velocity: 0)
         let link = CADisplayLink(target: self, selector: #selector(step))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
@@ -131,7 +143,7 @@ final class ScrubDriver: NSObject {
         let now = CACurrentMediaTime()
         stats.fingerMoved(to: time, at: now)
         core.scrub(to: time, at: now)
-        frameCache?.anchorMoved(to: time)
+        frameCache?.fingerMoved(to: time, speed: core.velocity(at: now))
     }
 
     /// 结束拖动并精确落到 `time`；`time` 为 nil 表示放弃，不再跳。
@@ -145,8 +157,8 @@ final class ScrubDriver: NSObject {
         stats.end(at: landingStart ?? 0)
         if let command = core.finish(at: time) {
             pendingTime = command.time
-            // 松手的那一刻手指下的画面可能还没解好：播放器跳过来之前先换上它，不停在旧的一张
-            wantedTime = wasShowingPictures ? frameCache?.nearestTime(to: command.time) : nil
+            // 松手的那一刻手指下的画面可能还没解好：播放器跳过来之前先换上离得最近的，不停在旧的一张
+            wantedTime = wasShowingPictures && frameCache?.prepared(at: command.time) != nil ? command.time : nil
             if wantedTime != nil {
                 frameCache?.open(at: command.time, velocity: 0)
                 showNearest()
@@ -182,15 +194,27 @@ final class ScrubDriver: NSObject {
         stats.observeJobs(ScrubFrameCache.runningJobs)
         let now = CACurrentMediaTime()
         let cache = frameCache
-        let lookup: ((Double) -> Double?)? = cache.map { cache in { cache.nearestTime(to: $0) } }
+        // 手指按着没动：后台马上回头备它停的地方
+        cache?.fingerSpeed(core.liveVelocity(at: now))
+        let lookup: ((Double) -> ScrubPrepared?)? = cache.map { cache in { cache.prepared(at: $0) } }
         switch core.action(at: now, seekInFlight: seekInFlight, cache: lookup) {
         case let .seek(command):
             wantedTime = nil
+            stats.askedPlayer()
             send(command)
-        case let .showCached(time):
-            wantedTime = time
+        case let .show(picture):
+            wantedTime = core.target
+            wantedGap = picture.gap
+            switch picture {
+            case let .exact(time): wantedTime = time
+            case .rough: break
+            case .coming: stats.askedPlayer() // 还没备到手指下，正等着
+            }
             cache?.open(at: core.target, velocity: core.velocity(at: now))
             showNearest()
+            if let time = picture.time, let overlayTime, abs(overlayTime - time) < 0.001 {
+                stats.isNearest(gap: wantedGap, at: now)
+            }
         case nil:
             break
         }
@@ -207,7 +231,7 @@ final class ScrubDriver: NSObject {
         lastOverlayTime = picture.time
         cachedFrameCount += 1
         if isScrubbing {
-            stats.changed(to: picture.time, at: CACurrentMediaTime(), prepared: true)
+            stats.changed(to: picture.time, at: CACurrentMediaTime(), prepared: true, gap: wantedGap)
         }
     }
 
@@ -252,7 +276,7 @@ final class ScrubDriver: NSObject {
         } else {
             keyFrameSeekCount += 1
         }
-        frameCache?.playerSeekStarted()
+        frameCache?.playerSeekStarted(exact: command.exact)
         let time = CMTime(seconds: command.time, preferredTimescale: 90_000)
         let tolerance = command.exact ? CMTime.zero : CMTime.positiveInfinity
         player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
@@ -267,9 +291,11 @@ final class ScrubDriver: NSObject {
         // 被更新的跳转取代的旧跳转：不管它。
         guard id == generation else { return }
         seekInFlight = false
-        // 精确跳转真正完成了：记下花了多久（含回到主线程），门槛按这台手机、这个视频、这个方向的实际速度调
-        if sentExact, finished {
+        // 跳转真正完成了：记下花了多久（含回到主线程），门槛按这台手机、这个视频、这个方向的实际速度调
+        if finished, sentExact {
             core.recordExactSeek(duration: CACurrentMediaTime() - sentAt)
+        } else if finished, sentWhileScrubbing {
+            core.recordKeyFrameSeek(duration: CACurrentMediaTime() - sentAt)
         }
         if finished {
             // 关键帧跳转停在附近的关键帧上，不是手指指的地方
@@ -280,7 +306,7 @@ final class ScrubDriver: NSObject {
             let now = CACurrentMediaTime()
             stats.seekDone(seconds: now - sentAt, exact: sentExact, backward: sentBackward)
             if isScrubbing, !core.showingCache {
-                stats.changed(to: playerTime, at: now, prepared: false)
+                stats.changed(to: playerTime, at: now, prepared: false, gap: sentExact ? 0 : core.keyFrameInterval)
             }
         }
         // 播放器已经画出跳到的那一帧：盖着的画面可以拿掉了（手指又动起来、接着用备好的画面时不拿）
@@ -299,7 +325,7 @@ final class ScrubDriver: NSObject {
                 lastLandingMs = (CACurrentMediaTime() - start) * 1000
                 landingStart = nil
             }
-            frameCache?.anchorMoved(to: currentTime)
+            frameCache?.moved(to: currentTime)
         }
         // 1.3.3：播放器不再跳了，后台可以接着备画面
         if !seekInFlight {

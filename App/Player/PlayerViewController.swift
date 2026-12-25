@@ -469,16 +469,19 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
 
     private func updateScrubStats() {
         let ready = frameCache.readySeconds(around: scrubber.currentTime)
-        scrubStatsView.show(scrubber.stats.report(
+        scrubStatsView.show(scrubber.stats.report(ScrubStats.Surroundings(
             behind: ready.behind,
             ahead: ready.ahead,
+            overview: frameCache.overview.map { ($0.count, $0.spacing) },
             landing: scrubber.lastLandingMs,
             megabytes: frameCache.byteCount >> 20,
+            decoding: frameCache.decodingCost,
             packing: frameCache.packingCost,
             opening: frameCache.openingCost?.average,
             isPlain: frameCache.usesPlainPictures,
-            fallsBehind: frameCache.fallsBehind
-        ))
+            fallsBehind: frameCache.fallsBehind,
+            playing: frameCache.playingFrameRate
+        )))
     }
 
     private func setUpObservers() {
@@ -572,7 +575,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
                 guard let self else { return }
                 if let interval {
                     self.scrubber.keyFrameInterval = interval
-                    self.frameCache.keyFrameInterval = interval
+                    self.frameCache.setKeyFrameInterval(interval)
                 }
                 #if DEBUG
                 self.keyFrameProbeResult = interval.map { String(format: "%.2f", $0) } ?? "none"
@@ -580,7 +583,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             }
         }
 
-        // 拖动用的画面：在后台把当前位置前后各 60 秒备好
+        // 拖动用的画面：在后台备好当前位置前后各 60 秒的（左右滑用），和整部片子疏疏的一套（拖进度条用）
         frameCache.prepare(duration: duration)
         if let resume = store.resumePosition(for: video.id), resume > 0, resume < duration - 1 {
             scrubber.seek(to: resume)
@@ -1071,7 +1074,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         hideControlsTask?.cancel()
         swipeStart = scrubber.currentTime
         swipeTarget = swipeStart
-        scrubber.beginScrubbing(source: .swipe)
+        scrubber.beginScrubbing(
+            source: .swipe,
+            secondsPerPoint: SwipeSeek.fullWidthSeconds / max(Double(view.bounds.width), 1)
+        )
         updateSpinner()
         showSwipeHUD()
     }
@@ -1113,7 +1119,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private func seekBarBegan() {
         guard isReady else { return }
         hideControlsTask?.cancel()
-        scrubber.beginScrubbing(source: .seekBar)
+        scrubber.beginScrubbing(source: .seekBar, secondsPerPoint: controls.seekBar.secondsPerPoint)
         updateSpinner()
     }
 
@@ -1124,6 +1130,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     }
 
     private func seekBarFineLevelChanged(_ level: Int) {
+        if scrubber.isScrubbing {
+            scrubber.secondsPerPoint = controls.seekBar.secondsPerPoint
+        }
         if level > 0 {
             scrubHUD.show(
                 target: controls.seekBar.value,
@@ -1405,7 +1414,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         presenter.present(self, animated: true) { [weak self] in
             if let self {
                 self.brightness.reapplyScreen(self.currentScreen)
-                self.frameCache.anchorMoved(to: self.scrubber.currentTime)
+                self.frameCache.moved(to: self.scrubber.currentTime)
             }
             completion()
         }
@@ -1485,7 +1494,14 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             // 1.4：播放中往前最多备好过几秒、备不过来停过几次。App 自己记着：云端模拟器忙的时候，测试问一次探针要好几秒
             "best=" + String(format: "%.1f", bestAheadWhilePlaying),
             "gaveUp=\(timesFellBehind)",
-            // 1.4：慢慢备的时候：几批（4 张一批）、一批平均忙 / 歇多少毫秒、催过解码器几次
+            // 1.5：整部片子那套：备了几张 / 平均隔多久一张（秒）/ 还有几个关键帧没备；没有这一套是「-」
+            "ov=" + (frameCache.overview.map { "\($0.count)/" + String(format: "%.1f", $0.spacing) + "/\($0.pending)" } ?? "-"),
+            // 1.5：播放器实际每秒放出来几张 / 片子每秒几张；掉过帧、这一阵不赶着备（1）
+            "fps=" + (frameCache.playingFrameRate.map { String(format: "%.1f/%.1f", $0.rate, $0.nominal) } ?? "-"),
+            "careful=" + (frameCache.isCautious ? "1" : "0"),
+            // 1.5：后台走一帧片子要多少毫秒（解、缩小、压缩）
+            "dec=" + (frameCache.decodingCost.map { String(format: "%.1f", $0 * 1000) } ?? "-"),
+            // 1.4：解一会儿、歇一会儿的时候：歇过几次、每次平均忙 / 歇多少毫秒、催过解码器几次
             "fill=" + frameCache.fillingPace,
             // 1.4：解开一张（调亮时连调亮一起）要多少毫秒：平均/最长
             "open=" + (frameCache.openingCost.map { String(format: "%.0f/%.0f", $0.average * 1000, $0.longest * 1000) } ?? "-"),

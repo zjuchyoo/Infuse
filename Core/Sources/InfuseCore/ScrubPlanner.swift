@@ -96,6 +96,12 @@ struct ScrubPlanner {
     static let flying = 60.0
     /// 刚跳完、刚开始放：先让播放器缓口气，过这么久再赶（秒）。
     static let breather = 0.3
+    /// 播放器实际放出来的不到片子的这么多，就是在掉帧。
+    static let steady = 0.85
+    /// 掉过帧以后，这么久不赶（秒）。
+    static let caution = 20.0
+    /// 关键帧连着这么多趟一张都没解出来，剩下的就不备了。
+    static let keyFrameTries = 3
 
     // MARK: 片子
 
@@ -116,6 +122,8 @@ struct ScrubPlanner {
     private(set) var nearby = ScrubFrameIndex()
     private(set) var overview: ScrubOverview
     private var keyFrames: [Double]?
+    /// 关键帧连着几趟一张都没解出来
+    private var keyFrameFailures = 0
     private var nextID = 0
     /// 每一张占多少内存；两套里有同一张时只算一次。
     private var sizes: [Int: Int] = [:]
@@ -144,6 +152,9 @@ struct ScrubPlanner {
     /// 开着省电模式，或者手机很烫。
     var savePower = false
     private var rushAfter = 0.0
+    /// 播放掉帧：连着几次了；到什么时候为止不赶。
+    private var stutters = 0
+    private var easyUntil = 0.0
     /// 边播边备，备得比播得还慢的次数；下次什么时候再试。
     private var fellBehind = 0
     private var retryAt = 0.0
@@ -176,8 +187,11 @@ struct ScrubPlanner {
 
     /// 收下一张，返回它的编号（两套都不要时是 nil），和因此扔掉的编号。
     /// `forOverview`：给整部片子备的，离当前位置远也收；两套都看看要不要。
-    mutating func store(time: Double, bytes: Int, forOverview: Bool = false) -> (id: Int?, dropped: [Int]) {
-        if let reached = job?.reached { job?.reached = max(reached, time) } else { job?.reached = time }
+    /// `captured`：播放时从播放器抄来的，不是手上这一趟解出来的。
+    mutating func store(time: Double, bytes: Int, forOverview: Bool = false, captured: Bool = false) -> (id: Int?, dropped: [Int]) {
+        if !captured {
+            if let reached = job?.reached { job?.reached = max(reached, time) } else { job?.reached = time }
+        }
         let id = nextID
         var wanted = false
         // 给整部片子备的，离当前位置远的不往前后 60 秒那套里放：放了也是马上被扔
@@ -243,6 +257,7 @@ struct ScrubPlanner {
     mutating func usePlainPictures(bytesPerPicture: Int) -> [Int] {
         guard nearby.spacing < 1.0 / 15 else { return [] }
         nearby.spacing = 1.0 / 15
+        budget.bytesPerPicture = bytesPerPicture
         // 压缩失败时漏掉的那几段重新备；不用压缩了，播放时可能就跟得上了：马上再试
         attempted.removeAll()
         fellBehind = 0
@@ -426,6 +441,25 @@ struct ScrubPlanner {
         rushAfter = now + Self.breather
     }
 
+    /// 播放中每半秒问一次播放器：最近每秒放出来几张（`rate`）、片子本来每秒几张（`nominal`）。
+    ///
+    /// 最后一道保险：后台再怎么算着来，万一还是把播放拖慢了，接下来一阵就不赶，和 1.4 一样慢慢备。
+    /// 刚跳完、刚开始放的头两秒，系统给的数还没准，不看。
+    mutating func playbackSeen(rate: Double, nominal: Double, at now: Double) {
+        guard isPlaying, !isBuffering, seeking == .none, now - rushAfter > 2 - Self.breather, rate > 0, nominal > 0 else {
+            stutters = 0
+            return
+        }
+        stutters = rate < nominal * Self.steady ? stutters + 1 : 0
+        if stutters >= 2 {
+            stutters = 0
+            easyUntil = now + Self.caution
+        }
+    }
+
+    /// 播放掉过帧，这一阵不赶着备。
+    func isCautious(at now: Double) -> Bool { now < easyUntil }
+
     // MARK: - 用多大力气
 
     /// 播放时先不备，只靠顺手抄。暂停了照样全速备。
@@ -463,7 +497,7 @@ struct ScrubPlanner {
         if isPlaying {
             guard !savePower, !fallsBehind(at: now) else { return .paused }
             // 刚到新地方：前后没备够就赶，够了再放慢（1.4 一直慢慢来，到新地方过十秒再滑，七到九成会卡一下）
-            let hurry = now >= rushAfter && (isKeyFrames || (isNearby && !isReady(Self.enough)))
+            let hurry = now >= rushAfter && !isCautious(at: now) && (isKeyFrames || (isNearby && !isReady(Self.enough)))
             return .alongside(hurry: hurry)
         }
         return savePower ? .gentle(hurry: false) : .full
@@ -722,6 +756,7 @@ struct ScrubPlanner {
                     attempted += nearby.uncovered(in: tried, half: half)
                 }
             case let .keyFrames(times):
+                keyFrameFailures = 0
                 overview.finished(keyFrames: times)
             case .between:
                 overview.finished(between: tried)
@@ -730,9 +765,17 @@ struct ScrubPlanner {
             fellBehind += 1
             retryAt = now + ScrubKeepUp.retryAfter(times: fellBehind)
         case .failed:
-            // 整部片子那套备不了就算了，不影响左右滑
-            if case let .keyFrames(times) = finished.errand { overview.finished(keyFrames: times) }
-            if case let .between(range) = finished.errand { overview.finished(between: range) }
+            // 整部片子那套备不了就算了，不影响左右滑（前后 60 秒的备不了，App 隔一会儿再试）
+            switch finished.errand {
+            case .nearby:
+                break
+            case .keyFrames:
+                // 可能只是解码器一时用不了：再试。连着几次一张都没有（比如没下载完的片子，后面读不出来），剩下的就不备了
+                keyFrameFailures += 1
+                if keyFrameFailures >= Self.keyFrameTries { overview.skipPending() }
+            case let .between(range):
+                overview.finished(between: range)
+            }
         case .stopped:
             break
         }

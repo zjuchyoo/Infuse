@@ -118,6 +118,11 @@ struct ScrubOverview {
         pending.removeAll { !index.wants($0) }
     }
 
+    /// 剩下的关键帧都解不出来，不备了；已经备好的接着用。
+    mutating func skipPending() {
+        pending.removeAll()
+    }
+
     /// 接下来备哪几个关键帧：从手指 / 播放位置往两边，近的先来；手指正往一边走时，另一边按四倍距离算。
     /// 只要 `within` 秒以内的，最多 `limit` 个。没有了返回空的。
     func nextKeyFrames(near anchor: Double, heading: ScrubHeading = .none, within: Double = .greatestFiniteMagnitude, limit: Int = batch) -> [Double] {

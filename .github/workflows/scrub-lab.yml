@@ -1,4 +1,4 @@
-# 底层试验：后台备画面的代码（ScrubFiller、ScrubPicture）在真的系统解码器上对不对、快不快、抢不抢播放。
+# 底层试验：后台备画面的代码（ScrubShelf、ScrubFiller、ScrubPicture）在真的系统解码器上对不对、快不快、抢不抢播放。
 # 只编一个命令行小程序，不编 App、不开模拟器，几分钟就完。改了相关文件推到 claude/ 开头的分支会自动跑。
 name: 底层试验
 
@@ -7,11 +7,14 @@ on:
     branches: ["claude/**"]
     paths:
       - "tools/scrub-lab/**"
+      - "App/Player/ScrubShelf.swift"
       - "App/Player/ScrubFiller.swift"
       - "App/Player/ScrubPicture.swift"
       - "App/Player/ScrubViewer.swift"
       - "App/Player/BoostRenderer.swift"
       - "Core/Sources/InfuseCore/FrameCache.swift"
+      - "Core/Sources/InfuseCore/ScrubPlanner.swift"
+      - "Core/Sources/InfuseCore/ScrubOverview.swift"
       - ".github/workflows/scrub-lab.yml"
   workflow_dispatch:
 
@@ -35,7 +38,7 @@ jobs:
         run: |
           swiftc -O -swift-version 5 -suppress-warnings -o "$RUNNER_TEMP/lab" \
             tools/scrub-lab/main.swift \
-            App/Player/ScrubFiller.swift App/Player/ScrubPicture.swift App/Player/ScrubViewer.swift App/Player/BoostRenderer.swift \
+            App/Player/ScrubShelf.swift App/Player/ScrubFiller.swift App/Player/ScrubPicture.swift App/Player/ScrubViewer.swift App/Player/BoostRenderer.swift \
             Core/Sources/InfuseCore/*.swift
 
       # 对不对和机器忙不忙没关系：分三份同时跑，顺便生成下一步要用的片子。
@@ -47,19 +50,28 @@ jobs:
           FILMS="$GITHUB_WORKSPACE/tools/scrub-lab/films"
           LIMIT="$GITHUB_WORKSPACE/tools/scrub-lab/with-limit.sh 240"
           $LIMIT ./lab make speed.mp4 > make.txt 2>&1 & MAKE=$!
+          $LIMIT ./lab make small.mp4 > small.txt 2>&1 & SMALL=$!
           $LIMIT ./lab sharp > sharp.txt 2>&1 & SHARP=$!
           for n in 0 1 2; do $LIMIT ./lab check "$FILMS" $n 3 > check$n.txt 2>&1 & PIDS[$n]=$!; done
           status=0
           for n in 0 1 2; do wait ${PIDS[$n]} || status=1; done
           wait $MAKE || status=1
+          wait $SMALL || status=1
           wait $SHARP || status=1
-          cat check0.txt check1.txt check2.txt make.txt sharp.txt
+          cat check0.txt check1.txt check2.txt make.txt small.txt sharp.txt
           exit $status
 
-      # 量速度时机器上不能有别的事，单独跑；上一步没过也跑，数字照样有用
-      - name: 快不快、抢不抢
+      # 量快慢时机器上不能有别的事，单独跑；上一步没过也跑，数字照样有用
+      - name: 快不快
         if: always()
-        timeout-minutes: 8
+        timeout-minutes: 5
         run: |
           sysctl -n machdep.cpu.brand_string hw.ncpu
-          tools/scrub-lab/with-limit.sh 400 "$RUNNER_TEMP/lab" speed "$RUNNER_TEMP/speed.mp4"
+          tools/scrub-lab/with-limit.sh 240 "$RUNNER_TEMP/lab" speed "$RUNNER_TEMP/speed.mp4"
+
+      # 到了新地方赶着备画面时，播放掉不掉帧、播放器跳转慢不慢
+      - name: 抢不抢
+        if: always()
+        timeout-minutes: 7
+        run: |
+          tools/scrub-lab/with-limit.sh 360 "$RUNNER_TEMP/lab" play "$RUNNER_TEMP/speed.mp4" "$RUNNER_TEMP/small.mp4"

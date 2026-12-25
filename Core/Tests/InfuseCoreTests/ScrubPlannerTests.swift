@@ -554,6 +554,132 @@ final class ScrubPlannerTests: XCTestCase {
         XCTAssertEqual(planner.pace(for: near, at: 7), .full)
     }
 
+    /// 最后一道保险：播放器真的掉帧了，接下来一阵不赶着备；过后再赶。
+    func testStopsRushingWhenPlaybackStutters() {
+        let film = Film()
+        var planner = planner(film)
+        planner.moved(to: 200)
+        planner.playerChanged(isPlaying: true, isBuffering: false, at: 0)
+        let errand = ScrubErrand.nearby(200...201, coarse: false)
+        XCTAssertEqual(planner.pace(for: errand, at: 5), .alongside(hurry: true))
+
+        // 刚开始放的头两秒，数还没准，不算
+        planner.playbackSeen(rate: 5, nominal: 30, at: 0.5)
+        planner.playbackSeen(rate: 9, nominal: 30, at: 1.0)
+        planner.playbackSeen(rate: 12, nominal: 30, at: 1.5)
+        XCTAssertFalse(planner.isCautious(at: 1.6))
+
+        // 偶尔低一次不算；系统还没给出数（0）也不算
+        planner.playbackSeen(rate: 24, nominal: 30, at: 5)
+        planner.playbackSeen(rate: 29.6, nominal: 30, at: 5.5)
+        planner.playbackSeen(rate: 24, nominal: 30, at: 6)
+        planner.playbackSeen(rate: 0, nominal: 30, at: 6.5)
+        planner.playbackSeen(rate: 24, nominal: 30, at: 7)
+        XCTAssertFalse(planner.isCautious(at: 7))
+        XCTAssertEqual(planner.pace(for: errand, at: 7), .alongside(hurry: true))
+
+        // 连着两次都低：放慢
+        planner.playbackSeen(rate: 24, nominal: 30, at: 7.5)
+        XCTAssertTrue(planner.isCautious(at: 7.5))
+        XCTAssertEqual(planner.pace(for: errand, at: 7.5), .alongside(hurry: false))
+        XCTAssertEqual(planner.pace(for: .keyFrames([10]), at: 7.5), .alongside(hurry: false))
+        // 过一阵再赶
+        XCTAssertEqual(planner.pace(for: errand, at: 7.5 + ScrubPlanner.caution), .alongside(hurry: true))
+
+        // 暂停着没有播放可耽误，照样全速
+        planner.playerChanged(isPlaying: false, isBuffering: false, at: 8)
+        XCTAssertEqual(planner.pace(for: errand, at: 8), .full)
+        // 跳转时也不看
+        planner.playerChanged(isPlaying: true, isBuffering: false, at: 40)
+        planner.seekStarted(exact: true)
+        planner.playbackSeen(rate: 3, nominal: 30, at: 50)
+        planner.playbackSeen(rate: 3, nominal: 30, at: 50.5)
+        XCTAssertFalse(planner.isCautious(at: 51))
+    }
+
+    /// 播放时从播放器抄来的画面，不是手上这一趟解出来的：不能当成「已经解到那里了」。
+    func testCapturedPicturesDoNotCountAsProgress() {
+        let film = Film()
+        var planner = planner(film)
+        planner.moved(to: 205)
+        guard case let .start(job) = planner.plan(at: 1) else { return XCTFail("该开始备") }
+        planner.began(job.id, span: 200...210)
+        XCTAssertNotNil(planner.store(time: 205, bytes: 48_000, captured: true).id)
+        XCTAssertNil(planner.job?.reached)
+        XCTAssertNotNil(planner.store(time: 201, bytes: 48_000).id)
+        XCTAssertEqual(planner.job?.reached, 201)
+        _ = planner.store(time: 205.1, bytes: 48_000, captured: true)
+        XCTAssertEqual(planner.job?.reached, 201)
+    }
+
+    /// 没下载完的片子，后面的关键帧读不出来：试几次就不备了，已经有的接着用，前后 60 秒照样备。
+    func testSkipsKeyFramesThatCannotBeRead() {
+        let film = Film()
+        var planner = planner(film)
+        planner.moved(to: 200)
+        planner.setKeyFrames(film.keyFrames)
+        // 400 秒以前的读得出来
+        var failures = 0, errands = 0
+        while errands < 400, case let .start(job) = planner.plan(at: 1) {
+            errands += 1
+            if case let .keyFrames(times) = job.errand, times.allSatisfy({ $0 >= 400 }) {
+                failures += 1
+                planner.finished(job.id, .failed, at: 1)
+            } else if job.span.lowerBound >= 400 {
+                planner.finished(job.id, .failed, at: 1)
+            } else {
+                work(&planner, film, job)
+                for entry in planner.overview.index.entries where entry.time >= 400 { planner.remove(id: entry.id) }
+            }
+        }
+        XCTAssertLessThan(errands, 400, "一直在试")
+        XCTAssertLessThanOrEqual(failures, ScrubPlanner.keyFrameTries)
+        XCTAssertTrue(planner.overview.hasEveryKeyFrame)
+        XCTAssertGreaterThanOrEqual(planner.ready(around: 200).ahead, 59)
+        XCTAssertGreaterThanOrEqual(planner.ready(around: 200).behind, 59)
+        // 前半截的整部片子那套照用
+        guard case let .rough(time, gap)? = planner.prepared(at: 73.2) else { return XCTFail("该有") }
+        XCTAssertEqual(time, 73.2, accuracy: gap)
+        XCTAssertLessThan(gap, 1.5)
+    }
+
+    /// 解码器偶尔用不了一下：关键帧隔一会儿再试，不会因此缺一块。
+    func testRetriesKeyFramesAfterAHiccup() {
+        let film = Film()
+        var planner = planner(film)
+        planner.moved(to: 200)
+        planner.setKeyFrames(film.keyFrames)
+        var stumbles = 0, errands = 0
+        while errands < 400, case let .start(job) = planner.plan(at: 1) {
+            errands += 1
+            if case .keyFrames = job.errand, stumbles < 2 {
+                stumbles += 1
+                planner.finished(job.id, .failed, at: 1)
+            } else {
+                work(&planner, film, job)
+            }
+        }
+        XCTAssertEqual(stumbles, 2)
+        XCTAssertTrue(planner.overview.index.uncovered(in: 0...film.duration - 1).isEmpty)
+    }
+
+    /// 看不了目录的片子：没有整部片子那套，前后 60 秒照样备。
+    func testNoOverviewWithoutADirectory() {
+        let film = Film()
+        var planner = planner(film)
+        planner.moved(to: 200)
+        planner.setKeyFrames(nil)
+        let errands = run(&planner, film)
+        XCTAssertFalse(errands.contains(where: isKeyFrames))
+        XCTAssertFalse(errands.contains(where: isBetween))
+        XCTAssertGreaterThanOrEqual(planner.ready(around: 200).ahead, 59)
+        XCTAssertGreaterThanOrEqual(planner.ready(around: 200).behind, 59)
+        XCTAssertNil(planner.prepared(at: 500))
+        // 清空以后也不会冒出来
+        planner.clear()
+        XCTAssertFalse(run(&planner, film).contains(where: isKeyFrames))
+    }
+
     /// 改存没压缩的小图：整部片子那套少备一些重新来，不占着老的不放。
     func testPlainPicturesStartOver() {
         let film = Film()
