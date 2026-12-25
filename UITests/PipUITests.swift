@@ -52,18 +52,37 @@ final class PipUITests: XCTestCase {
         print("小窗关掉以后的探针：\(closed)")
     }
 
-    /// 查毛病用（2026-12-25）：机器很慢时，小窗刚开好就自己关了、视频停住。后台完全不备画面，看是不是还会这样。
+    /// 查毛病用（2026-12-25）：小窗要开时故意让 Nyx 卡住几秒，看系统等到几秒就自己把小窗关掉、停下视频。
+    /// 只量不判断。卡住的那几行由 tools/slow-small-window.sh 临时加进新旧两个版本（ui-tests.yml 的 part 里带 freeze）。
     @MainActor
-    func testStudyGoingHomeWithoutPreparing() throws {
-        let closed = try goHomeAndComeBack(arguments: ["-uiTestingNoFill", "-uiTestingNoCapture"])
-        print("小窗关掉以后的探针：\(closed)")
-    }
+    func testStudyFreezeNowShort() throws { try measureSlowSmallWindow("Now", [0, 1, 2, 3]) }
 
-    /// 查毛病用：告诉系统进了后台也接着播，看是不是还会停。
     @MainActor
-    func testStudyGoingHomeAllowedToPlayInBackground() throws {
-        let closed = try goHomeAndComeBack(arguments: ["-uiTestingPlaysInBackground"])
-        print("小窗关掉以后的探针：\(closed)")
+    func testStudyFreezeNowLong() throws { try measureSlowSmallWindow("Now", [4, 5, 6, 8]) }
+
+    @MainActor
+    func testStudyFreezeLaterShort() throws { try measureSlowSmallWindow("Later", [1, 2, 3]) }
+
+    @MainActor
+    func testStudyFreezeLaterLong() throws { try measureSlowSmallWindow("Later", [4, 5, 6, 8]) }
+
+    @MainActor
+    private func measureSlowSmallWindow(_ when: String, _ seconds: [Int]) throws {
+        for freeze in seconds {
+            let ui = AppDriver(test: self, startPaused: false, extraArguments: ["-uiTestingFreeze\(when)", "\(freeze)"])
+            ui.openVideo(AppDriver.portraitVideo)
+            ui.waitForProbe("打开后应该开始播放", timeout: 10) { $0["playing"] == "1" }
+            try skipIfPipUnavailable(ui)
+            let start = ui.position()
+            XCUIDevice.shared.press(.home)
+            Thread.sleep(forTimeInterval: Double(9 + freeze))
+            ui.app.activate()
+            let probe = ui.app.staticTexts["player.probe"]
+            XCTAssertTrue(probe.waitForExistence(timeout: 20), "回到 Nyx 应该还在播放界面")
+            let back = ui.probe()
+            let result = back["playing"] == "1" ? "还在播" : "停了"
+            print("探针 \(when) 卡住 \(freeze) 秒：\(result)，放到 \(start) → \(back["pos"] ?? "") 秒，小窗开过 \(back["pipStarts"] ?? "") 次，\(back["pipLog"] ?? "旧版没记")")
+        }
     }
 
     /// 机器很忙时，系统关小窗会顺手把播放器停下（2026-12-22 在 iPad 模拟器上碰到过一次，等不来第二次，

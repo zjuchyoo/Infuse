@@ -76,6 +76,10 @@ jobs:
           ref: ${{ inputs.compare }}
           path: other
 
+      - name: 试验：小窗刚要开时故意卡住几秒（只在这台机器上改）
+        if: contains(inputs.part, 'freeze')
+        run: tools/slow-small-window.sh . other
+
       - name: 准备文件夹
         run: |
           echo "MEDIA=$RUNNER_TEMP/media" >> "$GITHUB_ENV"
