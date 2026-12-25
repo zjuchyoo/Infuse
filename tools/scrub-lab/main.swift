@@ -133,6 +133,9 @@ func close(_ shelf: ScrubShelf) {
 }
 
 let labRecipe = PicturePacker.Recipe(longEdge: 1280, bytesPerPicture: 48_000, nearby: 200 << 20, overview: 60 << 20)
+/// 云端机器没有编码芯片，压一张大的要十几到三十毫秒，播放中备不过来、两秒多就自己停了，看不出抢不抢。
+/// 压很小的只要两三毫秒，和手机压大的差不多快：量快慢、抢不抢时用它（界面测试的 -uiTestingSmallPictures 也是这样）。
+let quickRecipe = PicturePacker.Recipe(longEdge: 320, bytesPerPicture: 8_000, nearby: 44 << 20, overview: 16 << 20)
 
 // MARK: - 只要 ScrubFiller：量它自己的快慢时用，快慢由试验定，一段一段往两边备
 
@@ -411,7 +414,7 @@ func checkFilm(_ url: URL) {
     let absent = keys.filter { key in !set.entries.contains { abs($0.time - key) < set.spacing * 0.75 + 0.001 } }
     // 片子里的每一帧，附近都要有一张：最多差四分之三个间隔再加一帧。这台机器太慢、不补密的除外
     let isTooSlow = (thin.planner.coarseCost ?? thin.planner.fineCost) >= ScrubOverview.slowest
-    let farthest = truth.map { frame in
+    let farthest = truth.filter { $0.time >= start - 0.001 }.map { frame in
         guard let near = set.around(frame.time, duration: duration)?.entry else { return Double.infinity }
         return abs(near.time - frame.time)
     }.max() ?? 0
@@ -1047,7 +1050,7 @@ final class Room {
     }
 
     func open(at position: Double, keyFrameInterval: Double) -> ScrubShelf {
-        let shelf = openShelf(asset, track, duration: duration, keyFrameInterval: keyFrameInterval, recipe: labRecipe, at: position)
+        let shelf = openShelf(asset, track, duration: duration, keyFrameInterval: keyFrameInterval, recipe: quickRecipe, at: position)
         self.shelf = shelf
         return shelf
     }
@@ -1223,7 +1226,7 @@ func playAndFill(_ url: URL, keyFrameInterval: Double) {
                 _ = room.open(at: 3, keyFrameInterval: keyFrameInterval)
                 spin(timeout: 1) { false }
             } else if let pace {
-                let shelf = LabShelf(asset: room.asset, track: room.track, duration: room.duration, keyFrameInterval: keyFrameInterval, recipe: labRecipe)
+                let shelf = LabShelf(asset: room.asset, track: room.track, duration: room.duration, keyFrameInterval: keyFrameInterval, recipe: quickRecipe)
                 shelf.filler.setPace(pace)
                 other = shelf
             }
