@@ -52,39 +52,6 @@ final class PipUITests: XCTestCase {
         print("小窗关掉以后的探针：\(closed)")
     }
 
-    /// 查毛病用（2026-12-25）：小窗要开时故意让 Nyx 卡住几秒，看系统等到几秒就自己把小窗关掉、停下视频。
-    /// 只量不判断。卡住的那几行由 tools/slow-small-window.sh 临时加进新旧两个版本（ui-tests.yml 的 part 里带 freeze）。
-    @MainActor
-    func testStudyFreezeNowShort() throws { try measureSlowSmallWindow("Now", [0, 1, 2, 3]) }
-
-    @MainActor
-    func testStudyFreezeNowLong() throws { try measureSlowSmallWindow("Now", [4, 5, 6, 8]) }
-
-    @MainActor
-    func testStudyFreezeLaterShort() throws { try measureSlowSmallWindow("Later", [1, 2, 3]) }
-
-    @MainActor
-    func testStudyFreezeLaterLong() throws { try measureSlowSmallWindow("Later", [4, 5, 6, 8]) }
-
-    @MainActor
-    private func measureSlowSmallWindow(_ when: String, _ seconds: [Int]) throws {
-        for freeze in seconds {
-            let ui = AppDriver(test: self, startPaused: false, extraArguments: ["-uiTestingFreeze\(when)", "\(freeze)"])
-            ui.openVideo(AppDriver.portraitVideo)
-            ui.waitForProbe("打开后应该开始播放", timeout: 10) { $0["playing"] == "1" }
-            try skipIfPipUnavailable(ui)
-            let start = ui.position()
-            XCUIDevice.shared.press(.home)
-            Thread.sleep(forTimeInterval: Double(9 + freeze))
-            ui.app.activate()
-            let probe = ui.app.staticTexts["player.probe"]
-            XCTAssertTrue(probe.waitForExistence(timeout: 20), "回到 Nyx 应该还在播放界面")
-            let back = ui.probe()
-            let result = back["playing"] == "1" ? "还在播" : "停了"
-            print("探针 \(when) 卡住 \(freeze) 秒：\(result)，放到 \(start) → \(back["pos"] ?? "") 秒，小窗开过 \(back["pipStarts"] ?? "") 次，\(back["pipLog"] ?? "旧版没记")")
-        }
-    }
-
     /// 机器很忙时，系统关小窗会顺手把播放器停下（2026-12-22 在 iPad 模拟器上碰到过一次，等不来第二次，
     /// 用测试开关照着做）：Nyx 应该自己接着播。
     @MainActor
@@ -106,8 +73,8 @@ final class PipUITests: XCTestCase {
             print("回桌面之前的探针：放到 \(start) 秒")
 
             XCUIDevice.shared.press(.home)
-            // 云端模拟器忙的时候开个小窗要十秒：没开好就回来的话，系统会自己把小窗关掉、顺手停下视频，那是另一回事。
-            // 从外面看不出小窗开好没有（iPad 上变成小窗以后，测试程序看到的状态一直是「在前台」），只能多等几秒
+            // 云端模拟器忙的时候开个小窗要好几秒。从外面看不出开好没有（iPad 上变成小窗以后，
+            // 测试程序看到的状态一直是「在前台」），只能多等一会儿
             Thread.sleep(forTimeInterval: 12)
             ui.app.activate()
 
@@ -116,6 +83,7 @@ final class PipUITests: XCTestCase {
             let values = ui.probe()
             print("回到 Nyx 以后的探针：\(values)")
             if filmIsOver(values), attempt < 3 { continue }
+            if systemClosedSmallWindow(values), attempt < 3 { continue }
             if (Int(values["pipStarts"] ?? "") ?? 0) == 0 {
                 throw XCTSkip("模拟器上回桌面没有自动变小窗（这时照旧暂停）")
             }
@@ -137,6 +105,19 @@ final class PipUITests: XCTestCase {
     private func filmIsOver(_ probe: [String: String]) -> Bool {
         guard (Double(probe["pos"] ?? "") ?? 0) >= AppDriver.portraitSeconds - 1 else { return false }
         print("模拟器太慢，片子已经放完了（探针：\(probe)）")
+        return true
+    }
+
+    /// 机器很卡、小窗开得太慢时，系统自己把刚开好的小窗关掉、停下视频（1.4 也一样，2026-12-25 从系统日志里看清的，
+    /// 见 NOTES.md 1.5 第 12 条）：人还没回到 Nyx，小窗就先关了。不是 Nyx 干的，从头再来一次；连着三次都这样就算没过。
+    @MainActor
+    private func systemClosedSmallWindow(_ probe: [String: String]) -> Bool {
+        let events = probe["pipLog"] ?? ""
+        guard let closing = events.range(of: "小窗要关"),
+              let back = events.range(of: "回来@"),
+              closing.lowerBound < back.lowerBound
+        else { return false }
+        print("模拟器太慢，系统自己把小窗关了（探针：\(events)）")
         return true
     }
 

@@ -1295,9 +1295,6 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.notePip("媒体服务重启了") }
             .store(in: &cancellables)
-        if ProcessInfo.processInfo.arguments.contains("-uiTestingPlaysInBackground") {
-            player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
-        }
     }
 
     nonisolated private static func reason(of note: Notification) -> String {
