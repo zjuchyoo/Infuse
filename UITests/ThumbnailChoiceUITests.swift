@@ -140,8 +140,15 @@ final class ThumbnailChoiceUITests: XCTestCase {
         let slider = ui.app.sliders["thumbPick.timeline"]
         XCTAssertTrue(slider.waitForExistence(timeout: 5), "应该有时间轴")
         slider.adjust(toNormalizedSliderPosition: 0.7)
+        let dragged = Date()
+        var told = false
         waitUntil("拖到 70% 以后应该在那附近重新挑一帧", timeout: 40, ui: ui) {
             picked = Self.pickedValue(preview)
+            // 半天没反应：记下时间轴停在哪、大图说自己在干什么（空的是还在拖或还在找），分清是没拖动还是没挑出来
+            if !told, Date().timeIntervalSince(dragged) > 25 {
+                told = true
+                print("实测探针 拖动选帧 拖了没反应：时间轴 \(slider.value ?? "-")，大图「\(preview.value ?? "-")」")
+            }
             return picked.seconds >= 0 && picked.position > first.position + 5
         }
         XCTAssertEqual(picked.seconds, picked.position, accuracy: 0.55, "挑出来的帧应该在时间轴位置前后半秒里")

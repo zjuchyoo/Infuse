@@ -70,6 +70,7 @@ final class PipUITests: XCTestCase {
             if filmIsOver(opened), attempt < 3 { continue }
             try skipIfPipUnavailable(ui)
             let start = ui.position()
+            print("回桌面之前的探针：放到 \(start) 秒")
 
             XCUIDevice.shared.press(.home)
             Thread.sleep(forTimeInterval: 4)
