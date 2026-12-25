@@ -19,6 +19,8 @@ final class SeekBar: UIControl {
     var onFineLevelChanged: (@MainActor (Int) -> Void)?
 
     private let edge: CGFloat = 10
+    /// 轨道底下一圈半透明的黑：控制栏不再压暗画面，很亮的画面上也要看得见轨道
+    private let trackEdgeLayer = CALayer()
     private let trackLayer = CALayer()
     private let playedLayer = CAGradientLayer()
     private let playedMask = CALayer()
@@ -30,7 +32,8 @@ final class SeekBar: UIControl {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        trackLayer.backgroundColor = UIColor.white.withAlphaComponent(0.25).cgColor
+        trackEdgeLayer.backgroundColor = UIColor.black.withAlphaComponent(0.35).cgColor
+        trackLayer.backgroundColor = UIColor.white.withAlphaComponent(0.3).cgColor
         playedLayer.colors = [UIPalette.orangeDeep.cgColor, UIPalette.orangeLight.cgColor]
         playedLayer.startPoint = CGPoint(x: 0, y: 0.5)
         playedLayer.endPoint = CGPoint(x: 1, y: 0.5)
@@ -40,10 +43,10 @@ final class SeekBar: UIControl {
         haloLayer.opacity = 0
         thumbLayer.backgroundColor = UIColor.white.cgColor
         thumbLayer.shadowColor = UIColor.black.cgColor
-        thumbLayer.shadowOpacity = 0.3
+        thumbLayer.shadowOpacity = 0.6
         thumbLayer.shadowRadius = 2
         thumbLayer.shadowOffset = .zero
-        for sublayer in [trackLayer, playedLayer, haloLayer, thumbLayer] as [CALayer] {
+        for sublayer in [trackEdgeLayer, trackLayer, playedLayer, haloLayer, thumbLayer] as [CALayer] {
             layer.addSublayer(sublayer)
         }
         isAccessibilityElement = true
@@ -92,6 +95,8 @@ final class SeekBar: UIControl {
         let midY = bounds.midY
         let fraction = duration > 0 ? CGFloat(min(max(value / duration, 0), 1)) : 0
         let trackRect = CGRect(x: edge, y: midY - trackHeight / 2, width: trackWidth, height: trackHeight)
+        trackEdgeLayer.frame = trackRect.insetBy(dx: -1, dy: -1)
+        trackEdgeLayer.cornerRadius = trackHeight / 2 + 1
         trackLayer.frame = trackRect
         trackLayer.cornerRadius = trackHeight / 2
         playedLayer.frame = trackRect

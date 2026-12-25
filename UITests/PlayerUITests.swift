@@ -346,6 +346,44 @@ final class PlayerUITests: XCTestCase {
         }
     }
 
+    // MARK: - 控制栏
+
+    /// 1.4 的反馈：点一下屏幕出现控制栏时画面会变暗，要改成亮度不变。
+    @MainActor
+    func testControlsDoNotDimPortraitPicture() throws {
+        try checkControlsKeepBrightness(AppDriver.portraitVideo, "竖屏")
+    }
+
+    @MainActor
+    func testControlsDoNotDimLandscapePicture() throws {
+        try checkControlsKeepBrightness(AppDriver.landscapeVideo, "横屏")
+    }
+
+    /// 停在同一帧，控制栏藏着、显示着各截一张图，避开按钮和字，比画面的颜色。
+    @MainActor
+    private func checkControlsKeepBrightness(_ video: String, _ name: String) throws {
+        let ui = AppDriver(test: self)
+        ui.openVideo(video)
+        if video == AppDriver.landscapeVideo, UIDevice.current.userInterfaceIdiom != .pad {
+            ui.waitForProbe("横屏视频打开后应该自动转成横屏", timeout: 8) { $0["orient"] == "landscape" }
+            Thread.sleep(forTimeInterval: 1) // 等转屏动画走完
+        }
+        let points = [0.34, 0.66].flatMap { y in [0.25, 0.5, 0.75].map { x in CGPoint(x: x, y: y) } }
+        ui.setControls(visible: false)
+        let before = ui.colors(at: points)
+        ui.setControls(visible: true)
+        let after = ui.colors(at: points)
+        ui.screenshot("控制栏（\(name)）", intoLog: true, longSide: 1200)
+        XCTAssertEqual(before.count, points.count)
+        XCTAssertEqual(after.count, points.count)
+        for (point, (old, new)) in zip(points, zip(before, after)) {
+            let text = String(format: "(%.2f, %.2f) 控制栏出现前 %.2f %.2f %.2f，出现后 %.2f %.2f %.2f", point.x, point.y, old.0, old.1, old.2, new.0, new.1, new.2)
+            print("控制栏颜色：\(text)")
+            XCTAssertGreaterThan(max(old.0, old.1, old.2), 0.2, "这一点应该是视频画面，不是黑的：\(text)")
+            XCTAssertLessThan(max(abs(old.0 - new.0), abs(old.1 - new.1), abs(old.2 - new.2)), 0.03, "控制栏出现时画面不能变暗：\(text)")
+        }
+    }
+
     // MARK: - 横竖屏
 
     /// 1.0 的反馈：横屏视频打开后没有自动横过来。
@@ -563,6 +601,16 @@ final class AppDriver {
         XCTAssertGreaterThanOrEqual(seen.filter { off($0) < 0.12 }.count, 2, "\(name)颜色不对：应该是 \(wanted)，看到 \(text)")
     }
 
+    /// 截图里几个点（0～1 的相对位置，按眼睛看到的方向）的颜色。
+    func colors(at points: [CGPoint]) -> [TestVideoPalette.RGB] {
+        let shot = XCUIScreen.main.screenshot().image
+        // 横屏时截图是竖着存的，先摆正再取点
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let upright = UIGraphicsImageRenderer(size: shot.size, format: format).image { _ in shot.draw(at: .zero) }
+        return points.compactMap { TestVideoPalette.color(in: upright, at: $0) }
+    }
+
     @discardableResult
     func waitForPosition(_ message: String, timeout: TimeInterval = 6, _ condition: (Double) -> Bool) -> Double {
         let values = waitForProbe(message, timeout: timeout) { condition(Double($0["pos"] ?? "") ?? -1) }
@@ -586,7 +634,7 @@ final class AppDriver {
     }
 
     /// `intoLog`：再缩小一份打进日志（云端助手下载不了产物，只能看日志），用 tools/screens-from-log.py 还原成图片。
-    func screenshot(_ name: String, intoLog: Bool = false) {
+    func screenshot(_ name: String, intoLog: Bool = false, longSide: CGFloat = 480) {
         let shot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: shot)
         attachment.name = name
@@ -594,7 +642,7 @@ final class AppDriver {
         test.add(attachment)
         guard intoLog else { return }
         let size = shot.image.size
-        let scale = 480 / max(size.width, size.height)
+        let scale = longSide / max(size.width, size.height)
         let small = CGSize(width: size.width * scale, height: size.height * scale)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
