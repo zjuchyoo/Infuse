@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: 只跑一部分：check（对不对）、speed（快不快）、play（抢不抢），不填就全跑
+        description: 只跑一部分：check（对不对）、speed（快不快）、play（抢不抢）、long1 / long2 / …（只比播放，放很多轮，几台机器可以一起跑），不填就全跑
         type: string
         default: ""
 
@@ -88,3 +88,11 @@ jobs:
         timeout-minutes: 7
         run: |
           tools/scrub-lab/with-limit.sh 360 "$RUNNER_TEMP/lab" play "$RUNNER_TEMP/speed.mp4" "$RUNNER_TEMP/small.mp4"
+
+      # 云端机器自己也会卡一下，几轮看不出是不是后台抢的：三种办法轮流放十四分钟，加起来比
+      - name: 只比播放（很多轮）
+        if: startsWith(inputs.only, 'long')
+        timeout-minutes: 17
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu
+          tools/scrub-lab/with-limit.sh 960 "$RUNNER_TEMP/lab" long "$RUNNER_TEMP/small.mp4" 840

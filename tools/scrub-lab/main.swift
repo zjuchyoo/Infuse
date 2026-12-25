@@ -10,6 +10,7 @@
 //                                            （640×360 的一张要 8～16 毫秒，播放中两秒多就判成追不上、停了，量不到赶的过程）
 //   ./lab speed speed.mp4                    快不快：备一张要多久、一张多大、滑动时每秒能换几张
 //   ./lab play speed.mp4 small.mp4           抢不抢：到了新地方赶着备画面时，播放掉不掉帧，播放器跳转慢不慢；多久备好
+//   ./lab long small.mp4 840                 只比播放：不备 / 1.4 那样 / 1.5 轮流放 840 秒，看谁少放了画面
 //
 // check、play 有错就以失败退出；speed、play 里的快慢是云端虚拟机上的数字，只用来前后对比，不代表真机。
 import AVFoundation
@@ -1201,6 +1202,80 @@ final class Room {
     }
 }
 
+/// 播放时后台怎么备。
+enum FillWay: String, CaseIterable {
+    case none = "不备画面", gentle = "慢慢备（1.4 那样）", real = "1.5 的规矩"
+    /// 只是对照，App 播放中不会这样
+    case full = "全速备（对照）"
+}
+
+struct FillRun {
+    var playback: Room.Playback
+    /// 1.5 的规矩：备好的画面；慢慢备、全速备：备的那一份
+    var shelf: ScrubShelf?
+    var other: LabShelf?
+    var diary: Room.Diary?
+}
+
+/// 跳到 `place` 接着播 `seconds` 秒，同时按 `way` 备画面。看完结果要 `endRun`。
+func playOnce(_ room: Room, _ way: FillWay, at place: Double, keyFrameInterval: Double, seconds: Double) -> FillRun {
+    _ = room.seek(3)
+    var other: LabShelf?
+    var running = true
+    if way == .real {
+        _ = room.open(at: 3, keyFrameInterval: keyFrameInterval)
+        spin(timeout: 1) { false }
+    } else if way != .none {
+        let shelf = LabShelf(asset: room.asset, track: room.track, duration: room.duration, keyFrameInterval: keyFrameInterval, recipe: quickRecipe)
+        shelf.filler.setPace(way == .full ? .full : .alongside(hurry: false))
+        other = shelf
+    }
+    _ = room.seek(place)
+    func next() {
+        guard running, let other else { return }
+        _ = other.startNext(anchor: room.player.currentTime().seconds, reach: 60, isPlaying: true, finish: { next() })
+    }
+    next()
+    let diary = room.shelf.map { Room.Diary($0) }
+    let playback = room.play(seconds: seconds, diary: diary)
+    running = false
+    other?.filler.stop()
+    return FillRun(playback: playback, shelf: room.shelf, other: other, diary: diary)
+}
+
+func endRun(_ run: FillRun, _ room: Room) {
+    room.closeShelf()
+    spin(timeout: 3) { ScrubFiller.runningNow == 0 }
+    run.other?.filler.release()
+}
+
+/// 只比一件事：边放边备会不会少放画面。三种办法轮流放，每轮换个先后，放到时间用完为止。
+/// 云端机器自己也会卡一下，一两轮看不出来，要很多轮加起来比。
+func playManyTimes(_ url: URL, keyFrameInterval: Double, seconds: Double, limit: Double) {
+    guard let room = Room(url) else { problems += 1; print("✘ 片子打不开"); return }
+    print("---- \(room.width)×\(room.height)、\(Int(room.fps)) 帧，每次播 \(Int(seconds)) 秒 ----")
+    let ways: [FillWay] = [.none, .gentle, .real]
+    let end = CACurrentMediaTime() + limit
+    var round = 0
+    while CACurrentMediaTime() + Double(ways.count) * (seconds + 3) < end {
+        round += 1
+        for turn in ways.indices {
+            autoreleasepool {
+                let way = ways[(turn + round) % ways.count]
+                let run = playOnce(room, way, at: room.duration * 0.55, keyFrameInterval: keyFrameInterval, seconds: seconds)
+                let result = run.playback
+                let pictures = run.shelf.map { $0.planner.nearby.count + $0.planner.overview.index.count } ?? run.other?.index.count ?? 0
+                let cost = run.shelf?.decodingCost ?? run.other.map { $0.costs.reduce(0, +) / Double(max($0.costs.count, 1)) } ?? 0
+                print("第 \(round) 轮 · \(way.rawValue)：换了 \(result.frames) 张（该有 \(result.expected)），换得晚 \(result.late) 次，最长 \(ms(result.longest)) 毫秒没换，"
+                    + "备好 \(pictures) 张，走一帧 \(ms(cost)) 毫秒\(run.shelf.map { $0.planner.isCautious(at: CACurrentMediaTime()) } == true ? "，掉帧、放慢了" : "")"
+                    + (result.lateMoments.isEmpty ? "" : "；换得晚的：" + result.lateMoments.prefix(12).joined(separator: "；")))
+                endRun(run, room)
+            }
+        }
+    }
+    print("放了 \(round) 轮")
+}
+
 /// `seconds`、`rounds`：每次播多久、「不备」和「1.5 的规矩」轮流播几遍。
 func playAndFill(_ url: URL, keyFrameInterval: Double, seconds: Double, rounds: Int, patience: Double) {
     guard let room = Room(url) else { problems += 1; print("✘ 片子打不开"); return }
@@ -1218,56 +1293,34 @@ func playAndFill(_ url: URL, keyFrameInterval: Double, seconds: Double, rounds: 
     }
 
     // 1. 播放：跳到新地方接着播。不备 / 1.5 的规矩轮流来几遍；慢慢备（1.4 那样）、全速（只是对照，App 播放中不会这样）各一遍
-    var sums: [String: (frames: Int, expected: Int, late: Int, longest: Double)] = [:]
+    var sums: [FillWay: (frames: Int, expected: Int, late: Int, longest: Double)] = [:]
     for round in 1...rounds {
-        for (name, pace) in [("不备画面", ScrubFillPace?.none), ("慢慢备（1.4 那样）", .alongside(hurry: false)), ("1.5 的规矩", nil), ("全速备（对照）", .full)] {
-            if round > 1, pace != nil { continue }
-            _ = room.seek(3)
-            let isReal = name.hasPrefix("1.5")
-            var other: LabShelf?
-            var running = true
-            if isReal {
-                _ = room.open(at: 3, keyFrameInterval: keyFrameInterval)
-                spin(timeout: 1) { false }
-            } else if let pace {
-                let shelf = LabShelf(asset: room.asset, track: room.track, duration: room.duration, keyFrameInterval: keyFrameInterval, recipe: quickRecipe)
-                shelf.filler.setPace(pace)
-                other = shelf
-            }
-            _ = room.seek(place)
-            func next() {
-                guard running, let other else { return }
-                _ = other.startNext(anchor: room.player.currentTime().seconds, reach: 60, isPlaying: true, finish: { next() })
-            }
-            next()
-            let diary = room.shelf.map { Room.Diary($0) }
-            let result = room.play(seconds: seconds, diary: diary)
-            running = false
-            let sum = sums[name] ?? (0, 0, 0, 0)
-            sums[name] = (sum.frames + result.frames, sum.expected + result.expected, sum.late + result.late, max(sum.longest, result.longest))
-            other?.filler.stop()
+        for way in FillWay.allCases {
+            if round > 1, way == .gentle || way == .full { continue }
+            let run = playOnce(room, way, at: place, keyFrameInterval: keyFrameInterval, seconds: seconds)
+            let result = run.playback
+            let sum = sums[way] ?? (0, 0, 0, 0)
+            sums[way] = (sum.frames + result.frames, sum.expected + result.expected, sum.late + result.late, max(sum.longest, result.longest))
             var tail = ""
-            if let shelf = room.shelf {
+            if let shelf = run.shelf {
                 let ready = shelf.planner.ready(around: room.player.currentTime().seconds)
                 tail = "；多久备好（秒）：\(timeline(result.readyAt))，播完时前 \(Int(ready.behind)) / 后 \(Int(ready.ahead))，整部片子 \(shelf.planner.overview.index.count) 张，"
                     + "走一帧 \(ms(shelf.decodingCost ?? 0)) 毫秒、可跳过 \(Int(shelf.planner.skippable * 100))%\(shelf.planner.isCautious(at: CACurrentMediaTime()) ? "，掉帧、放慢了" : "")，" + numbers(shelf)
-            } else if let other {
+            } else if let other = run.other {
                 let position = room.player.currentTime().seconds
                 tail = "；播完时前 \(Int(other.index.ready(from: position, forward: false, limit: 60))) / 后 \(Int(other.index.ready(from: position, forward: true, limit: 60)))，"
                     + "\(other.jobs) 趟、存下 \(other.index.count) 张，走一帧 \(ms(other.costs.reduce(0, +) / Double(max(other.costs.count, 1)))) 毫秒"
             }
-            print("播放 · \(name)：换了 \(result.frames) 张（该有 \(result.expected)），换得晚 \(result.late) 次，最长 \(ms(result.longest)) 毫秒没换"
+            print("播放 · \(way.rawValue)：换了 \(result.frames) 张（该有 \(result.expected)），换得晚 \(result.late) 次，最长 \(ms(result.longest)) 毫秒没换"
                 + "，系统说每秒 \(result.rates.map { String(format: "%.0f", $0) }.joined(separator: " ")) 张" + tail)
             if !result.lateMoments.isEmpty { print("    换得晚的：" + result.lateMoments.prefix(8).joined(separator: "；")) }
-            if let diary { print(diary.text) }
-            room.closeShelf()
-            spin(timeout: 3) { ScrubFiller.runningNow == 0 }
-            other?.filler.release()
+            if let diary = run.diary { print(diary.text) }
+            endRun(run, room)
         }
     }
-    for name in ["不备画面", "1.5 的规矩"] {
-        if let sum = sums[name] {
-            print("播放合计 · \(name)：换了 \(sum.frames) 张（该有 \(sum.expected)），换得晚 \(sum.late) 次，最长 \(ms(sum.longest)) 毫秒")
+    for way in [FillWay.none, .real] {
+        if let sum = sums[way] {
+            print("播放合计 · \(way.rawValue)：换了 \(sum.frames) 张（该有 \(sum.expected)），换得晚 \(sum.late) 次，最长 \(ms(sum.longest)) 毫秒")
         }
     }
 
@@ -1447,6 +1500,10 @@ case "play":
     // 大片子这台机器备不过来：只看追不上时会不会自己停、不耽误播放
     playAndFill(URL(fileURLWithPath: argument(2, "speed.mp4")), keyFrameInterval: 10.4, seconds: 6, rounds: 2, patience: 20)
     playAndFill(URL(fileURLWithPath: argument(3, "small.mp4")), keyFrameInterval: 5, seconds: 12, rounds: 3, patience: 40)
+    exit(problems == 0 ? 0 : 1)
+case "long":
+    print("==== 边放边备会不会少放画面（很多轮加起来比）====")
+    playManyTimes(URL(fileURLWithPath: argument(2, "small.mp4")), keyFrameInterval: 5, seconds: 12, limit: Double(argument(3, "840")) ?? 840)
     exit(problems == 0 ? 0 : 1)
 default:
     let films = URL(fileURLWithPath: argument(2, "tools/scrub-lab/films"))
