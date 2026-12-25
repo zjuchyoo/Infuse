@@ -638,6 +638,25 @@ func readyAfter(_ film: Film, _ dev: Device, _ v: Version, playing: Bool) -> (St
     return ("\(at[30] ?? "备不到") / \(at[50] ?? "备不到") 秒", d.latest)
 }
 
+/// 停在三成的地方（或者从那里放），整部片子的关键帧多久备齐、全部补完要多久，一共几张、占多少内存。
+func wholeFilm(_ film: Film, _ dev: Device, playing: Bool) -> String {
+    reset(Version(name: "1.5"))
+    let w = World(), chip = Chip(w), at = film.duration * 0.3
+    let shelf = Shelf15(w, film, dev, chip, at: at, overview: true)
+    let d = Driver(w, film, dev, chip, shelf, at: at)
+    if playing { d.play() } else { shelf.landed(at) }
+    var keys: Double?, all: Double?
+    while w.now < 600, all == nil {
+        w.run(until: w.now + 0.1)
+        if keys == nil, shelf.plan.overview.hasEveryKeyFrame { keys = w.now }
+        if w.now > 1, shelf.plan.job == nil { all = w.now }
+    }
+    let entries = shelf.plan.overview.index.entries
+    let here = entries.filter { abs($0.time - at) < 300 }.count
+    func text(_ t: Double?) -> String { t.map { String(format: "%5.1f 秒", $0) } ?? "十分钟还没完" }
+    return "\(playing ? "播放" : "暂停")：关键帧 \(text(keys))，全部 \(text(all))，\(entries.count) 张（前后五分钟平均隔 \(String(format: "%.1f", 600 / Double(max(here, 1)))) 秒），两套一共 \(shelf.bytes >> 20) MB"
+}
+
 let kinds: [(String, Film, Device)] = [
     ("1080p 30 帧、5 秒一个关键帧，解一张原片 1 毫秒", Film(), Device()),
     ("同上，解一张原片 2.5 毫秒（往慢里估）", Film(), Device(decode: 0.0025)),
@@ -665,7 +684,12 @@ let films: [(String, Film, Device)] = [
     ("2 小时、24 帧、10 秒一个关键帧", Film(duration: 7200, fps: 24, gop: 10), Device()),
     ("2 小时、24 帧、2 秒一个关键帧", Film(duration: 7200, fps: 24, gop: 2), Device()),
 ]
-if which.hasPrefix("t") {
+if which.hasPrefix("f") {
+    // f<片子>：整部片子那套多久备完
+    let (label, film, dev) = films[Int(which.dropFirst()) ?? 0]
+    print("\n【整部片子多久备完】\(label)")
+    for playing in [false, true] { print(wholeFilm(film, dev, playing: playing)) }
+} else if which.hasPrefix("t") {
     // t<片子>,<放了几秒>,<动作 0 滑三分之一 1 滑大半屏 2 连滑 3 滑滑停停>,<第几个起点>,<方向>,<播放 1 暂停 0>
     let a = which.dropFirst().split(separator: ",").map { Double($0)! }
     let (_, film, dev) = kinds[Int(a[0])]

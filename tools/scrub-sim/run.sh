@@ -9,7 +9,7 @@ trap 'rm -rf "$work"' EXIT
 cp "$core"/{FrameCache,ScrubOverview,ScrubPlanner,ScrubStats,Scrubbing}.swift "$here/main.swift" "$work/"
 # 这些常数在模拟里要能调
 sed -i -E 's/static let (preparedSettleDelay|denseGap|enough|comfortable|urgent)\b/nonisolated(unsafe) static var \1/' "$work"/{Scrubbing,ScrubPlanner}.swift
-parts=${*:-0 1 2 3 4 5 b0 b1 b2 b3}
+parts=${*:-0 1 2 3 4 5 b0 b1 b2 b3 f0 f1 f2 f3}
 build="swiftc -O -swift-version 5 *.swift -o sim 2>&1 | grep -E 'error' ; test -x sim && (printf '%s\n' $parts | xargs -P 4 -I{} sh -c './sim {} > out-{}.txt'); for i in $parts; do cat out-\$i.txt; done"
 if command -v swiftc > /dev/null; then
   (cd "$work" && bash -c "$build")
