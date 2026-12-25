@@ -409,29 +409,6 @@ final class FrameCacheTests: XCTestCase {
 
     // MARK: - 什么时候让一让
 
-    func testFillGivesWayToThePlayer() {
-        func pace(
-            playing: Bool = false, seeking: Bool = false, moving: Bool = false, ready: Double = 0, save: Bool = false
-        ) -> ScrubFillPace {
-            ScrubPrefetch.pace(isPlaying: playing, playerSeeking: seeking, fingerMoving: moving, ready: ready, savePower: save)
-        }
-        XCTAssertEqual(pace(), .full, "暂停着、没人动：全速")
-        XCTAssertEqual(pace(playing: true), .alongside, "播放中：慢慢来")
-        // 播放器在跳转：不管什么时候都让开（1.3.3 的教训）
-        for playing in [false, true] {
-            for moving in [false, true] {
-                XCTAssertEqual(pace(playing: playing, seeking: true, moving: moving, ready: 5), .paused)
-            }
-        }
-        // 手指在动
-        XCTAssertEqual(pace(moving: true, ready: 0), .paused, "在没备好的地方拖，画面全靠播放器跳：不添乱")
-        XCTAssertEqual(pace(moving: true, ready: 5), .gentle, "快拖到备好的边上了：接着备，但不和换图抢")
-        XCTAssertEqual(pace(moving: true, ready: 30), .paused, "前面还有很多：不急")
-        // 省电模式、手机很烫
-        XCTAssertEqual(pace(playing: true, save: true), .paused)
-        XCTAssertEqual(pace(save: true), .gentle)
-    }
-
     /// 边播边备：备得比播得快就接着备；慢的机器追不上，攒够 2.5 秒的账以后停下。
     func testGivesUpWhilePlayingOnlyWhenItCannotKeepUp() {
         let frame = 1.0 / 24
@@ -449,10 +426,6 @@ final class FrameCacheTests: XCTestCase {
         var hiccup = ScrubKeepUp(frameDuration: frame)
         XCTAssertTrue(hiccup.keepsUp(pictures: 4, seconds: 1))
         for _ in 0..<100 { XCTAssertTrue(hiccup.keepsUp(pictures: 4, seconds: 0.036)) }
-
-        // 跟不上时播放中停下，暂停了照样全速备
-        XCTAssertEqual(ScrubPrefetch.pace(isPlaying: true, playerSeeking: false, fingerMoving: false, ready: 0, savePower: false, cannotKeepUp: true), .paused)
-        XCTAssertEqual(ScrubPrefetch.pace(isPlaying: false, playerSeeking: false, fingerMoving: false, ready: 0, savePower: false, cannotKeepUp: true), .full)
 
         // 隔一阵再试：越试越不行，隔得越久，最多一分钟
         XCTAssertEqual((1...5).map(ScrubKeepUp.retryAfter), [10, 20, 40, 60, 60])
@@ -496,20 +469,6 @@ final class FrameCacheTests: XCTestCase {
         XCTAssertEqual((1...3).map { _ in later.isWorthwhile(count: 8, time: 0.6) }, [true, true, false])
     }
 
-    /// 播放中备画面：快的机器用一半的时间，慢的机器、费力的片子少用。
-    func testRestWhilePlaying() {
-        func share(_ cost: Double, fps: Double) -> Double {
-            let rest = ScrubPrefetch.rest(afterBusy: cost * 4, pictures: 4, frameDuration: 1 / fps)
-            return cost * 4 / (cost * 4 + rest)
-        }
-        XCTAssertEqual(share(0.003, fps: 24), 0.5, accuracy: 0.01, "手机解 1080p 一张两三毫秒")
-        XCTAssertEqual(share(0.006, fps: 60), 0.24, accuracy: 0.01, "4K 60 帧：播放器自己就要用掉三成多")
-        XCTAssertEqual(share(0.015, fps: 24), 0.24, accuracy: 0.01)
-        XCTAssertLessThan(share(0.040, fps: 24), 0.27, "解不动的机器")
-        XCTAssertEqual(ScrubPrefetch.rest(afterBusy: 0, pictures: 4, frameDuration: 1.0 / 24), 0)
-        XCTAssertLessThanOrEqual(ScrubPrefetch.rest(afterBusy: 3, pictures: 4, frameDuration: 1.0 / 24), 0.5, "最多歇半秒，好随时换快慢")
-    }
-
     // MARK: - 换图：先解开哪几张、换哪一张
 
     func testLookAheadOpensThePictureUnderTheFingerFirst() {
@@ -543,12 +502,17 @@ final class FrameCacheTests: XCTestCase {
     // MARK: - ScrubCore 什么时候用备好的画面
 
     /// 备好了 [lower, upper] 的画面（每秒 24 帧，每帧都有）。
-    private func cache(_ lower: Double, _ upper: Double) -> (Double) -> Double? {
+    private func cache(_ lower: Double, _ upper: Double) -> (Double) -> ScrubPrepared? {
         var index = ScrubFrameIndex()
         index.frameDuration = 1.0 / 24
         var id = 0
         fill(&index, lower...upper, nextID: &id, fps: 24)
-        return { index.picture(at: $0)?.time }
+        return { index.picture(at: $0).map { .exact($0.time) } }
+    }
+
+    /// 整部片子那套：隔 `gap` 秒一张，手指旁边每一帧都没有。
+    private func sparse(every gap: Double) -> (Double) -> ScrubPrepared? {
+        { .rough(($0 / gap).rounded() * gap, gap: gap) }
     }
 
     /// 以固定速度拖，收集每帧要做的事。
@@ -558,7 +522,7 @@ final class FrameCacheTests: XCTestCase {
         speed: Double,
         frames: Int,
         startTime: Double = 0,
-        cache: ((Double) -> Double?)?,
+        cache: ((Double) -> ScrubPrepared?)?,
         seekInFlight: Bool = false
     ) -> (actions: [ScrubAction], time: Double, position: Double) {
         var actions: [ScrubAction] = []
@@ -580,7 +544,7 @@ final class FrameCacheTests: XCTestCase {
     }
 
     private func shown(_ actions: [ScrubAction]) -> [Double] {
-        actions.compactMap { if case let .showCached(time) = $0 { return time } else { return nil } }
+        actions.compactMap { if case let .show(prepared) = $0 { return prepared.time } else { return nil } }
     }
 
     /// 1.4 的目标：备好的范围里，往哪边滑都是每次屏幕刷新换一张新画面，播放器一次都不用跳。
@@ -624,7 +588,7 @@ final class FrameCacheTests: XCTestCase {
         core.frameDuration = 1.0 / 24
         core.start(source: .swipe, from: 60)
         core.scrub(to: 60.01, at: 0.01)
-        if case .showCached = core.action(at: 0.01, seekInFlight: true, cache: cache(40, 80)) {
+        if case .show = core.action(at: 0.01, seekInFlight: true, cache: cache(40, 80)) {
             XCTFail("还在同一帧里，不用换图")
         }
         XCTAssertFalse(core.showingCache)
@@ -695,8 +659,11 @@ final class FrameCacheTests: XCTestCase {
             core.start(source: .swipe, from: 60)
             let run = drag(&core, from: 60, speed: speed, frames: 30, cache: cache(40, 80))
             XCTAssertTrue(core.showingCache)
-            // 手停下 90 毫秒：一定要让播放器精确跳到手指下，换回原画
-            let late = run.time + ScrubCore.settleDelay + frame
+            // 屏幕上就是手指下那一帧：滑滑停停时只停一小下，不急着让播放器跳（跳一次后台要让开，接着滑会卡）
+            XCTAssertNil(core.action(at: run.time + ScrubCore.settleDelay + frame, seekInFlight: false, cache: cache(40, 80)))
+            XCTAssertTrue(core.showingCache)
+            // 真停住了：一定要让播放器精确跳到手指下，换回原画
+            let late = run.time + ScrubCore.preparedSettleDelay + frame
             let action = core.action(at: late, seekInFlight: false, cache: cache(40, 80))
             XCTAssertEqual(action, .seek(SeekCommand(time: run.position, exact: true)))
             XCTAssertFalse(core.showingCache)
@@ -707,10 +674,125 @@ final class FrameCacheTests: XCTestCase {
         var core = ScrubCore()
         core.start(source: .swipe, from: 60)
         let run = drag(&core, from: 60, speed: -20, frames: 30, cache: cache(40, 60))
-        let late = run.time + ScrubCore.settleDelay + frame
+        let late = run.time + ScrubCore.preparedSettleDelay + frame
         XCTAssertNil(core.action(at: late, seekInFlight: true, cache: cache(40, 60)))
         XCTAssertEqual(core.action(at: late + frame, seekInFlight: false, cache: cache(40, 60)),
                        .seek(SeekCommand(time: run.position, exact: true)))
+    }
+
+    // MARK: - ScrubCore 什么时候用整部片子那套（1.5）
+
+    /// 隔得近（10 分钟的片子补密以后，每 0.75 秒一张）：滑得再慢也用，播放器不跳，后台好把手指旁边的每一帧备出来。
+    func testDenseOverviewNeverSeeksWhileTheFingerMoves() {
+        for speed in [-3.0, 3, -40, 40, 600] {
+            var core = ScrubCore()
+            core.keyFrameInterval = 10
+            core.start(source: .seekBar, from: 100)
+            let run = drag(&core, from: 100, speed: speed, frames: 60, cache: sparse(every: 0.75))
+            XCTAssertTrue(seeks(run.actions).isEmpty, "每秒 \(speed) 秒")
+            XCTAssertFalse(shown(run.actions).isEmpty)
+        }
+    }
+
+    /// 只有关键帧（10 秒一张）：飞快地划用它；慢慢挪还是让播放器一帧一帧跳，更细。
+    func testSparseOverviewOnlyWhenItChangesMoreOftenThanThePlayer() {
+        func seekCount(_ speed: Double) -> Int {
+            var core = ScrubCore()
+            core.keyFrameInterval = 10
+            core.start(source: .seekBar, from: 300)
+            return seeks(drag(&core, from: 300, speed: speed, frames: 60, cache: sparse(every: 10)).actions).count
+        }
+        XCTAssertEqual(seekCount(600), 0, "8 秒拖完 80 分钟：全用备好的")
+        XCTAssertEqual(seekCount(-600), 0)
+        XCTAssertEqual(seekCount(100), 0, "播放器跳关键帧也是 10 秒才变一次，不如直接换")
+        XCTAssertGreaterThan(seekCount(20), 30, "慢慢挪：播放器一次精确跳转几十毫秒，比 0.5 秒换一张好")
+        XCTAssertGreaterThan(seekCount(-20), 30)
+    }
+
+    /// 速度在门槛附近晃：不会一会儿用备好的、一会儿让播放器跳。
+    func testOverviewDoesNotFlickerAroundTheThreshold() {
+        var core = ScrubCore()
+        core.keyFrameInterval = 10
+        core.start(source: .seekBar, from: 300)
+        let fast = drag(&core, from: 300, speed: 70, frames: 30, cache: sparse(every: 10))
+        XCTAssertTrue(core.showingCache)
+        let slower = drag(&core, from: fast.position, speed: 50, frames: 60, startTime: fast.time, cache: sparse(every: 10))
+        XCTAssertTrue(seeks(slower.actions).isEmpty)
+    }
+
+    /// 一下按到进度条别处：马上换上附近的一张；手指不接着动，就让播放器精确跳。
+    func testPressingFarAwayShowsTheNearestPictureThenSettles() {
+        for position in [404.0, 104] {
+            var core = ScrubCore()
+            core.keyFrameInterval = 10
+            core.start(source: .seekBar, from: 100)
+            core.scrub(to: position, at: 1)
+            let first = core.action(at: 1, seekInFlight: false, cache: sparse(every: 10))
+            // 就按在旁边：换不出更近的，不换
+            XCTAssertEqual(first, position == 404 ? .show(.rough(400, gap: 10)) : nil)
+            XCTAssertNil(core.action(at: 1.02, seekInFlight: false, cache: sparse(every: 10)), "手指可能马上接着动：先不白跳一次")
+            XCTAssertEqual(core.action(at: 1 + ScrubCore.firstMoveWait + 0.001, seekInFlight: false, cache: sparse(every: 10)),
+                           .seek(SeekCommand(time: position, exact: true)))
+        }
+    }
+
+    /// 1.5：屏幕上是附近的一张，手指停着：后台把手指下这一帧备出来，马上换上，不用等播放器。
+    func testKeepsLookingForACloserPictureWhileTheFingerRests() {
+        var core = ScrubCore()
+        core.keyFrameInterval = 10
+        core.start(source: .seekBar, from: 100)
+        core.scrub(to: 404, at: 1)
+        let near: (Double) -> ScrubPrepared? = { _ in .rough(403.8, gap: 0.5) }
+        XCTAssertEqual(core.action(at: 1, seekInFlight: false, cache: near), .show(.rough(403.8, gap: 0.5)))
+        XCTAssertNil(core.action(at: 1.1, seekInFlight: false, cache: near), "没有变化就不再说一遍；离得这么近，也不急着让播放器跳")
+        XCTAssertEqual(core.action(at: 1.15, seekInFlight: false, cache: { .exact($0) }), .show(.exact(404)))
+        XCTAssertNil(core.action(at: 1.2, seekInFlight: false, cache: { .exact($0) }))
+        XCTAssertEqual(core.action(at: 1 + ScrubCore.preparedSettleDelay, seekInFlight: false, cache: { .exact($0) }),
+                       .seek(SeekCommand(time: 404, exact: true)), "真停住了：换回原画")
+    }
+
+    /// 后台说马上就到：先换上离得最近的、不让播放器跳；画面越来越近就一直等，等了半秒还是老样子就让播放器跳。
+    func testWaitsForPicturesThatAreAboutToArrive() {
+        func waited(_ cache: @escaping (Double, Double) -> ScrubPrepared) -> Double? {
+            var core = ScrubCore()
+            core.keyFrameInterval = 10
+            core.start(source: .swipe, from: 100)
+            var now = 1.0
+            for n in 1...120 {
+                now = 1 + Double(n) * frame
+                let position = 100 + Double(n) * 0.2
+                core.scrub(to: position, at: now)
+                if case .seek? = core.action(at: now, seekInFlight: false, cache: { cache($0, now) }) { return now - 1 }
+            }
+            return nil
+        }
+        XCTAssertNil(waited { position, _ in .coming(position - 0.5, gap: 1) }, "紧跟在手指后面：一直等")
+        XCTAssertEqual(waited { _, _ in .coming(90, gap: 10) } ?? 0, ScrubCore.comingPatience, accuracy: 0.03)
+        XCTAssertEqual(waited { _, _ in .coming(nil, gap: 600) } ?? 0, ScrubCore.comingPatience, accuracy: 0.03, "一张都没有也一样")
+    }
+
+    /// 手指停下了：换画面的规则照旧等满 0.12 秒，后台备画面 35 毫秒就知道。
+    func testLiveVelocityDropsAsSoonAsTheFingerStops() {
+        var core = ScrubCore()
+        core.start(source: .swipe, from: 100)
+        for n in 0..<10 { core.scrub(to: 100 + Double(n), at: Double(n) * frame) }
+        let last = 9 * frame
+        XCTAssertGreaterThan(core.liveVelocity(at: last + 0.02), 50)
+        XCTAssertEqual(core.liveVelocity(at: last + 0.04), 0)
+        XCTAssertGreaterThan(core.velocity(at: last + 0.04), 50)
+        XCTAssertEqual(core.velocity(at: last + 0.13), 0)
+    }
+
+    func testKeyFrameSeekCostIsMeasured() {
+        var policy = ScrubSeekPolicy()
+        policy.keyFrameInterval = 2
+        policy.ceiling = 60
+        XCTAssertEqual(policy.secondsPerPicture(speed: 500, forward: true, cold: false), 0.03, accuracy: 1e-9, "快：跳一次要多久就是多久")
+        XCTAssertEqual(policy.secondsPerPicture(speed: 61, forward: true, cold: false), 2 / 61.0, accuracy: 1e-9, "慢：要等走到下一个关键帧")
+        policy.reset()
+        XCTAssertEqual(policy.secondsPerPicture(speed: 5, forward: false, cold: false), 0.1, accuracy: 1e-9)
+        XCTAssertEqual(policy.secondsPerPicture(speed: 5, forward: true, cold: false), 0.03, accuracy: 1e-9)
+        XCTAssertEqual(policy.secondsPerPicture(speed: 5, forward: true, cold: true), 0.1, accuracy: 1e-9, "头一跳往前也要从关键帧解起")
     }
 
     func testFinishWhileShowingPreparedPictureLandsExactly() {

@@ -6,7 +6,8 @@ import Foundation
 // 做法：在后台把当前位置前后各 60 秒解出来，缩小、压缩后存在内存里（播放时画出来的也顺手存）；
 // 手指动的时候只负责换图，不让播放器跳；手停下或松手时再让播放器精确跳过去，跳好后换回原画。
 //
-// 这里只有纯逻辑（哪些时间有画面、下一段先备哪里、内存满了扔哪些、什么时候要让一让），
+// 这里只有纯逻辑（哪些时间有画面、下一段先备哪里、歇多久）；整部片子那套疏的在 ScrubOverview，
+// 总的安排（先备哪一样、用多大力气、内存满了扔哪些）在 ScrubPlanner。
 // 画面本身在 App 的 ScrubFrameCache，解码、压缩在 ScrubFiller / ScrubPicture。
 
 /// 备好的画面的目录：每张画面的时间、编号、占多少内存，按时间排好。
@@ -31,7 +32,7 @@ struct ScrubFrameIndex {
     var frameDuration = 1.0 / 30
 
     /// 手指下的位置离最近的一张画面超过这么远（秒），就当作这里没备好。
-    var maxGap: Double { max(0.25, frameDuration * 2.5) }
+    var maxGap: Double { max(0.25, frameDuration * 2.5, spacing * 1.5) }
 
     var count: Int { entries.count }
     var isEmpty: Bool { entries.isEmpty }
@@ -97,15 +98,39 @@ struct ScrubFrameIndex {
         return best
     }
 
+    /// 离 `time` 最近的一张（不管多远），和它所在的那个空当：前一张到后一张隔多久。
+    /// 只有一边有画面时，另一边算到片头、片尾（`duration`）：再往那边就没有备好的了。
+    func around(_ time: Double, duration: Double) -> (entry: Entry, gap: ClosedRange<Double>)? {
+        guard time.isFinite else { return nil }
+        let index = lowerBound(time)
+        let after = index < entries.count ? entries[index] : nil
+        let before = index > 0 ? entries[index - 1] : nil
+        switch (before, after) {
+        case let (before?, after?):
+            return (time - before.time <= after.time - time ? before : after, before.time...after.time)
+        case let (before?, nil):
+            return (before, before.time...max(duration, before.time))
+        case let (nil, after?):
+            return (after, min(0, after.time)...after.time)
+        case (nil, nil):
+            return nil
+        }
+    }
+
     /// 手指停在 `time` 时该显示哪一张：和播放器停下来的是同一帧（开始时间不晚于 `time` 的最后一张），
     /// 这样松手换回原画时不会来回跳一帧。那一帧没备到就用最近的一张。
     func picture(at time: Double) -> Entry? {
         guard time.isFinite else { return nil }
         let index = lowerBound(time + 0.001)
-        if index > 0, time - entries[index - 1].time <= max(frameDuration, spacing) * 1.5 {
+        if index > 0, isFrame(entries[index - 1], at: time) {
             return entries[index - 1]
         }
         return nearest(to: time)
+    }
+
+    /// `entry` 就是播放器停在 `time` 时的那一帧（隔几帧存一张的，是紧挨着的那张）。
+    func isFrame(_ entry: Entry, at time: Double) -> Bool {
+        (-0.0011...max(frameDuration, spacing) * 1.5).contains(time - entry.time)
     }
 
     /// 播放到 `time` 时屏幕上的那一帧已经存着了：播放时不用再从播放器抄一份。
@@ -114,9 +139,9 @@ struct ScrubFrameIndex {
         return index > 0 && time - entries[index - 1].time < max(frameDuration, spacing) - 0.002
     }
 
-    /// `range` 里没备好的几段（从早到晚）。每张画面管它前后各半个 `maxGap`。
-    func uncovered(in range: ClosedRange<Double>) -> [ClosedRange<Double>] {
-        let half = maxGap / 2
+    /// `range` 里没备好的几段（从早到晚）。每张画面管它前后各 `half` 秒，不说就是半个 `maxGap`。
+    func uncovered(in range: ClosedRange<Double>, half: Double? = nil) -> [ClosedRange<Double>] {
+        let half = half ?? maxGap / 2
         var gaps: [ClosedRange<Double>] = []
         var cursor = range.lowerBound
         var index = lowerBound(range.lowerBound - half)
@@ -145,14 +170,15 @@ struct ScrubFrameIndex {
         return result
     }
 
-    /// 从 `time` 往一个方向，连着备好了多少秒（中间断开就停）。最多数到 `limit` 秒，够用就不往下数。
-    func ready(from time: Double, forward: Bool, limit: Double) -> Double {
+    /// 从 `time` 往一个方向，连着备好了多少秒（隔了 `gap` 秒以上算断开，不说就是 `maxGap`）。最多数到 `limit` 秒，够用就不往下数。
+    func ready(from time: Double, forward: Bool, limit: Double, gap: Double? = nil) -> Double {
+        let gap = gap ?? maxGap
         guard let start = nearest(to: time) else { return 0 }
         var index = lowerBound(start.time)
         var reached = start.time
         while abs(reached - time) < limit {
             let next = forward ? index + 1 : index - 1
-            guard next >= 0, next < entries.count, abs(entries[next].time - reached) <= maxGap else { break }
+            guard next >= 0, next < entries.count, abs(entries[next].time - reached) <= gap else { break }
             index = next
             reached = entries[next].time
         }
@@ -211,15 +237,39 @@ enum ScrubHeading: Equatable {
 enum ScrubFillPace: Equatable {
     /// 先让开（解码器让给播放器，或者没必要备）
     case paused
-    /// 手指在动、省电的时候：只用一小部分力气，不和换图抢
-    case gentle
-    /// 边播边备：也只用一小部分力气，不和播放抢。播放位置一直往前走，备得比播得还慢就是白费（见 ScrubKeepUp）
-    case alongside
+    /// 手指在动、省电的时候：歇着来，不和换图抢。`hurry`：手指前面快没有了，赶一赶
+    case gentle(hurry: Bool)
+    /// 边播边备：先给播放器留足。`hurry`：刚到新地方，前后还没备够，赶一赶（1.5）。
+    /// 播放位置一直往前走，备得比播得还慢就是白费（见 ScrubKeepUp）
+    case alongside(hurry: Bool)
     /// 暂停、手指停着：全速
     case full
 
-    /// 备几张、歇一会儿（歇多久见 ScrubPrefetch.rest）。
-    var takesRests: Bool { self == .gentle || self == .alongside }
+    /// 解一小会儿、歇一小会儿（见 ScrubFillRhythm）。
+    var takesRests: Bool {
+        switch self {
+        case .gentle, .alongside: return true
+        case .paused, .full: return false
+        }
+    }
+
+    var hurries: Bool {
+        switch self {
+        case let .gentle(hurry), let .alongside(hurry): return hurry
+        case .paused, .full: return false
+        }
+    }
+
+    /// 手上最多同时放几张正在解的原片：别人也要用解码器时，它最多就等这几张。nil：不限（看画面大小定）。
+    var atHand: Int? {
+        switch self {
+        // 手指在动：每次屏幕刷新都要解开一张小图，不能让它排长队
+        case .gentle: return 2
+        // 播放器自己手上总有好几张解好的，多等几毫秒没关系
+        case let .alongside(hurry): return hurry ? 3 : 2
+        case .paused, .full: return nil
+        }
+    }
 }
 
 /// 拖动时换图：备好的画面是压缩着的，要先解开才能显示（在后台解，一张几毫秒）。
@@ -253,6 +303,61 @@ enum ScrubLookAhead {
         guard let best = opened.min(by: { abs($0 - target) < abs($1 - target) }) else { return nil }
         guard let shown else { return best }
         return abs(best - target) < abs(shown - target) - 0.0005 ? best : nil
+    }
+}
+
+/// 别人也在用解码器时（播放器在放、手指在换图），后台的节奏：解一小会儿，歇一小会儿（1.5）。
+///
+/// 1.4 是解 4 张、等手上的全都做完、再歇，最多用一半的时间：手机上到了新地方，前后各备好 30 秒要 15～30 秒。
+/// 现在一口气解到 50 毫秒再歇，手上的不用等；赶的时候最多用八成半的时间，两三秒就备好了。
+/// 播放器自己要用的先留足，而且留出六成的余地：手机解 1080p 一张两三毫秒，播放器只占一成；
+/// 4K 60 帧、慢的机器，播放器占得多，后台自动就慢下来。
+struct ScrubFillRhythm {
+    /// 一口气解这么久再歇（秒）。
+    static let stretch = 0.05
+    /// 也别解一两张就歇：量不准。
+    static let fewest = 4
+    /// 最多歇这么久（秒）：好随时换快慢。
+    static let longestRest = 0.5
+
+    let frameDuration: Double
+    private var pictures = 0
+    private var busy = 0.0
+    /// 最近一阵的（老的慢慢淡掉）：编码器攒几张才交一次，只看一小会儿量不准
+    private var recentPictures = 0.0
+    private var recentBusy = 0.0
+
+    init(frameDuration: Double) {
+        self.frameDuration = frameDuration
+    }
+
+    /// 最近解一张（连缩小、压缩）平均要多久（秒）；还没量过是 nil。
+    var cost: Double? { recentPictures > 0 ? recentBusy / recentPictures : nil }
+
+    /// 又往下走了一张，花了 `seconds`。该歇了就返回：歇多久、这一口气走了几张、花了多久；还不用歇返回 nil。
+    mutating func worked(seconds: Double, hurry: Bool) -> (rest: Double, pictures: Int, busy: Double)? {
+        pictures += 1
+        busy += max(seconds, 0)
+        guard pictures >= Self.fewest, busy >= Self.stretch else { return nil }
+        recentPictures = recentPictures * 0.7 + Double(pictures)
+        recentBusy = recentBusy * 0.7 + busy
+        let result = (
+            rest: Self.rest(afterBusy: busy, cost: recentBusy / recentPictures, frameDuration: frameDuration, hurry: hurry),
+            pictures: pictures,
+            busy: busy
+        )
+        pictures = 0
+        busy = 0
+        return result
+    }
+
+    /// 忙了 `busy` 秒、平均一张要 `cost` 秒：接下来歇多久（秒）。
+    static func rest(afterBusy busy: Double, cost: Double, frameDuration: Double, hurry: Bool) -> Double {
+        guard busy > 0, cost > 0, frameDuration > 0 else { return 0 }
+        // 播放器自己每秒也要解一秒的画面
+        let player = cost / frameDuration
+        let share = hurry ? min(max(1 - player * 1.6, 0.15), 0.85) : min(max(0.6 - player, 0.15), 0.5)
+        return min(busy * (1 / share - 1), longestRest)
     }
 }
 
@@ -331,8 +436,6 @@ struct ScrubPackingSpeed {
 enum ScrubPrefetch {
     /// 当前位置前后各备多长（秒）：左右滑从屏幕一边划到另一边正好是 60 秒。
     static let fullReach = 60.0
-    /// 手指前面已经连着备好这么多秒，手指动的时候就先不忙着备。
-    static let comfortable = 15.0
 
     /// 内存不够备满 60 秒时，前后各能备多长（秒）。留一成余地，免得刚备好就因为超了一点又扔掉。
     static func reach(budget: Int, bytesPerPicture: Int, picturesPerSecond: Double) -> Double {
@@ -363,9 +466,10 @@ enum ScrubPrefetch {
     }
 
     /// 要让 `anchor`（手指 / 播放位置）前后各 `reach` 秒都备好，下一段备哪里；都有了返回 nil。
-    /// 先备离 `anchor` 近的，一样近时先备后面的；手指正往一个方向走时，另一个方向按两倍距离算，往后排。
+    /// 先备离 `anchor` 近的，一样近时先备后面的；手指正往一个方向走时，另一个方向按 `against` 倍距离算，往后排。
     /// - `patience`：离边上不到这么多秒的空档先不管。播放中位置一直往前走，边上每时每刻都露出一点新的，
     ///   等攒够一段再备；不然每次都要从很远的关键帧解起，只为了备一点点。
+    /// - `half`：每张画面管前后各多少秒（见 `uncovered`）；头一遍隔一截备一张时放宽；
     /// - `skipping`：备过但还是没出画面的地方（坏的片段、片头之前），不再反复备。
     static func nextRange(
         index: ScrubFrameIndex,
@@ -374,7 +478,9 @@ enum ScrubPrefetch {
         chunk: Double,
         duration: Double,
         heading: ScrubHeading = .none,
+        against: Double = 2,
         patience: Double = 0,
+        half: Double? = nil,
         skipping attempted: [ClosedRange<Double>] = []
     ) -> ClosedRange<Double>? {
         guard anchor.isFinite, reach > 0, chunk > 0 else { return nil }
@@ -382,16 +488,16 @@ enum ScrubPrefetch {
         let low = max(0, position - reach)
         let high = duration > 0 ? min(duration, position + reach) : position + reach
         guard high > low else { return nil }
-        var gaps = index.uncovered(in: low...high)
+        var gaps = index.uncovered(in: low...high, half: half)
         for skip in attempted {
             gaps = gaps.flatMap { subtract(skip, from: $0) }
         }
         gaps = gaps.filter { $0.upperBound - $0.lowerBound >= ScrubFrameIndex.minimumGap }
 
         var best: (cost: Double, range: ClosedRange<Double>)?
-        func consider(_ range: ClosedRange<Double>, distance: Double, against: ScrubHeading) {
+        func consider(_ range: ClosedRange<Double>, distance: Double, opposite: ScrubHeading) {
             guard distance <= max(reach - patience, 0) else { return }
-            let cost = distance * (heading == against ? 2 : 1)
+            let cost = distance * (heading == opposite ? against : 1)
             if best == nil || cost < best!.cost {
                 best = (cost, range)
             }
@@ -400,12 +506,12 @@ enum ScrubPrefetch {
             // 往后的：从空档开头（或手指下）备起。手指下这一段从前面最近的关键帧解起，前面那一截顺路就有了
             if gap.upperBound - position >= ScrubFrameIndex.minimumGap {
                 let start = max(gap.lowerBound, position)
-                consider(start...min(start + chunk, gap.upperBound), distance: start - position, against: .backward)
+                consider(start...min(start + chunk, gap.upperBound), distance: start - position, opposite: .backward)
             }
             // 往回的：从空档离手指近的那头备起
             if position - gap.lowerBound >= ScrubFrameIndex.minimumGap {
                 let end = min(gap.upperBound, position)
-                consider(max(end - chunk, gap.lowerBound)...end, distance: position - end, against: .forward)
+                consider(max(end - chunk, gap.lowerBound)...end, distance: position - end, opposite: .forward)
             }
         }
         return best?.range
@@ -431,41 +537,6 @@ enum ScrubPrefetch {
         max(keyFrameInterval, 3)
     }
 
-    /// 现在该用多大力气备画面。
-    /// - `playerSeeking`：播放器正在跳转，用户在等它出画面；
-    /// - `fingerMoving`：手指在动（停下 0.25 秒才算停）；`ready`：手指前进方向上已经连着备好了多少秒；
-    /// - `savePower`：开着省电模式，或者手机已经很烫；
-    /// - `cannotKeepUp`：刚试过，播放中备得比播得还慢（`ScrubKeepUp`）。
-    static func pace(
-        isPlaying: Bool,
-        playerSeeking: Bool,
-        fingerMoving: Bool,
-        ready: Double,
-        savePower: Bool,
-        cannotKeepUp: Bool = false
-    ) -> ScrubFillPace {
-        // 1.3.3 的教训：后台解码和播放器的跳转抢解码器，进度条就拖不动。播放器在跳时一律让开
-        if playerSeeking { return .paused }
-        if fingerMoving {
-            // 手指在没备好的地方动，画面全靠播放器跳，不添乱；前面还有富余，也不用急。
-            // 快到备好的边上了就接着备，但不全速：手指下的画面也要用解码器解开，不能让它排队
-            return ready > 0 && ready < comfortable ? .gentle : .paused
-        }
-        if isPlaying { return savePower || cannotKeepUp ? .paused : .alongside }
-        return savePower ? .gentle : .full
-    }
-
-    /// 播放中的节奏：刚解了 `pictures` 张、花了 `busy` 秒，接下来歇多久再解（秒）。
-    ///
-    /// 播放器自己每秒也要解一秒的画面，先给它留足，剩下的才拿来备画面，最多用一半的时间。
-    /// 快的机器解一张一两毫秒，很快就备满；慢的机器、4K 60 帧这种费力的片子，歇得多。
-    static func rest(afterBusy busy: Double, pictures: Int, frameDuration: Double) -> Double {
-        guard busy > 0, pictures > 0, frameDuration > 0 else { return 0 }
-        let playerShare = busy / Double(pictures) / frameDuration
-        let share = min(max(0.6 - playerShare, 0.15), 0.5)
-        return min(busy * (1 / share - 1), 0.5)
-    }
-
     /// `range` 去掉 `cut` 之后剩下的部分。
     static func subtract(_ cut: ClosedRange<Double>, from range: ClosedRange<Double>) -> [ClosedRange<Double>] {
         guard cut.overlaps(range) else { return [range] }
@@ -477,5 +548,44 @@ enum ScrubPrefetch {
             pieces.append(cut.upperBound...range.upperBound)
         }
         return pieces
+    }
+}
+
+/// 每张小图压到多大（1.5）：编码芯片给的常常比要的大，量着实际的大小，回头少要一点。
+///
+/// 1.4 在 iPhone 上要 48 KB、实际给 80 KB 上下，259 MB 只够前后各 50 秒。每张都是关键帧，
+/// 编码器自己那套「平均每秒多少」不准；画面复杂的地方更大，简单的地方更小，所以一直量着调。
+struct ScrubPictureDiet {
+    /// 量够这么多张调一次。
+    static let window = 16
+    /// 差不到一成不调，免得一直晃。
+    static let tolerance = 0.08
+    static let range = 0.2...1.1
+
+    /// 原定一张多大（字节）。
+    let wanted: Int
+    /// 跟编码器要原定的多少倍。
+    private(set) var factor = 1.0
+    private var pictures = 0
+    private var bytes = 0
+
+    init(wanted: Int) {
+        self.wanted = wanted
+    }
+
+    /// 又压好一张，实际 `size` 字节。返回 true：`factor` 变了，要告诉编码器。
+    mutating func packed(size: Int) -> Bool {
+        pictures += 1
+        bytes += max(size, 0)
+        guard pictures >= Self.window, bytes > 0, wanted > 0 else { return false }
+        let ratio = Double(wanted) * Double(pictures) / Double(bytes)
+        pictures = 0
+        bytes = 0
+        guard abs(ratio - 1) > Self.tolerance else { return false }
+        // 一次只走七成：要一半不一定就给一半，走过头会来回晃
+        let next = min(max(factor * pow(ratio, 0.7), Self.range.lowerBound), Self.range.upperBound)
+        guard abs(next - factor) > 0.01 else { return false }
+        factor = next
+        return true
     }
 }
