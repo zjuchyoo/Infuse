@@ -384,7 +384,7 @@ final class PlayerUITests: XCTestCase {
         }
         // 松手时盖着的是离手指最近的一张：最多差一个间隔
         XCTAssertEqual(shown, moved, accuracy: 2.7, "最后盖上的画面应该离手指不远")
-        ui.checkScreenColor("拖进度条后的备好的画面", at: shown, brightness: 100)
+        ui.checkScreenColor("拖进度条后的备好的画面", at: shown, brightness: 100, controlsVisible: true)
     }
 
     // MARK: - 控制栏
@@ -624,15 +624,18 @@ final class AppDriver {
     }
 
     /// 截图里画面的颜色，要和测试视频 `seconds` 那一秒的底色（按 `brightness`% 调亮以后）一样。
-    func checkScreenColor(_ name: String, at seconds: Double, brightness: Int) {
+    /// `controlsVisible`：控制栏显示着（拖进度条时），取点要避开屏幕中间那一排按钮和它们底下的半透明黑底。
+    func checkScreenColor(_ name: String, at seconds: Double, brightness: Int, controlsVisible: Bool = false) {
         let image = XCUIScreen.main.screenshot().image
         screenshot("\(name)（\(seconds) 秒，亮度 \(brightness)%）")
         // 正好在换颜色的地方，前后两种都算对
         let candidates = Set([seconds - 0.1, seconds, seconds + 0.1].map { TestVideoPalette.colorIndex(at: max($0, 0)) })
         let expected = candidates.map { TestVideoPalette.color($0, brightness: brightness) }
         // 有一条白色竖条在动，可能正好挡住一个点：三个点里有两个对就行
-        let seen = [CGPoint(x: 0.25, y: 0.5), CGPoint(x: 0.75, y: 0.5), CGPoint(x: 0.5, y: 0.35)]
-            .compactMap { TestVideoPalette.color(in: image, at: $0) }
+        let points = controlsVisible
+            ? [CGPoint(x: 0.25, y: 0.66), CGPoint(x: 0.75, y: 0.66), CGPoint(x: 0.5, y: 0.34)]
+            : [CGPoint(x: 0.25, y: 0.5), CGPoint(x: 0.75, y: 0.5), CGPoint(x: 0.5, y: 0.35)]
+        let seen = points.compactMap { TestVideoPalette.color(in: image, at: $0) }
         func off(_ color: TestVideoPalette.RGB) -> CGFloat {
             expected.map { max(abs($0.0 - color.0), abs($0.1 - color.1), abs($0.2 - color.2)) }.min() ?? 1
         }
