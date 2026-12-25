@@ -18,8 +18,8 @@ final class ScrubShelf {
 
     /// 现在能不能备（刚打开、切到后台、小窗时先不备）。改了以后要调一次 `plan()`。
     var isOpen = false
-    /// 又做完一趟（底层试验里看）
-    var onFinished: ((ScrubPlanner.Job, ScrubErrandEnding) -> Void)?
+    /// 开始了一趟（结果是 nil）、做完了一趟：底层试验里看经过用
+    var onJob: ((ScrubPlanner.Job, ScrubErrandEnding?) -> Void)?
 
     /// 前后 60 秒的连着几趟都解不了：这个视频就不备了
     private var failures = 0
@@ -303,6 +303,7 @@ final class ScrubShelf {
         }
         let id = job.id
         let token = generation
+        onJob?(job, nil)
         filler.setPace(planner.pace(for: job.errand, at: now))
         filler.start(
             work,
@@ -326,7 +327,7 @@ final class ScrubShelf {
         // 清空过（切到后台、内存紧张）：这一趟的结果不作数
         let counts = token == generation
         guard let job = planner.finished(id, ending, cost: report.cost, counts: counts, at: now) else { return }
-        onFinished?(job, ending)
+        onJob?(job, ending)
         if case .nearby(_, coarse: false) = job.errand, report.cost != nil { hasMeasured = true }
         if counts {
             if ending == .failed {

@@ -17,12 +17,18 @@ on:
       - "Core/Sources/InfuseCore/ScrubOverview.swift"
       - ".github/workflows/scrub-lab.yml"
   workflow_dispatch:
+    inputs:
+      only:
+        description: 只跑一部分：check（对不对）、speed（快不快）、play（抢不抢），不填就全跑
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: scrub-lab-${{ github.ref }}
+  # 几部分可以分开、同时跑：互不顶掉
+  group: scrub-lab-${{ github.ref }}-${{ inputs.only }}
   cancel-in-progress: true
 
 jobs:
@@ -41,29 +47,36 @@ jobs:
             App/Player/ScrubShelf.swift App/Player/ScrubFiller.swift App/Player/ScrubPicture.swift App/Player/ScrubViewer.swift App/Player/BoostRenderer.swift \
             Core/Sources/InfuseCore/*.swift
 
-      # 对不对和机器忙不忙没关系：分三份同时跑，顺便生成下一步要用的片子。
+      - name: 生成下面要用的片子
+        if: inputs.only != 'check'
+        timeout-minutes: 5
+        run: |
+          cd "$RUNNER_TEMP"
+          LIMIT="$GITHUB_WORKSPACE/tools/scrub-lab/with-limit.sh 240"
+          $LIMIT ./lab make small.mp4 & SMALL=$!
+          $LIMIT ./lab make speed.mp4
+          wait $SMALL
+
+      # 对不对和机器忙不忙没关系：分三份同时跑。
       # 平时两分半；四分钟还没完就是卡住了，记下卡在哪再停掉
       - name: 画面和时间对不对
+        if: inputs.only == '' || inputs.only == 'check'
         timeout-minutes: 8
         run: |
           cd "$RUNNER_TEMP"
           FILMS="$GITHUB_WORKSPACE/tools/scrub-lab/films"
           LIMIT="$GITHUB_WORKSPACE/tools/scrub-lab/with-limit.sh 240"
-          $LIMIT ./lab make speed.mp4 > make.txt 2>&1 & MAKE=$!
-          $LIMIT ./lab make small.mp4 > small.txt 2>&1 & SMALL=$!
           $LIMIT ./lab sharp > sharp.txt 2>&1 & SHARP=$!
           for n in 0 1 2; do $LIMIT ./lab check "$FILMS" $n 3 > check$n.txt 2>&1 & PIDS[$n]=$!; done
           status=0
           for n in 0 1 2; do wait ${PIDS[$n]} || status=1; done
-          wait $MAKE || status=1
-          wait $SMALL || status=1
           wait $SHARP || status=1
-          cat check0.txt check1.txt check2.txt make.txt small.txt sharp.txt
+          cat check0.txt check1.txt check2.txt sharp.txt
           exit $status
 
       # 量快慢时机器上不能有别的事，单独跑；上一步没过也跑，数字照样有用
       - name: 快不快
-        if: always()
+        if: always() && (inputs.only == '' || inputs.only == 'speed')
         timeout-minutes: 5
         run: |
           sysctl -n machdep.cpu.brand_string hw.ncpu
@@ -71,7 +84,7 @@ jobs:
 
       # 到了新地方赶着备画面时，播放掉不掉帧、播放器跳转慢不慢
       - name: 抢不抢
-        if: always()
+        if: always() && (inputs.only == '' || inputs.only == 'play')
         timeout-minutes: 7
         run: |
           tools/scrub-lab/with-limit.sh 360 "$RUNNER_TEMP/lab" play "$RUNNER_TEMP/speed.mp4" "$RUNNER_TEMP/small.mp4"

@@ -292,7 +292,9 @@ func checkFilm(_ url: URL) {
     let middle = duration * 0.55
     let shelf = openShelf(asset, track, duration: duration, keyFrameInterval: 5, recipe: labRecipe, at: middle)
     var endings: [String] = []
-    shelf.onFinished = { job, ending in endings.append("\(describe(job.errand))→\(ending)") }
+    shelf.onJob = { job, ending in
+        if let ending { endings.append("\(describe(job.errand))→\(ending)") }
+    }
     let began = CACurrentMediaTime()
     let filled = fill(shelf)
     let seconds = CACurrentMediaTime() - began
@@ -397,8 +399,8 @@ func checkFilm(_ url: URL) {
     let thin = openShelf(asset, track, duration: duration, keyFrameInterval: 5, recipe: recipe, at: middle)
     var tasks: [String] = []
     var failed = 0
-    thin.onFinished = { job, ending in
-        tasks.append(describe(job.errand))
+    thin.onJob = { job, ending in
+        if ending == nil { tasks.append(describe(job.errand)) }
         if ending == .failed { failed += 1 }
     }
     let thinDone = fill(thin)
@@ -407,11 +409,19 @@ func checkFilm(_ url: URL) {
     let keys = checkKeyFrames(asset, track, duration: duration)
     // 每个关键帧都要有；离得太近的只要一张
     let absent = keys.filter { key in !set.entries.contains { abs($0.time - key) < set.spacing * 0.75 + 0.001 } }
+    // 片子里的每一帧，附近都要有一张：最多差四分之三个间隔再加一帧。这台机器太慢、不补密的除外
+    let isTooSlow = (thin.planner.coarseCost ?? thin.planner.fineCost) >= ScrubOverview.slowest
+    let farthest = truth.map { frame in
+        guard let near = set.around(frame.time, duration: duration)?.entry else { return Double.infinity }
+        return abs(near.time - frame.time)
+    }.max() ?? 0
+    let isDense = isTooSlow || farthest <= set.spacing * 0.75 + widest + 0.001
     let gaps = set.uncovered(in: whole)
-    let thinGood = thinDone && thinVerdict.wrong.isEmpty && thinVerdict.ugly == 0 && thinVerdict.opened == set.count && absent.isEmpty && gaps.isEmpty && failed == 0
+    let thinGood = thinDone && thinVerdict.wrong.isEmpty && thinVerdict.ugly == 0 && thinVerdict.opened == set.count && absent.isEmpty && isDense && failed == 0
     if !thinGood { problems += 1 }
     print("    \(thinGood ? "✔" : "✘") 整部片子那套：关键帧 \(keys.count) 个、没备到 \(absent.count)，一共 \(set.count) 张、隔 \(ms(set.spacing)) 毫秒，"
-        + "时间不对 \(thinVerdict.wrong.count)，花 \(thinVerdict.ugly)（最多差 \(String(format: "%.1f", thinVerdict.worst))），空档 \(gaps.count) 处，"
+        + "时间不对 \(thinVerdict.wrong.count)，花 \(thinVerdict.ugly)（最多差 \(String(format: "%.1f", thinVerdict.worst))），离得最远的一帧差 \(ms(farthest)) 毫秒\(isTooSlow ? "（这台机器太慢，没补密）" : "")，"
+        + "空档 \(gaps.map { String(format: "%.2f～%.2f", $0.lowerBound, $0.upperBound) }.prefix(4).joined(separator: " "))，"
         + "\(tasks.count) 趟、没成 \(failed)，走一帧 \(ms(thin.planner.coarseCost ?? 0)) 毫秒")
     if !thinGood {
         for text in thinVerdict.wrong.prefix(4) { print("        时间不对：" + text) }
@@ -1060,9 +1070,67 @@ final class Room {
         return cost
     }
 
+    /// 后台从 `began` 起做了哪些事：几时开始、备哪里、用了多久、结果、存下几张；每种力气各用了多久。
+    final class Diary {
+        private let shelf: ScrubShelf
+        private let began = CACurrentMediaTime()
+        private var lines: [String] = []
+        private var startedAt = 0.0
+        private var had = 0
+        private var paces: [String: Double] = [:]
+        private var last = CACurrentMediaTime()
+
+        private var pictures: Int { shelf.planner.nearby.count + shelf.planner.overview.index.count }
+
+        init(_ shelf: ScrubShelf) {
+            self.shelf = shelf
+            had = shelf.planner.nearby.count + shelf.planner.overview.index.count
+            shelf.onJob = { [weak self] job, ending in
+                guard let self else { return }
+                let now = CACurrentMediaTime()
+                guard let ending else {
+                    self.startedAt = now
+                    self.had = self.pictures
+                    return
+                }
+                var result = ""
+                switch ending {
+                case .done: break
+                case .stopped: result = "被叫停"
+                case .tooSlow: result = "追不上"
+                case .failed: result = "没成"
+                }
+                self.lines.append(String(format: "%.2f+%.2f %@ %@%d张", self.startedAt - self.began, now - self.startedAt, describe(job.errand), result, self.pictures - self.had))
+            }
+        }
+
+        /// 现在在做什么、用多大力气；顺便记下各用了多久。
+        @discardableResult
+        func look() -> String {
+            let now = CACurrentMediaTime()
+            let name: String
+            switch shelf.planner.currentPace(at: now) {
+            case nil: name = "没活"
+            case .paused?: name = shelf.planner.fallsBehind(at: now) ? "停（跟不上）" : "让开"
+            case .full?: name = "全速"
+            case .gentle(let hurry)?, .alongside(let hurry)?: name = hurry ? "赶" : "慢"
+            }
+            paces[name, default: 0] += now - last
+            last = now
+            return name + (shelf.planner.job.map { "·" + describe($0.errand) } ?? "")
+        }
+
+        var text: String {
+            "    力气：" + paces.sorted { $0.value > $1.value }.map { String(format: "%@ %.1f 秒", $0.key, $0.value) }.joined(separator: "、")
+                + "\n    经过：" + lines.prefix(60).joined(separator: "；") + (shelf.planner.job.map { "；手上 " + describe($0.errand) } ?? "")
+        }
+    }
+
     struct Playback {
         var frames = 0
         var expected = 0
+        /// 换得晚的几次：第几秒、隔了多久、当时后台在做什么
+        var lateMoments: [String] = []
         /// 隔了一帧半以上才换下一张的次数、最长一次
         var late = 0
         var longest = 0.0
@@ -1072,8 +1140,9 @@ final class Room {
     }
 
     /// 播 `seconds` 秒，数播放器真正换了几张画面、最长多久没换。
-    func play(seconds: Double, each: () -> Void = {}) -> Playback {
+    func play(seconds: Double, diary: Diary? = nil) -> Playback {
         var result = Playback()
+        var doing = ""
         shelf?.playerChanged(isPlaying: false, isBuffering: true)
         player.play()
         spin(timeout: 5) { [player] in player.timeControlStatus == .playing }
@@ -1092,7 +1161,10 @@ final class Room {
                    times.insert(Int((display.seconds * fps).rounded())).inserted {
                     if times.count > 1 {
                         result.longest = max(result.longest, now - last)
-                        if now - last > 1.5 / fps + 0.002 { result.late += 1 }
+                        if now - last > 1.5 / fps + 0.002 {
+                            result.late += 1
+                            result.lateMoments.append(String(format: "%.1f 秒隔 %.0f 毫秒%@", now - began, (now - last) * 1000, doing.isEmpty ? "" : "（\(doing)）"))
+                        }
                     }
                     last = now
                 }
@@ -1106,7 +1178,7 @@ final class Room {
                         result.readyAt[goal] = now - began
                     }
                 }
-                each()
+                if let diary { doing = diary.look() }
             }
             if now - asked >= 0.5 {
                 asked = now
@@ -1139,10 +1211,10 @@ func playAndFill(_ url: URL, keyFrameInterval: Double) {
         return result.wrong.isEmpty && result.count > 0 ? "核对 \(result.count) 张都对" : "✘ 核对 \(result.count) 张，错 \(result.wrong.count)：\(result.wrong.prefix(4).joined(separator: "，"))"
     }
 
-    // 1. 播放：跳到新地方接着播 6 秒。不备 / 慢慢备（1.4 那样）/ 1.5 的规矩 / 全速（只是对照，App 播放中不会这样），各来两遍
-    for round in 1...2 {
+    // 1. 播放：跳到新地方接着播 6 秒。不备 / 1.5 的规矩各来四遍；慢慢备（1.4 那样）、全速（只是对照，App 播放中不会这样）各一遍
+    for round in 1...4 {
         for (name, pace) in [("不备画面", ScrubFillPace?.none), ("慢慢备（1.4 那样）", .alongside(hurry: false)), ("1.5 的规矩", nil), ("全速备（对照）", .full)] {
-            if round == 2, pace == .full { continue }
+            if round > 1, pace != nil { continue }
             _ = room.seek(3)
             let isReal = name.hasPrefix("1.5")
             var other: LabShelf?
@@ -1161,7 +1233,8 @@ func playAndFill(_ url: URL, keyFrameInterval: Double) {
                 _ = other.startNext(anchor: room.player.currentTime().seconds, reach: 60, isPlaying: true, finish: { next() })
             }
             next()
-            let result = room.play(seconds: 6)
+            let diary = room.shelf.map { Room.Diary($0) }
+            let result = room.play(seconds: 6, diary: diary)
             running = false
             other?.filler.stop()
             var tail = ""
@@ -1171,10 +1244,13 @@ func playAndFill(_ url: URL, keyFrameInterval: Double) {
                     + "走一帧 \(ms(shelf.decodingCost ?? 0)) 毫秒、可跳过 \(Int(shelf.planner.skippable * 100))%\(shelf.planner.isCautious(at: CACurrentMediaTime()) ? "，掉帧、放慢了" : "")，" + numbers(shelf)
             } else if let other {
                 let position = room.player.currentTime().seconds
-                tail = "；播完时前 \(Int(other.index.ready(from: position, forward: false, limit: 60))) / 后 \(Int(other.index.ready(from: position, forward: true, limit: 60)))"
+                tail = "；播完时前 \(Int(other.index.ready(from: position, forward: false, limit: 60))) / 后 \(Int(other.index.ready(from: position, forward: true, limit: 60)))，"
+                    + "\(other.jobs) 趟、存下 \(other.index.count) 张，走一帧 \(ms(other.costs.reduce(0, +) / Double(max(other.costs.count, 1)))) 毫秒"
             }
             print("播放 · \(name)：换了 \(result.frames) 张（该有 \(result.expected)），换得晚 \(result.late) 次，最长 \(ms(result.longest)) 毫秒没换"
                 + "，系统说每秒 \(result.rates.map { String(format: "%.0f", $0) }.joined(separator: " ")) 张" + tail)
+            if !result.lateMoments.isEmpty { print("    换得晚的：" + result.lateMoments.prefix(8).joined(separator: "；")) }
+            if let diary { print(diary.text) }
             room.closeShelf()
             spin(timeout: 3) { ScrubFiller.runningNow == 0 }
             other?.filler.release()
@@ -1223,6 +1299,7 @@ func playAndFill(_ url: URL, keyFrameInterval: Double) {
         let still = room.open(at: 3, keyFrameInterval: keyFrameInterval)
         spin(timeout: 0.5) { false }
         _ = room.seek(place)
+        let diary = Room.Diary(still)
         let from = CACurrentMediaTime()
         var readyAt: [Int: Double] = [:]
         var keysAt: Double?, allAt: Double?
@@ -1231,6 +1308,7 @@ func playAndFill(_ url: URL, keyFrameInterval: Double) {
             for goal in [15, 30, 45] where readyAt[goal] == nil && min(ready.behind, ready.ahead) >= Double(goal) - 1 {
                 readyAt[goal] = CACurrentMediaTime() - from
             }
+            diary.look()
             if keysAt == nil, still.planner.overview.hasEveryKeyFrame { keysAt = CACurrentMediaTime() - from }
             if still.isIdle { allAt = CACurrentMediaTime() - from }
             return allAt != nil
@@ -1238,6 +1316,7 @@ func playAndFill(_ url: URL, keyFrameInterval: Double) {
         let overview = still.planner.overview.index
         print("暂停着停在新地方，多久备好（秒）：\(timeline(readyAt))，整部片子的关键帧 \(keysAt.map { String(format: "%.1f", $0) } ?? "没到")，全部 \(allAt.map { String(format: "%.1f", $0) } ?? "40 秒还没完")；"
             + "整部片子 \(overview.count) 张、隔 \(String(format: "%.2f", overview.spacing)) 秒，占 \(still.byteCount >> 20) MB，" + numbers(still))
+        print(diary.text)
         room.closeShelf()
     }
 }
