@@ -116,6 +116,8 @@ struct ScrubPlanner {
     var skippable = 0.0
     /// 解码会不会自己走到下一个关键帧（退路用的系统解码不会，要多少给多少）。
     var reachesKeyFrames = true
+    /// 片子在网络硬盘上：整部片子那套要把文件从头读到尾，和播放抢网速，不备；前后 60 秒的照旧。要在 `setKeyFrames` 之前说。
+    var onlyNearby = false
 
     // MARK: 画面
 
@@ -152,7 +154,7 @@ struct ScrubPlanner {
     /// 开着省电模式，或者手机很烫。
     var savePower = false
     /// 长按 2 倍速放着：播放器自己就要多解一倍的画面，后台不赶。
-    var isSpedUp = false
+    private(set) var isSpedUp = false
     private var rushAfter = 0.0
     /// 播放掉帧：连着几次了；到什么时候为止不赶。
     private var stutters = 0
@@ -274,13 +276,13 @@ struct ScrubPlanner {
         overview = ScrubOverview(
             duration: duration, frameDuration: frameDuration, budget: budget.overview, bytesPerPicture: bytesPerPicture
         )
-        if let keyFrames { overview.setKeyFrames(keyFrames) }
+        if let keyFrames, !onlyNearby { overview.setKeyFrames(keyFrames) }
     }
 
     /// 看完目录了：整部片子的关键帧都在哪。nil：看不了，这个片子就没有整部片子那套。
     mutating func setKeyFrames(_ times: [Double]?) {
         keyFrames = times
-        if let times { overview.setKeyFrames(times) }
+        if let times, !onlyNearby { overview.setKeyFrames(times) }
     }
 
     // MARK: - 拿
@@ -375,9 +377,17 @@ struct ScrubPlanner {
     // MARK: - 外面告诉它的事
 
     mutating func playerChanged(isPlaying: Bool, isBuffering: Bool, at now: Double) {
+        // 放着放着自己停下来等数据（不是刚跳完、刚开始放）：可能是后台读得太猛（网络硬盘、很慢的移动硬盘），放慢一阵
+        if self.isPlaying, !isPlaying, isBuffering, seeking == .none, now - rushAfter > 1 { easyUntil = now + Self.caution }
         if isPlaying, !self.isPlaying { rushAfter = now + Self.breather }
         self.isPlaying = isPlaying
         self.isBuffering = isBuffering
+    }
+
+    /// 长按 2 倍速 / 松开。换快慢时播放器会顿一下，也先让它缓口气。
+    mutating func speedChanged(isSpedUp: Bool, at now: Double) {
+        self.isSpedUp = isSpedUp
+        rushAfter = now + Self.breather
     }
 
     /// 跳到别处了、播放着往前走了。
@@ -459,7 +469,7 @@ struct ScrubPlanner {
         }
     }
 
-    /// 播放掉过帧，这一阵不赶着备。
+    /// 播放掉过帧、停下来等过数据，这一阵不赶着备。
     func isCautious(at now: Double) -> Bool { now < easyUntil }
 
     // MARK: - 用多大力气

@@ -52,7 +52,7 @@ final class ScrubShelf {
         fresh.frameDuration = planner.frameDuration
         fresh.keyFrameInterval = planner.keyFrameInterval
         fresh.savePower = planner.savePower
-        fresh.isSpedUp = planner.isSpedUp
+        fresh.onlyNearby = planner.onlyNearby
         fresh.playerChanged(isPlaying: planner.isPlaying, isBuffering: planner.isBuffering, at: now)
         fresh.moved(to: planner.anchor)
         planner = fresh
@@ -68,6 +68,9 @@ final class ScrubShelf {
             plan()
         }
     }
+
+    /// 片子在网络硬盘上：不备整部片子那套。要在 `attach` 之前说。
+    func setOnlyNearby(_ on: Bool) { planner.onlyNearby = on }
 
     /// 视频一帧的时长、关键帧间隔（秒）。
     func setFrameDuration(_ seconds: Double) { planner.frameDuration = seconds }
@@ -157,8 +160,9 @@ final class ScrubShelf {
 
     /// 长按 2 倍速 / 松开。
     func setSpedUp(_ on: Bool) {
-        planner.isSpedUp = on
+        planner.speedChanged(isSpedUp: on, at: now)
         plan()
+        paceAfterBreather()
     }
 
     /// 刚跳完、刚开始放，先让播放器缓口气；过了那一会儿，该赶的赶起来。

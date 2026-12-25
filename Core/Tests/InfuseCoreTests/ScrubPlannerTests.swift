@@ -604,11 +604,62 @@ final class ScrubPlannerTests: XCTestCase {
         planner.moved(to: 200)
         planner.playerChanged(isPlaying: true, isBuffering: false, at: 0)
         let errand = ScrubErrand.nearby(200...201, coarse: false)
-        planner.isSpedUp = true
+        planner.speedChanged(isSpedUp: true, at: 4)
         XCTAssertEqual(planner.pace(for: errand, at: 5), .alongside(hurry: false))
         XCTAssertEqual(planner.pace(for: .keyFrames([10]), at: 5), .alongside(hurry: false))
-        planner.isSpedUp = false
-        XCTAssertEqual(planner.pace(for: errand, at: 5), .alongside(hurry: true))
+        planner.speedChanged(isSpedUp: false, at: 6)
+        XCTAssertEqual(planner.pace(for: errand, at: 6.1), .alongside(hurry: false), "刚换快慢，让播放器缓口气")
+        XCTAssertEqual(planner.pace(for: errand, at: 6.4), .alongside(hurry: true))
+        // 换快慢时播放器会报一下「在等」，不是真的读不过来
+        planner.speedChanged(isSpedUp: true, at: 10)
+        planner.playerChanged(isPlaying: false, isBuffering: true, at: 10.05)
+        planner.playerChanged(isPlaying: true, isBuffering: false, at: 10.1)
+        XCTAssertFalse(planner.isCautious(at: 11))
+    }
+
+    /// 放着放着停下来等数据（网络硬盘、很慢的移动硬盘）：接下来一阵后台不赶。刚开始放、刚跳完、自己按的暂停都不算。
+    func testEasesOffAfterPlaybackStalls() {
+        let film = Film()
+        var planner = planner(film)
+        planner.moved(to: 200)
+        let errand = ScrubErrand.nearby(200...201, coarse: false)
+        planner.playerChanged(isPlaying: true, isBuffering: false, at: 0)
+        planner.playerChanged(isPlaying: false, isBuffering: true, at: 0.8)
+        XCTAssertFalse(planner.isCautious(at: 0.9), "刚开始放")
+        planner.playerChanged(isPlaying: true, isBuffering: false, at: 1)
+        planner.playerChanged(isPlaying: false, isBuffering: false, at: 10)
+        XCTAssertFalse(planner.isCautious(at: 10.1), "按了暂停")
+        planner.playerChanged(isPlaying: true, isBuffering: false, at: 11)
+        planner.seekStarted(exact: true)
+        planner.playerChanged(isPlaying: false, isBuffering: true, at: 20)
+        XCTAssertFalse(planner.isCautious(at: 20.1), "正在跳")
+        planner.seekEnded(at: 20.2)
+        planner.playerChanged(isPlaying: true, isBuffering: false, at: 20.3)
+        XCTAssertEqual(planner.pace(for: errand, at: 29), .alongside(hurry: true))
+
+        planner.playerChanged(isPlaying: false, isBuffering: true, at: 30)
+        XCTAssertEqual(planner.pace(for: errand, at: 30.5), .paused, "等数据时一律让开")
+        planner.playerChanged(isPlaying: true, isBuffering: false, at: 31)
+        XCTAssertEqual(planner.pace(for: errand, at: 32), .alongside(hurry: false))
+        XCTAssertEqual(planner.pace(for: errand, at: 30.1 + ScrubPlanner.caution), .alongside(hurry: true))
+    }
+
+    /// 片子在网络硬盘上：只备前后 60 秒，不把整个文件读一遍；清空重来以后也一样。
+    func testOnlyNearbyOnANetworkDrive() {
+        let film = Film()
+        var planner = planner(film)
+        planner.onlyNearby = true
+        planner.setKeyFrames(film.keyFrames)
+        planner.moved(to: 300)
+        for _ in 0..<2 {
+            let errands = run(&planner, film)
+            XCTAssertFalse(errands.isEmpty)
+            XCTAssertFalse(errands.contains { if case .nearby = $0 { return false } else { return true } }, "只该有前后 60 秒的")
+            XCTAssertGreaterThan(planner.ready(around: 300).ahead, 55)
+            XCTAssertEqual(planner.overview.pending.count, 0)
+            XCTAssertNil(planner.prepared(at: 30), "远处让播放器跳")
+            planner.clear()
+        }
     }
 
     /// 播放时从播放器抄来的画面，不是手上这一趟解出来的：不能当成「已经解到那里了」。

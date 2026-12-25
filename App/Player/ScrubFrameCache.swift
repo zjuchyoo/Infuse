@@ -127,6 +127,7 @@ final class ScrubFrameCache {
             let fps = (try? await track.load(.nominalFrameRate)) ?? 0
             let traits = (try? await track.load(.mediaCharacteristics)) ?? []
             let formats = (try? await track.load(.formatDescriptions)) ?? []
+            let isLocal = await Self.isOnThisDevice((self.asset as? AVURLAsset)?.url)
             guard !self.isShutDown else { return }
             let codecs = formats.map { CMFormatDescriptionGetMediaSubType($0) }
             guard !codecs.contains(where: { Self.dolbyOnlyCodecs.contains($0) }) else { return }
@@ -139,6 +140,7 @@ final class ScrubFrameCache {
             self.onRotationKnown?(self.rotation)
             // 从播放器抄来的 HDR 画面会被换算成普通亮度，和后台备的不一样：HDR 片子只用后台备的
             if !self.isHDR { self.playerItem.add(self.output) }
+            self.shelf.setOnlyNearby(!isLocal)
             if !Self.testing("-uiTestingNoFill") {
                 self.shelf.attach(ScrubFiller(asset: self.asset, track: track, packer: self.shelf.packer))
             }
@@ -146,6 +148,11 @@ final class ScrubFrameCache {
             self.updateCapture()
             self.warmUp()
         }
+    }
+
+    /// 片子在这台机器自己的盘上，还是网络硬盘上（「添加文件夹」可以加网络硬盘）。看不出来就当在自己的盘上。
+    nonisolated private static func isOnThisDevice(_ url: URL?) async -> Bool {
+        (try? url?.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal ?? true
     }
 
     /// 只有杜比视界一种画面的编码（dvh1、dvhe、dav1）。
