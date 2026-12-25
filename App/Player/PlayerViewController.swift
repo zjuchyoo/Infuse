@@ -1487,7 +1487,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         }
         if frameCache.fallsBehind, !wasFallingBehind { timesFellBehind += 1 }
         wasFallingBehind = frameCache.fallsBehind
-        let parts = [
+        // 分成两段拼、写明类型：写成一大串，编译器会算不过来（报 unable to type-check）
+        let playback: [String] = [
             "pos=" + String(format: "%.2f", scrubber.currentTime),
             "ready=" + (isReady ? "1" : "0"),
             "playing=" + (player.rate > 0 ? "1" : "0"),
@@ -1511,6 +1512,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             // 1.3.4：上一次（或正在进行的）拖动的实测数字，格式见 ScrubStats.summary
             "sw=" + scrubber.stats.summary(now: CACurrentMediaTime()),
             "behind=\(frameCache.framesBefore(scrubber.currentTime, seconds: 15))",
+        ]
+        let prepared: [String] = [
             // 1.4：前后各连着备好了多少秒、一共占多少 MB（后面带 plain 是没压缩）
             "around=" + String(format: "%.1f/%.1f", around.behind, around.ahead),
             "mem=\(frameCache.byteCount >> 20)" + (frameCache.usesPlainPictures ? "plain" : ""),
@@ -1535,10 +1538,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             "pipPossible=" + (pipController?.isPictureInPicturePossible == true ? "1" : "0"),
             "pipStarts=\(pipStartCount)",
             "pipResumes=\(pipResumeCount)",
-            // 1.5：回桌面、开关小窗时发生的事，见 notePip
-            "pipLog=" + (pipLog.isEmpty ? "-" : pipLog.joined(separator: " ")),
         ]
-        let text = parts.joined(separator: ";")
+        // 1.5：回桌面、开关小窗时发生的事，见 notePip
+        let smallWindow = "pipLog=" + (pipLog.isEmpty ? "-" : pipLog.joined(separator: " "))
+        let text = (playback + prepared + [smallWindow]).joined(separator: ";")
         // 内容没变就不重设
         if testProbe.accessibilityLabel != text {
             testProbe.accessibilityLabel = text
