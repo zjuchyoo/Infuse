@@ -229,7 +229,7 @@ final class PlayerUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.6)
         let text = numbers.label
         print("滑动数据的探针：\(text.replacingOccurrences(of: "\n", with: " / "))，\(ui.probe()["sw"] ?? "-")")
-        for part in ["每秒换", "最长卡", "松手后", "备好前", "MB"] {
+        for part in ["每秒换", "最长卡", "松手后", "备好前", "整部片子", "MB"] {
             XCTAssertTrue(text.contains(part), "滑动数据里应该有「\(part)」：\(text)")
         }
         ui.screenshot("滑动数据", intoLog: true)
@@ -344,6 +344,47 @@ final class PlayerUITests: XCTestCase {
         for (index, landing) in landings.enumerated() {
             XCTAssertLessThan(landing, 1500, "第 \(index + 1) 次松手后画面过了 \(Int(landing)) 毫秒才停好")
         }
+    }
+
+    /// 1.5：整部片子都备了疏疏的一套画面，拖进度条时直接换图，不用等播放器一跳一跳。
+    /// 从头拖到八成多：走 120 多秒，前后 60 秒那套盖不到，路上换的只能是整部片子那套。
+    @MainActor
+    func testSeekBarDragShowsWholeFilmPictures() throws {
+        let ui = AppDriver(test: self, extraArguments: ["-uiTestingKeepScrubOverlay", "-uiTestingSmallPictures"])
+        ui.openVideo(AppDriver.portraitVideo)
+        // 探针 ov=备了几张/平均隔多少秒/还有几个关键帧没备。测试视频 170 秒、最多 2 秒一个关键帧
+        func overview(_ probe: [String: String]) -> (count: Int, spacing: Double, pending: Int)? {
+            let parts = (probe["ov"] ?? "").split(separator: "/")
+            guard parts.count == 3, let count = Int(parts[0]), let spacing = Double(parts[1]), let pending = Int(parts[2]) else { return nil }
+            return (count, spacing, pending)
+        }
+        let ready = ui.waitForProbe("应该在后台备好整部片子的关键帧", timeout: 60) {
+            overview($0).map { $0.pending == 0 && $0.count >= 60 } ?? false
+        }
+        print("整部片子的关键帧备好以后的探针：\(ready)")
+        let spacing = overview(ready)?.spacing ?? 0
+        XCTAssertLessThan(spacing, 2.7, "整部片子的画面应该两秒左右就有一张（探针：\(ready)）")
+        ui.setControls(visible: true)
+        let bar = ui.app.descendants(matching: .any)["player.seekBar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 3), "找不到进度条")
+        let hitsBefore = Int(ui.probe()["hits"] ?? "") ?? 0
+        let start = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+        let end = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(300), thenHoldForDuration: 0.05)
+        let expected = AppDriver.portraitSeconds * 0.85
+        let moved = ui.waitForPosition("拖进度条到八成多，应该停在 \(Int(expected)) 秒左右") { abs($0 - expected) < 10 }
+        ui.waitForProbe("松手后画面应该停好", timeout: 8) { $0["land"] != nil && $0["land"] != "-" }
+        Thread.sleep(forTimeInterval: 0.6)
+        let after = ui.probe()
+        print("拖进度条看整部片子之后的探针：\(after)")
+        XCTAssertGreaterThanOrEqual((Int(after["hits"] ?? "") ?? 0) - hitsBefore, 5, "拖进度条应该换整部片子那套画面（探针：\(after)）")
+        guard let shown = Double(after["overlay"] ?? "") else {
+            XCTFail("拖进度条没有显示过备好的画面（探针：\(after)）")
+            return
+        }
+        // 松手时盖着的是离手指最近的一张：最多差一个间隔
+        XCTAssertEqual(shown, moved, accuracy: 2.7, "最后盖上的画面应该离手指不远")
+        ui.checkScreenColor("拖进度条后的备好的画面", at: shown, brightness: 100)
     }
 
     // MARK: - 控制栏
