@@ -58,9 +58,10 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/Playback/` | 打开视频（`PlayerItemLoader`）、弹出播放界面、关掉后核对首页方向（`PlayerLauncher`、`HomeLayout`）、观看进度（`PlaybackStore`，存在 Application Support/playback.json） |
 | `App/Player/PlayerViewController.swift` | 播放界面（纯 UIKit）：手势、控制栏、续播、自动暂停、横竖屏、转圈、画中画（1.3，`PictureInPictureKeeper` 也在这个文件里） |
 | `App/Player/ScrubDriver.swift` | 拖动跳转：CADisplayLink（最高 120Hz）每帧问 Core 的 `ScrubCore` 要不要跳；跳转没完成时只追最新目标（QA1820） |
-| `App/Player/ScrubFrameCache.swift` | 拖动用的「提前备好的画面」总管（1.2.1 起；1.4 重写：当前位置前后各 60 秒，压缩着存）：安排备哪里、用多大力气、内存满了扔哪些。规则在 Core 的 `FrameCache.swift` |
-| `App/Player/ScrubFiller.swift` | 1.4：在后台把一段解出来（AVAssetReader 只读不解，自己用 `VTDecompressionSession` 解），随时能停、能让开、能放慢；`KeyFrameFinder` 用 `AVSampleCursor` 看文件目录找关键帧 |
-| `App/Player/ScrubPicture.swift` | 1.4：画面缩小、压缩（`PicturePacker`，H.264 全关键帧）和解开（`PictureUnpacker`）；`PictureLook` 记着颜色信息和像素宽高比 |
+| `App/Player/ScrubFrameCache.swift` | 拖动用的「提前备好的画面」里和系统、界面打交道的事（1.5 起只剩这些）：什么时候能备、内存紧张、发烫、小窗、切到后台、调亮、从播放器抄画面、每半秒看一眼播放掉没掉帧 |
+| `App/Player/ScrubShelf.swift` | 1.5：备好的画面放在这里，按 Core 的 `ScrubPlanner` 说的去备。不碰界面，云端 Mac 的底层试验直接用它，测到的就是 App 里跑的那一份 |
+| `App/Player/ScrubFiller.swift` | 1.4：在后台把画面解出来（只读不解，自己用 `VTDecompressionSession` 解），随时能停、能让开、能放慢；1.5 起两种活：一整截（从关键帧到下一个关键帧）、一个个单独的关键帧。`KeyFrameFinder` 用 `AVSampleCursor` 看文件目录找关键帧 |
+| `App/Player/ScrubPicture.swift` | 1.4：画面缩小、压缩（`PicturePacker`，H.264 全关键帧）和解开（`PictureUnpacker`）；`PictureLook` 记着颜色信息和像素宽高比。1.5 起量着实际大小调码率（Core `ScrubPictureDiet`） |
 | `App/Player/ScrubViewer.swift` | 1.4：拖动时在自己的队列里把手指下的画面解开，亮度超过 100% 时按播放器同一张颜色表调亮 |
 | `App/Player/Views/ScrubOverlayView.swift` | 1.2.1：拖动时盖在视频上显示备好的画面的一层（`AVSampleBufferDisplayLayer`，按视频方向转） |
 | `App/Player/Views/ScrubStatsView.swift` | 1.4：「显示滑动数据」打开时左上角的几行小字；数字怎么算在 Core 的 `ScrubStats.swift` |
@@ -68,7 +69,7 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/Player/BrightnessController.swift`、`BoostRenderer.swift` | 亮度 0～200%：屏幕亮度 + 画面增亮（`AVVideoComposition` + `CIColorCubeWithColorSpace`，颜色表由 Core 生成） |
 | `App/Player/Views/` | 进度条（`SeekBar`，含精调）、拖动提示（`ScrubHUDView`）、亮度条、双击提示、控制栏、小胶囊 |
 | `App/Resources/Assets.xcassets` | 图标（1.1.3 起是「Nyx」斜体字标，源文件 `tools/icon/nyx-icon.svg`，做法写在文件开头；用户签名时会换成自己的图）、强调色、启动背景色 |
-| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`FrameCache`（往回拖缓存的目录、先解哪段、内存满了扔哪些）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting`、`Library`（排序、短片过滤、重名、缩略图缓存名）、`Thumbnails`（挑封面：候选时间点和打分） |
+| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`FrameCache`（前后 60 秒那套画面的目录、播放时的节奏、跟不跟得上、每张压多大）、`ScrubPlanner`（1.5：先备哪里、用多大力气、内存满了扔哪些）、`ScrubOverview`（1.5：整部片子那套）、`ScrubStats`（「显示滑动数据」）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting`、`Library`（排序、短片过滤、重名、缩略图缓存名）、`Thumbnails`（挑封面：候选时间点和打分） |
 | `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条（`PlayerUITests`）；画中画（`PipUITests`，只能在 iPad 模拟器上跑，iPhone 上跳过）；首页长按菜单、隐藏/恢复、排序、多选、短片过滤（`HomeUITests`）。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
 | `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；`scrub-lab/`（1.4 底层试验：小程序 `main.swift`、16 段各种毛病的短片、给命令加时限的 `with-limit.sh`）；`screens-from-log.py`（把界面测试日志里的截图还原出来）；`watch-hang.sh`（测试卡住时记下停在哪）、`no-screen-recording.py`（关掉测试录屏）；1.1.2 的拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上；`scrub-sim/`（左右滑的模拟：按真机量到的快慢在电脑上比几种改法，`tools/scrub-sim/run.sh`） |
 | `release-notes/` | 每个版本的中文更新说明（发布 Release 时用） |
@@ -284,6 +285,26 @@ gh workflow run ui-tests.yml --ref <分支>
      关掉录屏、等电脑闲下来以后，五台机器同时轮流比（runs 51203005831、51203015514、51203024372、51203032974、51203041855）：两版各 90 次，全过，一次没卡（平均 31 和 30 秒一项，录屏时是 68 和 49 秒）。
      所以卡住的是被录屏拖垮的模拟器，不是 Nyx；以前几版记录里 `testLongPressMenuAndDetails` 超时多半也是这个。
      **发布** run 51212196238（编译号 24，提交 9322557），从发布页下载回来核对过：包名 `dev.local.infuse`、版本 1.4、显示名 Nyx、iPhone 和 iPad 通用、iOS 17 起、后台音频、没签名、没混进测试开关、没有网址。
+- 1.5（播放时滑动更顺，整条进度条也顺，2026-12-25 开工）：1.4 的反馈见下一条，方案用户看过说「可以，开工吧」。只改 iOS。
+  1. **两套画面**，一共最多 260 MB（8GB 以上内存的手机：前后 60 秒 200 MB、整部片子 60 MB；`PicturePacker.Recipe.forThisDevice`）：
+     - 当前位置前后各 60 秒，每一帧都有（`ScrubFrameIndex`）：左右滑用；
+     - 整部片子疏疏的一套（`ScrubOverview`）：拖进度条用，左右滑滑出备好的范围时也先拿它顶上。先备每个关键帧（单独解，一张几毫秒），再在关键帧之间补密。
+       10 分钟的片子补到大约每 0.8 秒一张（800 张），两小时的长片先全是关键帧，再把手指前后十几分钟补密，远的扔掉。解一帧要 8 毫秒以上的慢机器不补密。
+  2. **先备哪里**（`ScrubPlanner.nextErrand`）：手指旁边 5 秒的每一帧 → 前后 60 秒的关键帧 → 前后 60 秒隔 0.33 秒先备一张（B 帧跳过不解，快得多），和整部片子别的关键帧轮着来 → 前后 60 秒的每一帧 → 整部片子的关键帧之间。
+     手指滑得比后台备得还快时（每秒 8 秒片子以上），不在后面追，到手指前面赶得上的那个关键帧去等它（`chase`）；眼看就要备到手指下（0.5 秒内）就等它，不让播放器跳（`isComing`）：播放器解的也是这一截，它一跳后台就得让开。
+  3. **用多大力气**（`ScrubPlanner.pace`、`ScrubFillRhythm`：解 50 毫秒歇一会儿）：
+     - 播放中前后没备够 45 秒：赶（留给播放器它要的 1.6 倍，最多用 85% 的时间）；够了：慢（最多用一半，和 1.4 一样）；
+     - 手指在动：接着备，手上只放两张；播放器精确跳、在缓冲：一律停（1.3.3 的教训）；播放器跳关键帧：趁机备整部片子的关键帧；
+     - 暂停：全速。省电模式、手机很烫：播放中不备，暂停时慢慢备；
+     - 刚跳完、刚开始放的 0.3 秒不赶；**长按 2 倍速时不赶**；**播放掉帧就不赶**：每半秒看一眼系统说的实际每秒放几张（`currentVideoFrameRate`），连着两次不到片子的 85%，接下来 20 秒只慢慢备；
+     - 边播边备要是备得比播得还慢，停下，隔 10 / 20 / 40 / 60 秒再试（`ScrubKeepUp`，1.4 就有）。
+  4. **每张压小**：编码器给的码率在全是关键帧时会超出很多，1.5 量着实际大小调（`ScrubPictureDiet`），每张 48 KB 上下，前后各 60 秒约 131 MB。
+     1080p 24 / 30 帧的片子前后各 60 秒都放得下；60 帧的放不下，自动缩到放得下为止（`reachCap`）。
+  5. 手指停在备好的画面上，等 0.25 秒播放器才精确跳过去（原来 0.09 秒，滑滑停停时会和换图抢解码器）。
+  6. 「显示滑动数据」：最长那次卡后面写着「没备好」还是「换得慢」；加了「整部片子 N 张，隔 X 秒」「播放每秒 N 张，片子 M 张」。
+     **1.4 的「最长卡」数大了**：手指走到屏幕上那一张就停住时，已经跟上了，1.4 却一直数到播放器跳完，凭空多一百多毫秒。1.5 改对了，两版的「最长卡」不能直接比。
+  7. 代码搬了家：规则全在 Core（`ScrubPlanner`），存画面和安排在 `ScrubShelf`（不碰界面，底层试验直接用），`ScrubFrameCache` 只剩和系统、界面打交道的事。
+     `tools/scrub-sim` 用的也是 Core 里真正的规则，里面的 `Driver` 照着 `ScrubDriver` 写，改一边要改另一边。
 - 1.4 装上以后的真机反馈（2026-12-25），下一版要改的：用户说「体感来看播放时要比暂停时略卡一些。而且波动比较大，两者都有这种现象，基本流畅偶有卡顿」，发来 iPhone 18 Pro Max 上「显示滑动数据」的两张截图：
 
   | | 每秒换 | 最长卡 | 松手后停好 | 备好前 / 后 | 占 | 压一张 | 解一张 |

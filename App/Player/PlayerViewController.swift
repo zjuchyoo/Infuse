@@ -81,7 +81,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private var swipeTarget: Double = 0
     private var brightnessStart = BrightnessLevel.screenMax
     private var doubleTaps = DoubleTapAccumulator()
-    private var isSpeeding = false
+    private var isSpeeding = false {
+        didSet { frameCache.setSpedUp(isSpeeding) }
+    }
     private var lastSaveTime: CFTimeInterval = 0
     /// 1.3.5：「设为封面」正在截画面（防连点）
     private var isSavingCover = false

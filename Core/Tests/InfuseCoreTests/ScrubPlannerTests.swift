@@ -597,6 +597,20 @@ final class ScrubPlannerTests: XCTestCase {
         XCTAssertFalse(planner.isCautious(at: 51))
     }
 
+    /// 长按 2 倍速：播放器自己就要多解一倍的画面，后台不赶；松开再赶。
+    func testDoesNotRushAtDoubleSpeed() {
+        let film = Film()
+        var planner = planner(film)
+        planner.moved(to: 200)
+        planner.playerChanged(isPlaying: true, isBuffering: false, at: 0)
+        let errand = ScrubErrand.nearby(200...201, coarse: false)
+        planner.isSpedUp = true
+        XCTAssertEqual(planner.pace(for: errand, at: 5), .alongside(hurry: false))
+        XCTAssertEqual(planner.pace(for: .keyFrames([10]), at: 5), .alongside(hurry: false))
+        planner.isSpedUp = false
+        XCTAssertEqual(planner.pace(for: errand, at: 5), .alongside(hurry: true))
+    }
+
     /// 播放时从播放器抄来的画面，不是手上这一趟解出来的：不能当成「已经解到那里了」。
     func testCapturedPicturesDoNotCountAsProgress() {
         let film = Film()

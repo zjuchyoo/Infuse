@@ -212,6 +212,11 @@ final class ScrubFrameCache {
         shelf.playerChanged(isPlaying: playing, isBuffering: status == .waitingToPlayAtSpecifiedRate)
     }
 
+    /// 1.5：长按 2 倍速 / 松开：加速时播放器要多解一倍的画面，后台不赶。
+    func setSpedUp(_ on: Bool) {
+        shelf.setSpedUp(on)
+    }
+
     /// 播放中位置往前走了（每秒 30 次）。
     func playbackMoved(to position: Double) {
         guard isPlaying, !isScrubbing else { return }

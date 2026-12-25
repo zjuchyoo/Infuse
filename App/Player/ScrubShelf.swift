@@ -52,6 +52,7 @@ final class ScrubShelf {
         fresh.frameDuration = planner.frameDuration
         fresh.keyFrameInterval = planner.keyFrameInterval
         fresh.savePower = planner.savePower
+        fresh.isSpedUp = planner.isSpedUp
         fresh.playerChanged(isPlaying: planner.isPlaying, isBuffering: planner.isBuffering, at: now)
         fresh.moved(to: planner.anchor)
         planner = fresh
@@ -151,6 +152,12 @@ final class ScrubShelf {
 
     func setSavePower(_ on: Bool) {
         planner.savePower = on
+        plan()
+    }
+
+    /// 长按 2 倍速 / 松开。
+    func setSpedUp(_ on: Bool) {
+        planner.isSpedUp = on
         plan()
     }
 

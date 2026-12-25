@@ -151,6 +151,8 @@ struct ScrubPlanner {
     private(set) var seeking = ScrubSeekKind.none
     /// 开着省电模式，或者手机很烫。
     var savePower = false
+    /// 长按 2 倍速放着：播放器自己就要多解一倍的画面，后台不赶。
+    var isSpedUp = false
     private var rushAfter = 0.0
     /// 播放掉帧：连着几次了；到什么时候为止不赶。
     private var stutters = 0
@@ -497,7 +499,7 @@ struct ScrubPlanner {
         if isPlaying {
             guard !savePower, !fallsBehind(at: now) else { return .paused }
             // 刚到新地方：前后没备够就赶，够了再放慢（1.4 一直慢慢来，到新地方过十秒再滑，七到九成会卡一下）
-            let hurry = now >= rushAfter && !isCautious(at: now) && (isKeyFrames || (isNearby && !isReady(Self.enough)))
+            let hurry = now >= rushAfter && !isSpedUp && !isCautious(at: now) && (isKeyFrames || (isNearby && !isReady(Self.enough)))
             return .alongside(hurry: hurry)
         }
         return savePower ? .gentle(hurry: false) : .full
