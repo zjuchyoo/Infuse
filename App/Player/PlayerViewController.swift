@@ -1271,8 +1271,41 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         let entry = event() + String(format: "@%.1f/%.1f", CACurrentMediaTime() - openedAt, player.currentTime().seconds)
         pipLog.append(entry)
         if pipLog.count > 24 { pipLog.removeFirst() }
+        // 也写进系统日志：和系统自己开、关小窗的记录对得上先后
+        NSLog("Nyx 小窗：%@", entry)
         #endif
     }
+
+    #if DEBUG
+    /// 界面测试用：播放速度一变，记下系统说的原因（有人调了暂停、切到后台、被打断）；媒体服务断了也记。
+    private func watchWhoStopsPlayback() {
+        NotificationCenter.default.publisher(for: AVPlayer.rateDidChangeNotification, object: player)
+            .map { Self.reason(of: $0) }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] reason in
+                guard let self else { return }
+                self.notePip("速度\(self.player.rate)因为\(reason)")
+            }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereLostNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.notePip("媒体服务断了") }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.notePip("媒体服务重启了") }
+            .store(in: &cancellables)
+        if ProcessInfo.processInfo.arguments.contains("-uiTestingPlaysInBackground") {
+            player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+        }
+    }
+
+    nonisolated private static func reason(of note: Notification) -> String {
+        guard let value = note.userInfo?[AVPlayer.rateDidChangeReasonKey] else { return "没说" }
+        let text = (value as? AVPlayer.RateDidChangeReason)?.rawValue ?? String(describing: value)
+        return text.replacingOccurrences(of: "AVPlayerRateDidChangeReason", with: "")
+    }
+    #endif
 
     private func setUpPictureInPicture() {
         guard AVPictureInPictureController.isPictureInPictureSupported(),
@@ -1300,6 +1333,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
                 self.syncPlayStateFromPlayer(rate: rate)
             }
             .store(in: &cancellables)
+        #if DEBUG
+        watchWhoStopsPlayback()
+        #endif
     }
 
     @objc private func pipTapped() {
@@ -1572,6 +1608,14 @@ extension PlayerViewController: AVPictureInPictureControllerDelegate {
     ) {
         MainActor.assumeIsolated { self.pipFailedToStart(error) }
     }
+
+    #if DEBUG
+    nonisolated func pictureInPictureControllerWillStopPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        MainActor.assumeIsolated { self.notePip("小窗要关") }
+    }
+    #endif
 
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController

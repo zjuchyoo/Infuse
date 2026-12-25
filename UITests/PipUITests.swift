@@ -52,6 +52,20 @@ final class PipUITests: XCTestCase {
         print("小窗关掉以后的探针：\(closed)")
     }
 
+    /// 查毛病用（2026-12-25）：机器很慢时，小窗刚开好就自己关了、视频停住。后台完全不备画面，看是不是还会这样。
+    @MainActor
+    func testStudyGoingHomeWithoutPreparing() throws {
+        let closed = try goHomeAndComeBack(arguments: ["-uiTestingNoFill", "-uiTestingNoCapture"])
+        print("小窗关掉以后的探针：\(closed)")
+    }
+
+    /// 查毛病用：告诉系统进了后台也接着播，看是不是还会停。
+    @MainActor
+    func testStudyGoingHomeAllowedToPlayInBackground() throws {
+        let closed = try goHomeAndComeBack(arguments: ["-uiTestingPlaysInBackground"])
+        print("小窗关掉以后的探针：\(closed)")
+    }
+
     /// 机器很忙时，系统关小窗会顺手把播放器停下（2026-12-22 在 iPad 模拟器上碰到过一次，等不来第二次，
     /// 用测试开关照着做）：Nyx 应该自己接着播。
     @MainActor
@@ -60,7 +74,7 @@ final class PipUITests: XCTestCase {
         XCTAssertEqual(closed["pipResumes"], "1", "应该是停下以后又接着播的（探针：\(closed)）")
     }
 
-    /// 打开视频边播边回桌面，等 4 秒再点开 Nyx：应该一直在播，小窗关掉、在大画面里接着播。返回小窗关掉以后的探针。
+    /// 打开视频边播边回桌面，等 12 秒再点开 Nyx：应该一直在播，小窗关掉、在大画面里接着播。返回小窗关掉以后的探针。
     @MainActor
     private func goHomeAndComeBack(arguments: [String] = []) throws -> [String: String] {
         for attempt in 1...3 {
@@ -73,11 +87,9 @@ final class PipUITests: XCTestCase {
             print("回桌面之前的探针：放到 \(start) 秒")
 
             XCUIDevice.shared.press(.home)
-            // 等 App 真的进了后台（小窗先开好，才进后台），再过 4 秒回来。云端模拟器忙的时候开个小窗要十秒：
-            // 没开好就回来的话，系统会自己把小窗关掉、顺手停下视频（1.3 起都这样），那是另一回事
-            let deadline = Date().addingTimeInterval(40)
-            while ui.app.state == .runningForeground, Date() < deadline { Thread.sleep(forTimeInterval: 0.2) }
-            Thread.sleep(forTimeInterval: 4)
+            // 云端模拟器忙的时候开个小窗要十秒：没开好就回来的话，系统会自己把小窗关掉、顺手停下视频，那是另一回事。
+            // 从外面看不出小窗开好没有（iPad 上变成小窗以后，测试程序看到的状态一直是「在前台」），只能多等几秒
+            Thread.sleep(forTimeInterval: 12)
             ui.app.activate()
 
             let probe = ui.app.staticTexts["player.probe"]
