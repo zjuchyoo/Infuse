@@ -33,7 +33,7 @@ struct ScrubOverview {
     /// 挑好的、还没备的关键帧，从早到晚。
     private(set) var pending: [Double] = []
     /// 补过但还是没画面的地方，不再反复补。
-    private var attempted: [ClosedRange<Double>] = []
+    private var attempted = ScrubSpans()
     /// 关键帧太密、太多时挑着备，相邻两张至少隔这么久。
     private var leastApart: Double { index.spacing * 0.75 }
 
@@ -172,6 +172,6 @@ struct ScrubOverview {
 
     /// `tried` 这一截解过了：还空着的就是解不出画面，不再补。
     mutating func finished(between tried: ClosedRange<Double>) {
-        attempted += index.uncovered(in: tried)
+        attempted.add(index.uncovered(in: tried))
     }
 }

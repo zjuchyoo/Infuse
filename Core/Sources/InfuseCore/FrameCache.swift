@@ -432,6 +432,75 @@ struct ScrubPackingSpeed {
     }
 }
 
+/// 「解过了、但没有画面」的地方：互不重叠、从早到晚排好的一段段。不再反复去备。
+///
+/// 帧间隔忽长忽短的视频（录屏常常停住、不出新帧）放久了会攒下几千段，而手指每动一下都要查一遍：
+/// 一段一段地减，放了一刻钟的录屏每动一下主线程要忙 11 毫秒。排好了，查的时候就只看用得着的那一截。
+struct ScrubSpans: Equatable, ExpressibleByArrayLiteral {
+    private(set) var ranges: [ClosedRange<Double>] = []
+
+    init(_ ranges: [ClosedRange<Double>] = []) {
+        add(ranges)
+    }
+
+    init(arrayLiteral elements: ClosedRange<Double>...) {
+        self.init(elements)
+    }
+
+    /// 第一段结尾不早于 `time` 的。
+    private func first(endingNotBefore time: Double) -> Int {
+        var low = 0
+        var high = ranges.count
+        while low < high {
+            let mid = (low + high) / 2
+            if ranges[mid].upperBound < time { low = mid + 1 } else { high = mid }
+        }
+        return low
+    }
+
+    /// 加上几段，挨着的、重叠的并成一段。
+    mutating func add(_ more: [ClosedRange<Double>]) {
+        guard let low = more.map(\.lowerBound).min(), let high = more.map(\.upperBound).max() else { return }
+        let from = first(endingNotBefore: low)
+        var to = from
+        while to < ranges.count, ranges[to].lowerBound <= high { to += 1 }
+        var merged: [ClosedRange<Double>] = []
+        for range in (ranges[from..<to] + more).sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let last = merged.last, range.lowerBound <= last.upperBound {
+                merged[merged.count - 1] = last.lowerBound...max(last.upperBound, range.upperBound)
+            } else {
+                merged.append(range)
+            }
+        }
+        ranges.replaceSubrange(from..<to, with: merged)
+    }
+
+    mutating func removeAll() {
+        ranges.removeAll()
+    }
+
+    /// `gaps`（从早到晚、互不重叠）去掉这些地方以后，还剩哪几段。
+    func removed(from gaps: [ClosedRange<Double>]) -> [ClosedRange<Double>] {
+        guard let start = gaps.first?.lowerBound, !ranges.isEmpty else { return gaps }
+        var rest: [ClosedRange<Double>] = []
+        rest.reserveCapacity(gaps.count)
+        var here = first(endingNotBefore: start)
+        for gap in gaps {
+            while here < ranges.count, ranges[here].upperBound < gap.lowerBound { here += 1 }
+            var cursor = gap.lowerBound
+            // 一段可能盖住好几个空档，所以 here 留在原处
+            var n = here
+            while n < ranges.count, ranges[n].lowerBound <= gap.upperBound {
+                if ranges[n].lowerBound > cursor { rest.append(cursor...ranges[n].lowerBound) }
+                cursor = max(cursor, ranges[n].upperBound)
+                n += 1
+            }
+            if cursor < gap.upperBound { rest.append(cursor...gap.upperBound) }
+        }
+        return rest
+    }
+}
+
 /// 后台下一段该备哪里、什么时候备。
 enum ScrubPrefetch {
     /// 当前位置前后各备多长（秒）：左右滑从屏幕一边划到另一边正好是 60 秒。
@@ -481,18 +550,15 @@ enum ScrubPrefetch {
         against: Double = 2,
         patience: Double = 0,
         half: Double? = nil,
-        skipping attempted: [ClosedRange<Double>] = []
+        skipping attempted: ScrubSpans = []
     ) -> ClosedRange<Double>? {
         guard anchor.isFinite, reach > 0, chunk > 0 else { return nil }
         let position = duration > 0 ? min(max(anchor, 0), duration) : max(anchor, 0)
         let low = max(0, position - reach)
         let high = duration > 0 ? min(duration, position + reach) : position + reach
         guard high > low else { return nil }
-        var gaps = index.uncovered(in: low...high, half: half)
-        for skip in attempted {
-            gaps = gaps.flatMap { subtract(skip, from: $0) }
-        }
-        gaps = gaps.filter { $0.upperBound - $0.lowerBound >= ScrubFrameIndex.minimumGap }
+        let gaps = attempted.removed(from: index.uncovered(in: low...high, half: half))
+            .filter { $0.upperBound - $0.lowerBound >= ScrubFrameIndex.minimumGap }
 
         var best: (cost: Double, range: ClosedRange<Double>)?
         func consider(_ range: ClosedRange<Double>, distance: Double, opposite: ScrubHeading) {
@@ -535,19 +601,6 @@ enum ScrubPrefetch {
     /// 换一段也要从前一个关键帧重新解起，解的还是同一截，只会更慢。
     static func slackWhilePlaying(keyFrameInterval: Double) -> Double {
         max(keyFrameInterval, 3)
-    }
-
-    /// `range` 去掉 `cut` 之后剩下的部分。
-    static func subtract(_ cut: ClosedRange<Double>, from range: ClosedRange<Double>) -> [ClosedRange<Double>] {
-        guard cut.overlaps(range) else { return [range] }
-        var pieces: [ClosedRange<Double>] = []
-        if cut.lowerBound > range.lowerBound {
-            pieces.append(range.lowerBound...cut.lowerBound)
-        }
-        if cut.upperBound < range.upperBound {
-            pieces.append(cut.upperBound...range.upperBound)
-        }
-        return pieces
     }
 }
 

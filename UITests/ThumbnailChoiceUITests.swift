@@ -139,18 +139,19 @@ final class ThumbnailChoiceUITests: XCTestCase {
 
         let slider = ui.app.sliders["thumbPick.timeline"]
         XCTAssertTrue(slider.waitForExistence(timeout: 5), "应该有时间轴")
-        slider.adjust(toNormalizedSliderPosition: 0.7)
-        let dragged = Date()
-        var told = false
-        waitUntil("拖到 70% 以后应该在那附近重新挑一帧", timeout: 40, ui: ui) {
+        func hasPickedNearby() -> Bool {
             picked = Self.pickedValue(preview)
-            // 半天没反应：记下时间轴停在哪、大图说自己在干什么（空的是还在拖或还在找），分清是没拖动还是没挑出来
-            if !told, Date().timeIntervalSince(dragged) > 25 {
-                told = true
-                print("实测探针 拖动选帧 拖了没反应：时间轴 \(slider.value ?? "-")，大图「\(preview.value ?? "-")」")
-            }
             return picked.seconds >= 0 && picked.position > first.position + 5
         }
+        // 模拟器忙的时候，它的「手指」偶尔刚拖一点就断了，也不抬起来（1.4、1.5 都有，App 以为还按着）：没反应就再拖一次
+        for attempt in 1...3 {
+            slider.adjust(toNormalizedSliderPosition: 0.7)
+            let deadline = Date().addingTimeInterval(25)
+            while !hasPickedNearby(), Date() < deadline { Thread.sleep(forTimeInterval: 0.3) }
+            if hasPickedNearby() { break }
+            print("实测探针 拖动选帧 第 \(attempt) 次拖了没反应：时间轴 \(slider.value ?? "-")，大图「\(preview.value ?? "-")」（空的是还按着、还在找）")
+        }
+        waitUntil("拖到 70% 以后应该在那附近重新挑一帧", timeout: 15, ui: ui) { hasPickedNearby() }
         XCTAssertEqual(picked.seconds, picked.position, accuracy: 0.55, "挑出来的帧应该在时间轴位置前后半秒里")
         let afterDrag = picked
         print("实测探针 拖动选帧 拖到 70%：\(afterDrag)")

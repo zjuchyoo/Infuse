@@ -356,6 +356,49 @@ final class FrameCacheTests: XCTestCase {
         ))
     }
 
+    /// 「解过了没画面」的地方：不管按什么顺序记、有没有重叠，减出来的都和一段一段地减一样。
+    func testSpansSubtractLikeOneByOne() {
+        var random = SystemRandomNumberGenerator()
+        for _ in 0..<300 {
+            // 互不重叠、从早到晚的空档
+            var gaps: [ClosedRange<Double>] = []
+            var time = 0.0
+            for _ in 0..<Int.random(in: 0...12, using: &random) {
+                time += Double(Int.random(in: 1...8, using: &random)) / 4
+                let end = time + Double(Int.random(in: 1...12, using: &random)) / 4
+                gaps.append(time...end)
+                time = end
+            }
+            // 随便一堆记录，分几次加进去
+            var spans = ScrubSpans()
+            var all: [ClosedRange<Double>] = []
+            for _ in 0..<Int.random(in: 0...5, using: &random) {
+                let batch = (0..<Int.random(in: 0...4, using: &random)).map { _ -> ClosedRange<Double> in
+                    let start = Double(Int.random(in: 0...140, using: &random)) / 4
+                    return start...(start + Double(Int.random(in: 1...16, using: &random)) / 4)
+                }
+                spans.add(batch)
+                all += batch
+            }
+            var expected = gaps
+            for cut in all {
+                expected = expected.flatMap { gap -> [ClosedRange<Double>] in
+                    guard cut.overlaps(gap) else { return [gap] }
+                    var pieces: [ClosedRange<Double>] = []
+                    if cut.lowerBound > gap.lowerBound { pieces.append(gap.lowerBound...cut.lowerBound) }
+                    if cut.upperBound < gap.upperBound { pieces.append(cut.upperBound...gap.upperBound) }
+                    return pieces
+                }
+            }
+            XCTAssertEqual(spans.removed(from: gaps), expected, "空档 \(gaps)，记录 \(all)")
+            // 记录自己排好了、互不挨着
+            for (one, next) in zip(spans.ranges, spans.ranges.dropFirst()) {
+                XCTAssertLessThan(one.upperBound, next.lowerBound)
+            }
+        }
+        XCTAssertEqual(ScrubSpans([3...4, 1...2, 2...3]).ranges, [1...4], "挨着的并成一段")
+    }
+
     /// 播放中：位置一直往前走。备满以后要等前面空出一整段才再备，每个关键帧之间的画面只解一遍。
     func testPlaybackFillsOneWholeSegmentAtATime() {
         for (gop, chunk) in [(10.0, 10.0), (2, 4), (5, 5)] {

@@ -71,6 +71,53 @@ final class ScrubPlannerTests: XCTestCase {
     private func isKeyFrames(_ errand: ScrubErrand) -> Bool { if case .keyFrames = errand { return true } else { return false } }
     private func isBetween(_ errand: ScrubErrand) -> Bool { if case .between = errand { return true } else { return false } }
 
+    // MARK: - 不拖累手指
+
+    /// 录屏这样的视频常常停住、不出新帧，到处是「没画面」的空档。放久了也不能越来越慢：
+    /// 手指每动一下都要在主线程上安排一次（1.5 出包前量到：放了一刻钟的录屏，每动一下要 11 毫秒）。
+    func testIrregularFramesDoNotSlowDownTheFinger() {
+        let duration = 1_200.0
+        var frames: [Double] = []
+        var time = 0.0
+        while time < duration {
+            frames.append(time)
+            // 每四帧就停一次，停 0.1～0.8 秒
+            let n = frames.count
+            time += n % 4 == 0 ? Double(3 + (n * 7) % 22) / 30 : 1.0 / 30
+        }
+        var planner = planner(Film(duration: duration, gop: 2))
+        planner.setKeyFrames(stride(from: 0, to: duration, by: 2).map { $0 })
+        // 从头看到第 15 分钟，一路备过来
+        for position in stride(from: 0.0, through: 900, by: 30) {
+            planner.moved(to: position)
+            for _ in 0..<200 {
+                guard case let .start(job) = planner.plan(at: 10) else { break }
+                switch job.errand {
+                case let .nearby(range, _), let .between(range):
+                    let span = (range.lowerBound / 2).rounded(.down) * 2...min((range.upperBound / 2).rounded(.up) * 2, duration)
+                    var isOverview = false
+                    if case .between = job.errand { isOverview = true }
+                    for frame in frames where span.contains(frame) {
+                        _ = planner.store(time: frame, bytes: 48_000, forOverview: isOverview)
+                    }
+                    planner.finished(job.id, .done(tried: span), at: 10)
+                case let .keyFrames(times):
+                    for time in times { _ = planner.store(time: time, bytes: 48_000, forOverview: true) }
+                    planner.finished(job.id, .done(tried: job.span), at: 10)
+                }
+            }
+        }
+        planner.scrubbingBegan(at: 900, source: .swipe)
+        let began = Date()
+        for step in 0..<600 {
+            planner.fingerMoved(to: 900 + Double(step % 240) / 6, speed: 20)
+            _ = planner.plan(at: 11 + Double(step) / 120)
+            _ = planner.prepared(at: planner.anchor)
+        }
+        // 600 下是 5 秒的滑动，没优化的编译、慢的云端机器也要远远跟得上。修之前这里要 11 秒，修之后不到半秒
+        XCTAssertLessThan(Date().timeIntervalSince(began), 4)
+    }
+
     // MARK: - 备好以后是什么样
 
     /// 10 分钟的片子，暂停着：前后 60 秒每一帧都有，整部片子隔不到一秒就有一张，内存不超。

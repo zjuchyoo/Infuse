@@ -144,7 +144,7 @@ struct ScrubPlanner {
     private var sizes: [Int: Int] = [:]
     private(set) var byteCount = 0
     /// 解过但没出画面的地方（片头之前、坏的片段），不再反复备。
-    private var attempted: [ClosedRange<Double>] = []
+    private var attempted = ScrubSpans()
     /// 实际发现内存放不下前后各 60 秒时，缩到这么多秒；离开那个地方就重新来过。
     private var reachCap = ScrubPrefetch.fullReach
     private var cappedAt = 0.0
@@ -608,8 +608,7 @@ struct ScrubPlanner {
         let piece = ScrubPrefetch.pieceLength(keyFrameInterval: keyFrameInterval, isPlaying: false, reachesKeyFrames: reachesKeyFrames)
         func isMissing(_ range: ClosedRange<Double>) -> Bool {
             guard range.upperBound - range.lowerBound > Self.coarseHalf else { return false }
-            var gaps = nearby.uncovered(in: range, half: coarse ? Self.coarseHalf : nil)
-            for skip in attempted where !gaps.isEmpty { gaps = gaps.flatMap { ScrubPrefetch.subtract(skip, from: $0) } }
+            let gaps = attempted.removed(from: nearby.uncovered(in: range, half: coarse ? Self.coarseHalf : nil))
             return gaps.contains { $0.upperBound - $0.lowerBound >= ScrubFrameIndex.minimumGap }
         }
         func end(_ n: Int) -> Double { n + 1 < keyFrames.count ? keyFrames[n + 1] : duration }
@@ -784,7 +783,7 @@ struct ScrubPlanner {
                 if !finished.evicted {
                     var half: Double?
                     if case .nearby(_, coarse: true) = finished.errand { half = Self.coarseHalf }
-                    attempted += nearby.uncovered(in: tried, half: half)
+                    attempted.add(nearby.uncovered(in: tried, half: half))
                 }
             case let .keyFrames(times):
                 keyFrameFailures = 0

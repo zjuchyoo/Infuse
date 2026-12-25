@@ -310,7 +310,7 @@ final class Shelf14: Shelf {
     var anchor = 0.0, heading = ScrubHeading.none
     var isPlaying = false, scrubbing = false, moving = false, seeking = false
     var restToken = 0, reachCap = ScrubPrefetch.fullReach, lastPlanned = 0.0
-    var attempted: [ClosedRange<Double>] = [], retryAt = 0.0, fellBehind = 0
+    var attempted = ScrubSpans(), retryAt = 0.0, fellBehind = 0
     struct Job { let id: Int; var span: ClosedRange<Double>; var stopping = false; var evicted = false }
     var job: Job?, jobs = 0
     init(_ w: World, _ f: Film, _ d: Device, _ c: Chip, at p: Double) {
@@ -355,7 +355,7 @@ final class Shelf14: Shelf {
                 guard let finished = job, finished.id == id else { return }
                 job = nil
                 switch end {
-                case .done(let tried): if isPlaying { fellBehind = 0 }; if !finished.evicted { attempted += index.uncovered(in: tried) }
+                case .done(let tried): if isPlaying { fellBehind = 0 }; if !finished.evicted { attempted.add(index.uncovered(in: tried)) }
                 case .tooSlow: fellBehind += 1; retryAt = w.now + ScrubKeepUp.retryAfter(times: fellBehind)
                 case .stopped: break
                 }

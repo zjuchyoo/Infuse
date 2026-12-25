@@ -147,7 +147,7 @@ final class LabShelf: PictureSource {
     let keyFrameInterval: Double
     var index = ScrubFrameIndex()
     var pictures: [Int: ScrubPicture] = [:]
-    var attempted: [ClosedRange<Double>] = []
+    var attempted = ScrubSpans()
     var jobs = 0
     var peakMemory = 0
     /// 每一段实际从哪解到哪、量到的快慢
@@ -196,7 +196,7 @@ final class LabShelf: PictureSource {
             finish: { [weak self] ending, report in
                 guard let self else { return }
                 if let cost = report.cost { self.costs.append(cost) }
-                if case let .done(tried) = ending { self.attempted += self.index.uncovered(in: tried) }
+                if case let .done(tried) = ending { self.attempted.add(self.index.uncovered(in: tried)) }
                 finish()
             }
         )

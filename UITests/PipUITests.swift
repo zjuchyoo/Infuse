@@ -73,6 +73,10 @@ final class PipUITests: XCTestCase {
             print("回桌面之前的探针：放到 \(start) 秒")
 
             XCUIDevice.shared.press(.home)
+            // 等 App 真的进了后台（小窗先开好，才进后台），再过 4 秒回来。云端模拟器忙的时候开个小窗要十秒：
+            // 没开好就回来的话，系统会自己把小窗关掉、顺手停下视频（1.3 起都这样），那是另一回事
+            let deadline = Date().addingTimeInterval(40)
+            while ui.app.state == .runningForeground, Date() < deadline { Thread.sleep(forTimeInterval: 0.2) }
             Thread.sleep(forTimeInterval: 4)
             ui.app.activate()
 
