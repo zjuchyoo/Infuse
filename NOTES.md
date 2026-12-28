@@ -407,6 +407,37 @@ gh workflow run ui-tests.yml --ref <分支>
   14. **发布** run 51798200493（编译号 26，提交 ff0366f；App 代码和测过的 a829396 一样），从发布页下载回来核对过：包名 `dev.local.infuse`、版本 1.5、显示名 Nyx、iPhone 和 iPad 通用、iOS 17 起、后台音频、没签名、没混进测试开关、没有网址。
      用户 2026-12-28 装了说「挺好的，卡顿少多了」，没发「显示滑动数据」的截图，所以真机上的数字还没有；没提平时播放变卡、发热、小窗自己关掉。
      同一天用户说「1.4和1.5都上传」，两版各用一个 `--no-ff` 合并提交并进 `main`。
+- 1.5 巨魔版（给用户的 iPad，2026-12-28）：用户要「用nyx1.5出一版给我的iPad用的版本」，iPad Pro 11 英寸 2022、iPadOS 16.1.1，「用tipa交付最好」，要能和自签版分得开。
+  功能和 1.5 一样，只做了「在 iOS 16 上能装、能跑」和巨魔的打包。分支 `claude/blissful-gauss-t3xd0z`。
+  1. 最低系统 17.0 → 16.0，代码还是一份，新系统走的还是原来那条路。要改的只有几处：
+     - `ScrubOverlayView`：`sampleBufferRenderer` 是 iOS 17 才有的，16 上直接用 `AVSampleBufferDisplayLayer` 自己的 `enqueue` / `flush`；
+     - `onChange` 改用两边都有的单参数写法，`initial: true` 换成 `onAppear` 加 `onChange`；
+     - 「照片带感叹号」的图标 iOS 18 才有，旧系统用感叹号。图标名字太新，编译器不报错、只是空白一块，所以编译检查里加了 `tools/check-symbols.py 16.0`；
+     - 相册权限看全部的那一项，16 上叫「所有照片」，17 起叫「完全访问」。
+  2. 打包 `tools/make-tipa.sh`：用系统自带的 `codesign` 假签，权限清单自己带（不含 `get-task-allow`，见「两种安装包」）。本来想用 `ldid`，Homebrew 没有 Intel 的现成包，要现编很久。
+  3. 旧系统上缺不缺东西：`tools/check-imports.py` 把主程序用到的系统符号（1382 个）逐个到 16.1 的系统文件里找，一个不缺（22 个找不到的都是可有可无的，编译器自己带了替代）。编巨魔版时自动跑。
+  4. **旧系统的模拟器上，测试工具连不上**：等十分钟后报 `The test runner hung before establishing connection`，看着像 App 或测试有毛病，其实不是。
+     只有一个按钮的小程序也连不上，16.4 也连不上，换 Xcode 16.4 / 26.3、关掉两种线程检查都没用。记下卡住时停在哪一行才看清，是两件事叠在一起：
+     - 现下载的旧系统没有系统缓存（dyld shared cache），每个程序启动都要从安装盘里一个个打开几百个库，云端 Mac 的硬盘又慢，连系统自带的 `testmanagerd` 都十分钟还没起来。
+       最新的系统是镜像自带的，缓存早建好了，所以从来没碰到过。开机之前先 `xcrun simctl runtime dyld_shared_cache update --all`（苹果芯片 50 秒、Intel 4 分钟），`tools/old-simulator.py` 自动做；开机从 5～9 分钟降到 1～3 分钟；
+     - 缓存建好了，由 xcodebuild 打开的测试程序还是起不来（一分半钟只用了 0.04 秒处理器，停在第一条指令上），而同一台模拟器上用 `simctl launch` 直接打开只要几秒。为什么差这么多没再查。
+     所以填了 `os` 的界面测试不经过 xcodebuild，用 `tools/ui-tests-directly.sh` 一项一项直接打开来测。写法上三点：
+     用 `SIMCTL_CHILD_DYLD_FRAMEWORK_PATH` / `SIMCTL_CHILD_DYLD_LIBRARY_PATH` 指到 Xcode 里 `iPhoneSimulator.platform/Developer/` 的 `Library/Frameworks` 和 `usr/lib`（不然找不到 `lib_TestingInterop.dylib`）；
+     没有测试配置，它不知道测谁，要写 `XCUIApplication(bundleIdentifier:)`；没有结果包，截图由测试自己写到 Mac 的文件夹里（模拟器里的程序能直接写）。
+  5. **在 16.1 的 iPad 上查出两个毛病，都是首页的，都修了**（iPhone 和新系统上没有）：
+     - **竖拍视频的封面挡住菜单按钮**：封面一出来，上面的「最新添加」和「…」就点不开。封面铺满 16:9 的格子时上下各超出一大截，`clipShape` 只裁画面不裁点击。
+       iOS 16 上菜单按钮要系统先找得到它，先找到的却是盖在上面、看不见的那截图片。点卡片、长按卡片没事（按卡片的 `contentShape` 认）。
+       和 1.3.6 修过的「重选缩略图点错位」是同一类，修法也一样：图片 `.allowsHitTesting(false)`。以后凡是铺满（`scaledToFill`）的图片都要写上。
+       一开始看着像时好时坏（封面没出来时点得开，隐藏掉那个竖拍视频也点得开），以为是云端机器慢。用小程序照样摆一遍，两台机器结果一样（run 52367448450）：铺上竖拍封面 8 次一次都没打开，图片不接点击以后 8 次都开；
+       没有竖拍封面时按 0.02～0.35 秒 48 次都开（run 52366386088），和快慢无关。测试 `testTallCoversDoNotBlockTaps`。
+     - **点「删除」什么都不出来**：`.confirmationDialog` 在 iPad 上是个小气泡，要指着某个按钮；挂在整个首页上，iPadOS 16 不知道指哪，弹了个看不见的，还把下一次点击吃掉。iPad 上改用屏幕中间的 `.alert`（`DeleteQuestion`），iPhone 不变。
+       测试 `testDeleteAsksFirst`、`testDeleteSelectedAsksFirst`。
+     - 顺带查过、没毛病的：选文件夹的页面点取消、横屏时点旁边关掉以后，都还能再打开。iPad 上这一页往下划不动（新旧系统都一样）。
+  6. **「添加文件夹」整条路单独写了测试**（`testAddedFolderShowsItsVideos`，只在 iPad 上跑，结果见第 7 条）：选文件夹 → 视频出现 → 能打开 → 重开还在 → 移除，文件不动。
+     文件夹由测试放进「我的 iPad」（`SimulatorFiles.makeFolderOnMyPad`）。在选文件夹的页面里要点图标，点名字是改名（会弹键盘）。巨魔装的 App 在「文件」里不一定看得到自己的文件夹（查不到准话，也没条件试），这条路是主要的退路，所以单独测。
+  7. **测试**：2026-12-28 正在跑最后一轮（16.1 的 iPad、最新系统的 iPad 和 iPhone 各一份），跑完补在这里。
+  8. **发布**：测试全过了再从 `ios.yml` 出包（`edition=trollstore`、`publish=true`），补 run、编译号和核对结果。
+
 - 1.4 装上以后的真机反馈（2026-12-25），下一版要改的：用户说「体感来看播放时要比暂停时略卡一些。而且波动比较大，两者都有这种现象，基本流畅偶有卡顿」，发来 iPhone 18 Pro Max 上「显示滑动数据」的两张截图：
 
   | | 每秒换 | 最长卡 | 松手后停好 | 备好前 / 后 | 占 | 压一张 | 解一张 |
