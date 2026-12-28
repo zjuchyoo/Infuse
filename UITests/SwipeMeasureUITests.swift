@@ -104,6 +104,49 @@ final class SwipeMeasureUITests: XCTestCase {
         }
     }
 
+    /// 1.5：拖进度条时每秒换几张、最长卡多久。用很小的压缩画面，压缩、解开都很快，更接近真机。
+    @MainActor
+    func testMeasureSeekBarOnSmallVideo() throws {
+        try measureSeekBar(AppDriver.portraitVideo, "360×640 两秒一个关键帧")
+    }
+
+    @MainActor
+    func testMeasureSeekBarOnSparseVideo() throws {
+        try measureSeekBar(SwipeMeasure.sparseVideo, "1280×720 十秒一个关键帧")
+    }
+
+    @MainActor
+    private func measureSeekBar(_ video: String, _ film: String) throws {
+        let ui = AppDriver(test: self, extraArguments: ["-uiTestingSmallPictures"])
+        guard ui.app.buttons.matching(identifier: video).firstMatch.waitForExistence(timeout: 30) else {
+            throw XCTSkip("首页没有 \(video)（关键帧稀疏的视频只有云端流程勾了 sparse 才有）")
+        }
+        ui.openVideo(video)
+        SwipeMeasure(ui: ui, name: "进度条 \(film)").runSeekBar()
+    }
+
+    /// 1.5：播放中一下滑到没备过的地方，前后多久备好；播放掉不掉帧。
+    @MainActor
+    func testMeasureFillAfterAJumpOnSmallVideo() throws {
+        try measureFillAfterAJump(AppDriver.portraitVideo, "360×640 两秒一个关键帧")
+    }
+
+    @MainActor
+    func testMeasureFillAfterAJumpOnSparseVideo() throws {
+        try measureFillAfterAJump(SwipeMeasure.sparseVideo, "1280×720 十秒一个关键帧")
+    }
+
+    @MainActor
+    private func measureFillAfterAJump(_ video: String, _ film: String) throws {
+        let ui = AppDriver(test: self, startPaused: false, extraArguments: ["-uiTestingSmallPictures"])
+        guard ui.app.buttons.matching(identifier: video).firstMatch.waitForExistence(timeout: 30) else {
+            throw XCTSkip("首页没有 \(video)（关键帧稀疏的视频只有云端流程勾了 sparse 才有）")
+        }
+        ui.openVideo(video)
+        ui.waitForProbe("播放 4 秒后控制栏应该自动隐藏", timeout: 15) { $0["controls"] == "hidden" }
+        SwipeMeasure(ui: ui, name: "播放中跳到新地方 \(film)").runFillAfterAJump()
+    }
+
     /// 1.4：边播边滑，松手后多久停好、接着播。主要看落点离前一个关键帧多远（播放器要从关键帧一张张解过来），
     /// 所以把落点也打出来，两个版本按同样远的比。
     @MainActor
@@ -240,6 +283,56 @@ private struct SwipeMeasure {
         let start = ui.app.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.62))
         let end = ui.app.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.62))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(speed), thenHoldForDuration: 0.05)
+    }
+
+    /// 打开后马上、过一会儿、再过一会儿，各拖几下进度条。
+    func runSeekBar() {
+        var lines: [String] = []
+        func drag(_ label: String, _ from: CGFloat, _ to: CGFloat, speed: CGFloat) {
+            ui.setControls(visible: true)
+            let bar = ui.app.descendants(matching: .any)["player.seekBar"]
+            let before = ui.probe()
+            let start = bar.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.5))
+            let end = bar.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(speed), thenHoldForDuration: 0.05)
+            ui.waitForProbe("\(label)：松手后画面应该停好", timeout: 8) { $0["land"] != nil && $0["land"] != "-" }
+            let after = ui.probe()
+            lines.append("\(label)：\(before["pos"] ?? "-") → \(after["pos"] ?? "-") 秒，sw=\(after["sw"] ?? "-")，停好 \(after["land"] ?? "-") 毫秒，"
+                + "拖之前整部片子 \(before["ov"] ?? "-")、前后备好 \(before["around"] ?? "-") 秒、占 \(before["mem"] ?? "-") MB")
+            print("实测探针（\(name)）\(lines.last ?? "")")
+        }
+        Thread.sleep(forTimeInterval: 1)
+        drag("刚打开慢拖", 0.1, 0.6, speed: 150)
+        drag("快拖回来", 0.6, 0.15, speed: 800)
+        Thread.sleep(forTimeInterval: 6)
+        drag("过 6 秒慢拖", 0.15, 0.7, speed: 150)
+        drag("慢拖回来", 0.7, 0.3, speed: 150)
+        Thread.sleep(forTimeInterval: 15)
+        drag("再过 15 秒慢拖", 0.3, 0.9, speed: 150)
+        drag("快拖回来", 0.9, 0.2, speed: 800)
+        drag("很慢地拖一小段", 0.2, 0.35, speed: 50)
+        print("实测探针汇总（\(name)）：" + lines.joined(separator: " ｜ "))
+    }
+
+    /// 连着往前滑两下，落到没备过的地方，接着看 10 秒：前后各备好多少秒（读一次探针要一阵，所以把真正过了多久也写上）。
+    func runFillAfterAJump() {
+        drag(0.1, 0.8, speed: 1500)
+        drag(0.1, 0.8, speed: 1500)
+        let landed = Date()
+        ui.waitForProbe("松手后画面应该停好", timeout: 8) { $0["land"] != nil && $0["land"] != "-" }
+        var parts: [String] = []
+        var rates: [String] = []
+        var last: [String: String] = [:]
+        while Date().timeIntervalSince(landed) < 11 {
+            last = ui.probe()
+            parts.append(String(format: "%.1f 秒 ", Date().timeIntervalSince(landed)) + (last["around"] ?? "-"))
+            rates.append(last["fps"] ?? "-")
+            Thread.sleep(forTimeInterval: 0.6)
+        }
+        print("实测探针（\(name)）落在 \(last["pos"] ?? "-") 秒之前，前后备好：\(parts.joined(separator: "，"))；播放每秒几张 \(rates.joined(separator: " "))；"
+            + "整部片子 \(last["ov"] ?? "-")，后台「几次:忙:歇:催」\(last["fill"] ?? "-")，走一帧 \(last["dec"] ?? "-") 毫秒，跟不上 \(last["slow"] ?? "-")、掉过帧 \(last["careful"] ?? "-")，还在播 \(last["playing"] ?? "-")")
+        _ = swipe("接着慢往回", 0.6, 0.4, speed: 150)
+        _ = swipe("再慢往前", 0.4, 0.6, speed: 150)
     }
 
     func runPlaying() {

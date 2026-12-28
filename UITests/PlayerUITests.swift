@@ -229,7 +229,7 @@ final class PlayerUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.6)
         let text = numbers.label
         print("滑动数据的探针：\(text.replacingOccurrences(of: "\n", with: " / "))，\(ui.probe()["sw"] ?? "-")")
-        for part in ["每秒换", "最长卡", "松手后", "备好前", "MB"] {
+        for part in ["每秒换", "最长卡", "松手后", "备好前", "整部片子", "MB"] {
             XCTAssertTrue(text.contains(part), "滑动数据里应该有「\(part)」：\(text)")
         }
         ui.screenshot("滑动数据", intoLog: true)
@@ -343,6 +343,85 @@ final class PlayerUITests: XCTestCase {
         XCTAssertLessThanOrEqual(peak, 1, "后台解码同时最多只能有 1 个在跑，实际 \(peak) 个（探针：\(after)）")
         for (index, landing) in landings.enumerated() {
             XCTAssertLessThan(landing, 1500, "第 \(index + 1) 次松手后画面过了 \(Int(landing)) 毫秒才停好")
+        }
+    }
+
+    /// 1.5：整部片子都备了疏疏的一套画面，拖进度条时直接换图，不用等播放器一跳一跳。
+    /// 从头拖到八成多：走 120 多秒，前后 60 秒那套盖不到，路上换的只能是整部片子那套。
+    @MainActor
+    func testSeekBarDragShowsWholeFilmPictures() throws {
+        let ui = AppDriver(test: self, extraArguments: ["-uiTestingKeepScrubOverlay", "-uiTestingSmallPictures"])
+        ui.openVideo(AppDriver.portraitVideo)
+        // 探针 ov=备了几张/平均隔多少秒/还有几个关键帧没备。测试视频 170 秒、最多 2 秒一个关键帧
+        func overview(_ probe: [String: String]) -> (count: Int, spacing: Double, pending: Int)? {
+            let parts = (probe["ov"] ?? "").split(separator: "/")
+            guard parts.count == 3, let count = Int(parts[0]), let spacing = Double(parts[1]), let pending = Int(parts[2]) else { return nil }
+            return (count, spacing, pending)
+        }
+        let ready = ui.waitForProbe("应该在后台备好整部片子的关键帧", timeout: 60) {
+            overview($0).map { $0.pending == 0 && $0.count >= 60 } ?? false
+        }
+        print("整部片子的关键帧备好以后的探针：\(ready)")
+        let spacing = overview(ready)?.spacing ?? 0
+        XCTAssertLessThan(spacing, 2.7, "整部片子的画面应该两秒左右就有一张（探针：\(ready)）")
+        ui.setControls(visible: true)
+        let bar = ui.app.descendants(matching: .any)["player.seekBar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 3), "找不到进度条")
+        let hitsBefore = Int(ui.probe()["hits"] ?? "") ?? 0
+        let start = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+        let end = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(300), thenHoldForDuration: 0.05)
+        let expected = AppDriver.portraitSeconds * 0.85
+        let moved = ui.waitForPosition("拖进度条到八成多，应该停在 \(Int(expected)) 秒左右") { abs($0 - expected) < 10 }
+        ui.waitForProbe("松手后画面应该停好", timeout: 8) { $0["land"] != nil && $0["land"] != "-" }
+        Thread.sleep(forTimeInterval: 0.6)
+        let after = ui.probe()
+        print("拖进度条看整部片子之后的探针：\(after)")
+        XCTAssertGreaterThanOrEqual((Int(after["hits"] ?? "") ?? 0) - hitsBefore, 5, "拖进度条应该换整部片子那套画面（探针：\(after)）")
+        guard let shown = Double(after["overlay"] ?? "") else {
+            XCTFail("拖进度条没有显示过备好的画面（探针：\(after)）")
+            return
+        }
+        // 松手时盖着的是离手指最近的一张：最多差一个间隔
+        XCTAssertEqual(shown, moved, accuracy: 2.7, "最后盖上的画面应该离手指不远")
+        ui.checkScreenColor("拖进度条后的备好的画面", at: shown, brightness: 100, controlsVisible: true)
+    }
+
+    // MARK: - 控制栏
+
+    /// 1.4 的反馈：点一下屏幕出现控制栏时画面会变暗，要改成亮度不变。
+    @MainActor
+    func testControlsDoNotDimPortraitPicture() throws {
+        try checkControlsKeepBrightness(AppDriver.portraitVideo, "竖屏")
+    }
+
+    @MainActor
+    func testControlsDoNotDimLandscapePicture() throws {
+        try checkControlsKeepBrightness(AppDriver.landscapeVideo, "横屏")
+    }
+
+    /// 停在同一帧，控制栏藏着、显示着各截一张图，避开按钮和字，比画面的颜色。
+    @MainActor
+    private func checkControlsKeepBrightness(_ video: String, _ name: String) throws {
+        let ui = AppDriver(test: self)
+        ui.openVideo(video)
+        if video == AppDriver.landscapeVideo, UIDevice.current.userInterfaceIdiom != .pad {
+            ui.waitForProbe("横屏视频打开后应该自动转成横屏", timeout: 8) { $0["orient"] == "landscape" }
+            Thread.sleep(forTimeInterval: 1) // 等转屏动画走完
+        }
+        let points = [0.34, 0.66].flatMap { y in [0.25, 0.5, 0.75].map { x in CGPoint(x: x, y: y) } }
+        ui.setControls(visible: false)
+        let before = ui.colors(at: points)
+        ui.setControls(visible: true)
+        let after = ui.colors(at: points)
+        ui.screenshot("控制栏（\(name)）", intoLog: true, longSide: 1200)
+        XCTAssertEqual(before.count, points.count)
+        XCTAssertEqual(after.count, points.count)
+        for (point, (old, new)) in zip(points, zip(before, after)) {
+            let text = String(format: "(%.2f, %.2f) 控制栏出现前 %.2f %.2f %.2f，出现后 %.2f %.2f %.2f", point.x, point.y, old.0, old.1, old.2, new.0, new.1, new.2)
+            print("控制栏颜色：\(text)")
+            XCTAssertGreaterThan(max(old.0, old.1, old.2), 0.2, "这一点应该是视频画面，不是黑的：\(text)")
+            XCTAssertLessThan(max(abs(old.0 - new.0), abs(old.1 - new.1), abs(old.2 - new.2)), 0.03, "控制栏出现时画面不能变暗：\(text)")
         }
     }
 
@@ -545,15 +624,18 @@ final class AppDriver {
     }
 
     /// 截图里画面的颜色，要和测试视频 `seconds` 那一秒的底色（按 `brightness`% 调亮以后）一样。
-    func checkScreenColor(_ name: String, at seconds: Double, brightness: Int) {
+    /// `controlsVisible`：控制栏显示着（拖进度条时），取点要避开屏幕中间那一排按钮和它们底下的半透明黑底。
+    func checkScreenColor(_ name: String, at seconds: Double, brightness: Int, controlsVisible: Bool = false) {
         let image = XCUIScreen.main.screenshot().image
         screenshot("\(name)（\(seconds) 秒，亮度 \(brightness)%）")
         // 正好在换颜色的地方，前后两种都算对
         let candidates = Set([seconds - 0.1, seconds, seconds + 0.1].map { TestVideoPalette.colorIndex(at: max($0, 0)) })
         let expected = candidates.map { TestVideoPalette.color($0, brightness: brightness) }
         // 有一条白色竖条在动，可能正好挡住一个点：三个点里有两个对就行
-        let seen = [CGPoint(x: 0.25, y: 0.5), CGPoint(x: 0.75, y: 0.5), CGPoint(x: 0.5, y: 0.35)]
-            .compactMap { TestVideoPalette.color(in: image, at: $0) }
+        let points = controlsVisible
+            ? [CGPoint(x: 0.25, y: 0.66), CGPoint(x: 0.75, y: 0.66), CGPoint(x: 0.5, y: 0.34)]
+            : [CGPoint(x: 0.25, y: 0.5), CGPoint(x: 0.75, y: 0.5), CGPoint(x: 0.5, y: 0.35)]
+        let seen = points.compactMap { TestVideoPalette.color(in: image, at: $0) }
         func off(_ color: TestVideoPalette.RGB) -> CGFloat {
             expected.map { max(abs($0.0 - color.0), abs($0.1 - color.1), abs($0.2 - color.2)) }.min() ?? 1
         }
@@ -561,6 +643,16 @@ final class AppDriver {
         let wanted = expected.map { String(format: "%.2f %.2f %.2f", $0.0, $0.1, $0.2) }.joined(separator: " 或 ")
         print("颜色探针：\(name)，\(seconds) 秒，应该是 \(wanted)，看到 \(text)")
         XCTAssertGreaterThanOrEqual(seen.filter { off($0) < 0.12 }.count, 2, "\(name)颜色不对：应该是 \(wanted)，看到 \(text)")
+    }
+
+    /// 截图里几个点（0～1 的相对位置，按眼睛看到的方向）的颜色。
+    func colors(at points: [CGPoint]) -> [TestVideoPalette.RGB] {
+        let shot = XCUIScreen.main.screenshot().image
+        // 横屏时截图是竖着存的，先摆正再取点
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let upright = UIGraphicsImageRenderer(size: shot.size, format: format).image { _ in shot.draw(at: .zero) }
+        return points.compactMap { TestVideoPalette.color(in: upright, at: $0) }
     }
 
     @discardableResult
@@ -586,7 +678,7 @@ final class AppDriver {
     }
 
     /// `intoLog`：再缩小一份打进日志（云端助手下载不了产物，只能看日志），用 tools/screens-from-log.py 还原成图片。
-    func screenshot(_ name: String, intoLog: Bool = false) {
+    func screenshot(_ name: String, intoLog: Bool = false, longSide: CGFloat = 480) {
         let shot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: shot)
         attachment.name = name
@@ -594,7 +686,7 @@ final class AppDriver {
         test.add(attachment)
         guard intoLog else { return }
         let size = shot.image.size
-        let scale = 480 / max(size.width, size.height)
+        let scale = longSide / max(size.width, size.height)
         let small = CGSize(width: size.width * scale, height: size.height * scale)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

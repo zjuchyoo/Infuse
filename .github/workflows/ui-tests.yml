@@ -45,6 +45,10 @@ on:
         description: 和另一个版本在同一台机器上轮流跑，填分支名或提交（比如 main），平时不填。only 不填就实测左右滑（要勾 sparse），填了就两边都跑那几项
         type: string
         default: ""
+      load:
+        description: 占住几个处理器核，故意让机器变慢（查只在机器很忙时才出的毛病，平时不填）
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -57,7 +61,7 @@ jobs:
   test:
     name: 模拟器界面测试
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 75
+    timeout-minutes: 90
     env:
       XCODEGEN_VERSION: "2.49.0"
       BUNDLE_ID: dev.local.infuse
@@ -135,7 +139,7 @@ jobs:
         run: |
           set -o pipefail
           # 实测和首页的测试两边用同一份，才是同一种量法、同一种测法。别的测试用到了新版才有的东西，拷过去编不过
-          cp UITests/SwipeMeasureUITests.swift UITests/HomeUITests.swift other/UITests/
+          cp UITests/SwipeMeasureUITests.swift UITests/HomeUITests.swift UITests/PipUITests.swift other/UITests/
           cd other
           xcodegen generate
           python3 ../tools/no-screen-recording.py Infuse.xcodeproj
@@ -191,8 +195,10 @@ jobs:
           ONLY_TESTS: ${{ inputs.only }}
           REPEAT: ${{ inputs.repeat }}
           PART: ${{ inputs.part }}
+          LOAD: ${{ inputs.load }}
         run: |
           mkdir -p "$RESULTS"
+          source tools/busy-and-watch.sh
           SUITE=InfuseUITests/SwipeMeasureUITests
           # 现在的版本量两种：正常的（模拟器压缩太慢，会自动改存没压缩的）、存很小的压缩画面的（和真机走一样的路）
           PAUSED="$SUITE/testMeasureSwipeOnSparseVideoPaused"
@@ -225,10 +231,12 @@ jobs:
           # 卡住时记下 App 和模拟器各卡在哪
           tools/watch-hang.sh "$RESULTS/compare.log" &
           WATCH=$!
-          trap 'pkill -P $WATCH || true; kill $WATCH 2>/dev/null || true' EXIT
+          trap 'pkill -P $WATCH || true; kill $WATCH 2>/dev/null || true; stop_busy_and_watch' EXIT
+          # 模拟器刚启动时最忙，先跑的吃亏：part 里带 swap 就让现在的版本先跑
           for round in 1 2; do
+            case "$PART" in *swap*) measure "第 $round 轮 现在" . $NEW ;; esac
             measure "第 $round 轮 ${{ inputs.compare }}" other $OLD
-            measure "第 $round 轮 现在" . $NEW
+            case "$PART" in *swap*) ;; *) measure "第 $round 轮 现在" . $NEW ;; esac
           done
 
       - name: 运行界面测试
@@ -236,16 +244,18 @@ jobs:
         env:
           ONLY_TESTS: ${{ inputs.only }}
           REPEAT: ${{ inputs.repeat }}
+          LOAD: ${{ inputs.load }}
         run: |
           set -o pipefail
           mkdir -p "$RESULTS"
+          source tools/busy-and-watch.sh
           ONLY=()
           for name in $ONLY_TESTS; do ONLY+=("-only-testing:$name"); done
           if [ "${REPEAT:-1}" -gt 1 ]; then ONLY+=(-test-iterations "$REPEAT"); fi
           # 卡住时记下 App 和模拟器各卡在哪
           tools/watch-hang.sh "$RESULTS/xcodebuild-test.log" &
           WATCH=$!
-          trap 'pkill -P $WATCH || true; kill $WATCH 2>/dev/null || true' EXIT
+          trap 'pkill -P $WATCH || true; kill $WATCH 2>/dev/null || true; stop_busy_and_watch' EXIT
           # 每个测试最多 5 分钟，卡住的那个会失败，不会拖垮整轮。
           # 边跑边打出每个测试的开始、结束和失败原因（xcbeautify 要整组跑完才打印，卡住时什么都看不到）。
           # 云端模拟器偶尔起不来测试（「Timed out while loading Accessibility」），这种情况重来一次。

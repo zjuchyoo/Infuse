@@ -60,7 +60,7 @@ final class PipUITests: XCTestCase {
         XCTAssertEqual(closed["pipResumes"], "1", "应该是停下以后又接着播的（探针：\(closed)）")
     }
 
-    /// 打开视频边播边回桌面，等 4 秒再点开 Nyx：应该一直在播，小窗关掉、在大画面里接着播。返回小窗关掉以后的探针。
+    /// 打开视频边播边回桌面，等 12 秒再点开 Nyx：应该一直在播，小窗关掉、在大画面里接着播。返回小窗关掉以后的探针。
     @MainActor
     private func goHomeAndComeBack(arguments: [String] = []) throws -> [String: String] {
         for attempt in 1...3 {
@@ -70,9 +70,12 @@ final class PipUITests: XCTestCase {
             if filmIsOver(opened), attempt < 3 { continue }
             try skipIfPipUnavailable(ui)
             let start = ui.position()
+            print("回桌面之前的探针：放到 \(start) 秒")
 
             XCUIDevice.shared.press(.home)
-            Thread.sleep(forTimeInterval: 4)
+            // 云端模拟器忙的时候开个小窗要好几秒。从外面看不出开好没有（iPad 上变成小窗以后，
+            // 测试程序看到的状态一直是「在前台」），只能多等一会儿
+            Thread.sleep(forTimeInterval: 12)
             ui.app.activate()
 
             let probe = ui.app.staticTexts["player.probe"]
@@ -80,6 +83,7 @@ final class PipUITests: XCTestCase {
             let values = ui.probe()
             print("回到 Nyx 以后的探针：\(values)")
             if filmIsOver(values), attempt < 3 { continue }
+            if systemClosedSmallWindow(values), attempt < 3 { continue }
             if (Int(values["pipStarts"] ?? "") ?? 0) == 0 {
                 throw XCTSkip("模拟器上回桌面没有自动变小窗（这时照旧暂停）")
             }
@@ -101,6 +105,19 @@ final class PipUITests: XCTestCase {
     private func filmIsOver(_ probe: [String: String]) -> Bool {
         guard (Double(probe["pos"] ?? "") ?? 0) >= AppDriver.portraitSeconds - 1 else { return false }
         print("模拟器太慢，片子已经放完了（探针：\(probe)）")
+        return true
+    }
+
+    /// 机器很卡、小窗开得太慢时，系统自己把刚开好的小窗关掉、停下视频（1.4 也一样，2026-12-25 从系统日志里看清的，
+    /// 见 NOTES.md 1.5 第 12 条）：人还没回到 Nyx，小窗就先关了。不是 Nyx 干的，从头再来一次；连着三次都这样就算没过。
+    @MainActor
+    private func systemClosedSmallWindow(_ probe: [String: String]) -> Bool {
+        let events = probe["pipLog"] ?? ""
+        guard let closing = events.range(of: "小窗要关"),
+              let back = events.range(of: "回来@"),
+              closing.lowerBound < back.lowerBound
+        else { return false }
+        print("模拟器太慢，系统自己把小窗关了（探针：\(events)）")
         return true
     }
 

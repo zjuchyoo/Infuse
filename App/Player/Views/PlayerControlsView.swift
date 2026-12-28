@@ -1,7 +1,10 @@
 import UIKit
 
-/// 控制栏：整屏 30% 的黑色遮罩；顶部「返回、标题、设为封面（1.3.5，只在暂停时出现）、小窗播放（1.3）、横竖屏切换」；中间「后退 10 秒、播放/暂停、前进 10 秒」；
+/// 控制栏：顶部「返回、标题、设为封面（1.3.5，只在暂停时出现）、小窗播放（1.3）、横竖屏切换」；中间「后退 10 秒、播放/暂停、前进 10 秒」；
 /// 底部「当前时间、总时长、进度条」。空白处不接收触摸，点击、滑动会落到下面的手势层。
+///
+/// 出现时**不压暗画面**（1.4 以前垫了一整屏 30% 的黑色，用户要求点一下屏幕亮度不变）。
+/// 白色的按钮和字在很亮的画面上要看得清，靠每个底下各垫一小块半透明的黑（`backdropColor`）。
 final class PlayerControlsView: PassthroughView {
     let closeButton = UIButton(type: .system)
     let rotateButton = UIButton(type: .system)
@@ -14,7 +17,9 @@ final class PlayerControlsView: PassthroughView {
     let forwardButton = UIButton(type: .system)
     let seekBar = SeekBar()
 
-    private let scrim = UIView()
+    /// 按钮和字底下垫的那一小块
+    private static let backdropColor = UIColor.black.withAlphaComponent(0.45)
+
     private let titleLabel = UILabel()
     private let currentLabel = UILabel()
     private let durationLabel = UILabel()
@@ -35,9 +40,6 @@ final class PlayerControlsView: PassthroughView {
 
     init(title: String) {
         super.init(frame: .zero)
-        scrim.backgroundColor = UIColor.black.withAlphaComponent(0.3)
-        scrim.isUserInteractionEnabled = false
-
         Self.style(closeButton, symbol: "chevron.backward", pointSize: 20, label: "返回")
         Self.styleRotateButton(rotateButton)
         Self.stylePipButton(pipButton)
@@ -46,8 +48,12 @@ final class PlayerControlsView: PassthroughView {
         Self.style(backwardButton, symbol: "gobackward.10", pointSize: 28, label: "后退 10 秒")
         Self.style(playButton, symbol: "play.fill", pointSize: 32, label: "播放")
         Self.style(forwardButton, symbol: "goforward.10", pointSize: 28, label: "前进 10 秒")
-        playButton.backgroundColor = UIColor.black.withAlphaComponent(0.3)
-        playButton.layer.cornerRadius = 36
+        for (button, size) in [(backwardButton, 56), (playButton, 72), (forwardButton, 56)] as [(UIButton, CGFloat)] {
+            button.backgroundColor = Self.backdropColor
+            button.layer.cornerRadius = size / 2
+            button.widthAnchor.constraint(equalToConstant: size).isActive = true
+            button.heightAnchor.constraint(equalToConstant: size).isActive = true
+        }
         // 界面自动测试用的名字（用户看不到）
         closeButton.accessibilityIdentifier = "player.close"
         rotateButton.accessibilityIdentifier = "player.rotate"
@@ -59,15 +65,15 @@ final class PlayerControlsView: PassthroughView {
 
         titleLabel.text = title
         titleLabel.textColor = .white
-        titleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
+        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
         titleLabel.lineBreakMode = .byTruncatingTail
-        Self.addShadow(to: titleLabel)
+        // 地方不够时缩短片名，不去挤右上角的按钮
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         for label in [currentLabel, durationLabel] {
-            label.textColor = UIColor.white.withAlphaComponent(0.9)
+            label.textColor = .white
             label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
             label.text = TimeFormat.clock(0)
-            Self.addShadow(to: label)
         }
 
         for button in [backwardButton, playButton, forwardButton] {
@@ -85,21 +91,22 @@ final class PlayerControlsView: PassthroughView {
         topRightStack.spacing = 10
 
         let views: [UIView] = [
-            scrim, closeButton, titleLabel, topRightStack, centerStack, currentLabel, durationLabel, seekBar,
+            closeButton, titleLabel, topRightStack, centerStack, currentLabel, durationLabel, seekBar,
         ]
         for view in views {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
+        // 返回按钮能按到的是 44×44，看得见的和右上角的小窗按钮一样大（36×34）
+        addBackdrop(behind: closeButton, height: 34, overhang: -4)
+        addBackdrop(behind: titleLabel, height: 34, overhang: 11)
+        for label in [currentLabel, durationLabel] {
+            addBackdrop(behind: label, height: 20, overhang: 8)
+        }
 
         let safe = safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            scrim.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scrim.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scrim.topAnchor.constraint(equalTo: topAnchor),
-            scrim.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            closeButton.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 6),
+            closeButton.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
             closeButton.topAnchor.constraint(equalTo: safe.topAnchor, constant: 6),
             closeButton.widthAnchor.constraint(equalToConstant: 44),
             closeButton.heightAnchor.constraint(equalToConstant: 44),
@@ -111,27 +118,22 @@ final class PlayerControlsView: PassthroughView {
             pipButton.widthAnchor.constraint(equalToConstant: 36),
             pipButton.heightAnchor.constraint(equalToConstant: 34),
 
-            titleLabel.leadingAnchor.constraint(equalTo: closeButton.trailingAnchor, constant: 4),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: topRightStack.leadingAnchor, constant: -8),
+            titleLabel.leadingAnchor.constraint(equalTo: closeButton.trailingAnchor, constant: 13),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: topRightStack.leadingAnchor, constant: -19),
             titleLabel.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
 
             centerStack.centerXAnchor.constraint(equalTo: centerXAnchor),
             centerStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            backwardButton.widthAnchor.constraint(equalToConstant: 56),
-            backwardButton.heightAnchor.constraint(equalToConstant: 56),
-            playButton.widthAnchor.constraint(equalToConstant: 72),
-            playButton.heightAnchor.constraint(equalToConstant: 72),
-            forwardButton.widthAnchor.constraint(equalToConstant: 56),
-            forwardButton.heightAnchor.constraint(equalToConstant: 56),
 
             seekBar.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
             seekBar.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
             seekBar.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -6),
             seekBar.heightAnchor.constraint(equalToConstant: 32),
 
-            currentLabel.leadingAnchor.constraint(equalTo: seekBar.leadingAnchor, constant: 10),
-            currentLabel.bottomAnchor.constraint(equalTo: seekBar.topAnchor, constant: 2),
-            durationLabel.trailingAnchor.constraint(equalTo: seekBar.trailingAnchor, constant: -10),
+            // 垫的小底和进度条两头对齐（进度条自己两边各留 10pt）；往上让开一点，拖动时圆点变大也碰不到
+            currentLabel.leadingAnchor.constraint(equalTo: seekBar.leadingAnchor, constant: 18),
+            currentLabel.bottomAnchor.constraint(equalTo: seekBar.topAnchor, constant: -3),
+            durationLabel.trailingAnchor.constraint(equalTo: seekBar.trailingAnchor, constant: -18),
             durationLabel.centerYAnchor.constraint(equalTo: currentLabel.centerYAnchor),
         ])
     }
@@ -139,6 +141,22 @@ final class PlayerControlsView: PassthroughView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    /// 在 `view` 底下垫一小块两头圆的半透明黑色；`overhang` 是左右各多出来多少。
+    private func addBackdrop(behind view: UIView, height: CGFloat, overhang: CGFloat) {
+        let backdrop = UIView()
+        backdrop.backgroundColor = Self.backdropColor
+        backdrop.layer.cornerRadius = height / 2
+        backdrop.isUserInteractionEnabled = false
+        backdrop.translatesAutoresizingMaskIntoConstraints = false
+        insertSubview(backdrop, belowSubview: view)
+        NSLayoutConstraint.activate([
+            backdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: -overhang),
+            backdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: overhang),
+            backdrop.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            backdrop.heightAnchor.constraint(equalToConstant: height),
+        ])
     }
 
     func setPlaying(_ playing: Bool) {
@@ -172,7 +190,7 @@ final class PlayerControlsView: PassthroughView {
     private static func styleRotateButton(_ button: UIButton) {
         var config = UIButton.Configuration.filled()
         config.cornerStyle = .capsule
-        config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.45)
+        config.baseBackgroundColor = backdropColor
         config.baseForegroundColor = .white
         config.image = UIImage(
             systemName: "rotate.right",
@@ -194,7 +212,7 @@ final class PlayerControlsView: PassthroughView {
     private static func stylePipButton(_ button: UIButton) {
         var config = UIButton.Configuration.filled()
         config.cornerStyle = .capsule
-        config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.45)
+        config.baseBackgroundColor = backdropColor
         config.baseForegroundColor = .white
         config.image = UIImage(
             systemName: "pip.enter",
@@ -209,7 +227,7 @@ final class PlayerControlsView: PassthroughView {
     private static func styleCoverButton(_ button: UIButton) {
         var config = UIButton.Configuration.filled()
         config.cornerStyle = .capsule
-        config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.45)
+        config.baseBackgroundColor = backdropColor
         config.baseForegroundColor = .white
         config.image = UIImage(
             systemName: "photo",
@@ -232,13 +250,5 @@ final class PlayerControlsView: PassthroughView {
         button.setImage(UIImage(systemName: symbol, withConfiguration: config), for: .normal)
         button.tintColor = .white
         button.accessibilityLabel = label
-        addShadow(to: button)
-    }
-
-    private static func addShadow(to view: UIView) {
-        view.layer.shadowColor = UIColor.black.cgColor
-        view.layer.shadowOpacity = 0.35
-        view.layer.shadowRadius = 3
-        view.layer.shadowOffset = .zero
     }
 }

@@ -6,7 +6,7 @@ import VideoToolbox
 // 备好的画面怎么存、怎么拿出来看（1.4）。
 //
 // 1.3.7 以前存的是没压缩的小图（长边 720，一张 0.45MB），200MB 只够二十多秒。
-// 现在每张缩小后再压缩一次（H.264，每张都是关键帧，能单独解开，一张几十 KB），前后各 60 秒也放得下，而且尺寸更大、更清楚。
+// 现在每张缩小后再压缩一次（H.264，每张都是关键帧，能单独解开，一张约 48 KB），前后各 60 秒也放得下，而且尺寸更大、更清楚。
 // 这个文件只用系统的解码、编码框架，不碰界面，云端 Mac 上的底层试验（tools/scrub-lab）直接编译它来测。
 
 /// 一张备好的画面。
@@ -82,28 +82,32 @@ struct PictureLook: @unchecked Sendable, Equatable {
 
 /// 把解出来的原尺寸画面缩小、压缩。可以在任意线程调用（里面自己排队）。
 final class PicturePacker: @unchecked Sendable {
-    /// 按手机内存定：画面多大、一张大约多少字节、一共能用多少内存。
+    /// 按手机内存定：画面多大、一张压到多少字节、两套画面各能用多少内存。
     struct Recipe {
         let longEdge: Int
         let bytesPerPicture: Int
-        let budget: Int
+        /// 前后各 60 秒那套
+        let nearby: Int
+        /// 整部片子那套（1.5），单独算，免得被前后 60 秒挤掉
+        let overview: Int
 
         static func forThisDevice(memory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Recipe {
             let gigabyte: UInt64 = 1 << 30
             // physicalMemory 比标称的小一点（8GB 的机器报 7.x），所以门槛都往下放一点
             if memory >= 7 * gigabyte {
-                // 前后各 60 秒：24 帧的片子约 150MB，30 帧的约 190MB；画面特别复杂的一张更大，留点余地
-                return Recipe(longEdge: 1280, bytesPerPicture: 48_000, budget: 260 << 20)
+                // 前后各 60 秒：24 帧的片子约 138MB，30 帧的约 173MB。一共和 1.4 一样，最多 260MB
+                return Recipe(longEdge: 1280, bytesPerPicture: 48_000, nearby: 200 << 20, overview: 60 << 20)
             }
             if memory >= 3 * gigabyte {
-                return Recipe(longEdge: 960, bytesPerPicture: 28_000, budget: 120 << 20)
+                return Recipe(longEdge: 960, bytesPerPicture: 28_000, nearby: 92 << 20, overview: 28 << 20)
             }
-            return Recipe(longEdge: 720, bytesPerPicture: 16_000, budget: 60 << 20)
+            return Recipe(longEdge: 720, bytesPerPicture: 16_000, nearby: 44 << 20, overview: 16 << 20)
         }
     }
 
-    /// 没压缩时用的小图尺寸（和 1.3.7 一样）。
+    /// 没压缩时用的小图尺寸（和 1.3.7 一样），和一张大约多少字节。
     private static let plainLongEdge = 720
+    static let plainBytes = 440_000
 
     let recipe: Recipe
     private let lock = NSLock()
@@ -115,9 +119,9 @@ final class PicturePacker: @unchecked Sendable {
     private var poolSize = (width: 0, height: 0)
     private var ticks: Int64 = 0
 
-    /// 编码器喜欢攒够十几张才一起交（底层试验里量到的），不催就一直等下去，所以每 8 张收一次。
+    /// 编码器喜欢攒够十几张才一起交（底层试验里量到的），不催就一直等下去，所以每 8 张收一次（急着用的可以少攒几张）。
     /// 这也管住了内存：解码比压缩快时，小图不会越积越多。
-    private static let batch = 8
+    static let batch = 8
     private var handedIn = 0
 
     enum Mode {
@@ -133,12 +137,16 @@ final class PicturePacker: @unchecked Sendable {
     private var waited: UInt64 = 0
     /// 编码器刚建好：头一批要热身，不算
     private var isCold = true
+    /// 现在编码器用的是 `diet` 的哪个倍数
+    private var factorInUse = 1.0
 
-    /// 失败次数单独一把锁：压缩好的画面在系统的线程里交回来，那时 `lock` 可能正被占着
+    /// 失败次数、压好的有多大，单独一把锁：压缩好的画面在系统的线程里交回来，那时 `lock` 可能正被占着
     private let failureLock = NSLock()
     private var failures = 0
     private var givenUp = false
     private var latestCost: Double?
+    /// 编码器给的常常比要的大：量着实际大小，回头少要一点（1.5，规则见 Core 的 ScrubPictureDiet）
+    private var diet: ScrubPictureDiet?
     /// 压一张实际要等多久（秒，最近几张的平均），还没量过是 nil。
     var measuredCost: Double? {
         failureLock.lock()
@@ -167,11 +175,13 @@ final class PicturePacker: @unchecked Sendable {
     }
 
     /// 缩小并压缩一张。返回时已经不再用 `source`；压缩在后台做，做好后在任意线程调用一次 `done`（失败是 nil）。
-    /// 编码器可能攒着不交：最后几张、或者马上要用时，接着调 `finish()`。
-    func pack(_ source: CVPixelBuffer, done: @escaping (ScrubPicture?) -> Void) {
+    /// 编码器可能攒着不交：最后几张、或者马上要用时，接着调 `finish()`。`batch`：攒几张收一次。
+    func pack(_ source: CVPixelBuffer, batch: Int = PicturePacker.batch, done: @escaping (ScrubPicture?) -> Void) {
         lock.lock()
         defer { lock.unlock() }
-        let look = PictureLook(of: source)
+        var look = PictureLook(of: source)
+        // 颜色信息和上一张一样，就用同一份：几千张画面不用各存一份
+        if let encoderLook, encoderLook == look { look = encoderLook }
         if !usesPlainPictures {
             guard let small = shrink(source, longEdge: recipe.longEdge, look: look) else {
                 done(nil)
@@ -182,19 +192,21 @@ final class PicturePacker: @unchecked Sendable {
                 done(nil)
                 return
             }
-            compress(small, with: encoder, look: look, done: done)
+            compress(small, with: encoder, look: look, batch: batch, done: done)
             return
         }
         done(shrink(source, longEdge: Self.plainLongEdge, look: look).map { .plain($0) })
     }
 
-    private func compress(_ small: CVPixelBuffer, with encoder: VTCompressionSession, look: PictureLook, done: @escaping (ScrubPicture?) -> Void) {
+    private func compress(
+        _ small: CVPixelBuffer, with encoder: VTCompressionSession, look: PictureLook, batch: Int, done: @escaping (ScrubPicture?) -> Void
+    ) {
         let ticket = Ticket()
         let began = DispatchTime.now().uptimeNanoseconds
         let status = encode(small, with: encoder) { [weak self] status, sample in
             guard ticket.use() else { return }
             let picture = status == noErr ? sample.flatMap { Self.picture(from: $0, look: look) } : nil
-            self?.count(success: picture != nil)
+            self?.count(success: picture != nil, size: picture?.byteCount)
             done(picture)
         }
         if status != noErr {
@@ -207,7 +219,7 @@ final class PicturePacker: @unchecked Sendable {
         }
         handedIn += 1
         waited += DispatchTime.now().uptimeNanoseconds - began
-        if handedIn >= Self.batch {
+        if handedIn >= batch {
             collect(from: encoder)
         }
     }
@@ -271,9 +283,10 @@ final class PicturePacker: @unchecked Sendable {
         count(success: false)
     }
 
-    private func count(success: Bool) {
+    private func count(success: Bool, size: Int? = nil) {
         failureLock.lock()
         failures = success ? 0 : failures + 1
+        if let size { _ = diet?.packed(size: size) }
         if failures == 8, !givenUp {
             givenUp = true
             NSLog("Nyx：画面压缩不了，改存没压缩的小图")
@@ -333,7 +346,14 @@ final class PicturePacker: @unchecked Sendable {
     }
 
     private func makeEncoder(width: Int, height: Int, look: PictureLook) -> VTCompressionSession? {
+        let wanted = bytes(width: width, height: height)
+        failureLock.lock()
+        // 编码器重新建了、画面还是那么大：之前量出来的倍数接着用
+        if diet?.wanted != wanted { diet = ScrubPictureDiet(wanted: wanted) }
+        let factor = diet?.factor ?? 1
+        failureLock.unlock()
         if let encoder, encoderSize == (width, height), encoderLook == look {
+            if factor != factorInUse { ask(encoder, for: wanted, times: factor) }
             return encoder
         }
         invalidate()
@@ -362,7 +382,7 @@ final class PicturePacker: @unchecked Sendable {
         // 手上最多攒 3 张就要交出来，别等凑够一大批
         set(session, kVTCompressionPropertyKey_MaxFrameDelayCount, 3 as CFNumber)
         set(session, kVTCompressionPropertyKey_ExpectedFrameRate, 30 as CFNumber)
-        set(session, kVTCompressionPropertyKey_AverageBitRate, (bytes(width: width, height: height) * 8 * 30) as CFNumber)
+        ask(session, for: wanted, times: factor)
         for (property, key) in [
             (kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimariesKey),
             (kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunctionKey),
@@ -379,6 +399,12 @@ final class PicturePacker: @unchecked Sendable {
         encoderSize = (width, height)
         encoderLook = look
         return session
+    }
+
+    /// 告诉编码器一张压到多大：时间都是按每秒 30 张给它的。
+    private func ask(_ session: VTCompressionSession, for bytes: Int, times factor: Double) {
+        set(session, kVTCompressionPropertyKey_AverageBitRate, Int(Double(bytes) * factor * 8 * 30) as CFNumber)
+        factorInUse = factor
     }
 
     /// 画面比配方小（原片就小、或者很扁）时，按面积少给一点。

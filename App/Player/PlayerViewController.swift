@@ -81,7 +81,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private var swipeTarget: Double = 0
     private var brightnessStart = BrightnessLevel.screenMax
     private var doubleTaps = DoubleTapAccumulator()
-    private var isSpeeding = false
+    private var isSpeeding = false {
+        didSet { frameCache.setSpedUp(isSpeeding) }
+    }
     private var lastSaveTime: CFTimeInterval = 0
     /// 1.3.5：「设为封面」正在截画面（防连点）
     private var isSavingCover = false
@@ -110,6 +112,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private var pipStartCount = 0
     /// 系统关小窗时把播放器停下了、Nyx 又接着播的次数
     private var pipResumeCount = 0
+    /// 见 notePip
+    private var pipLog: [String] = []
+    private let openedAt = CACurrentMediaTime()
     /// 播放中往前最多备好过几秒、备不过来停过几次
     private var bestAheadWhilePlaying = 0.0
     private var timesFellBehind = 0
@@ -469,16 +474,19 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
 
     private func updateScrubStats() {
         let ready = frameCache.readySeconds(around: scrubber.currentTime)
-        scrubStatsView.show(scrubber.stats.report(
+        scrubStatsView.show(scrubber.stats.report(ScrubStats.Surroundings(
             behind: ready.behind,
             ahead: ready.ahead,
+            overview: frameCache.overview.map { ($0.count, $0.spacing) },
             landing: scrubber.lastLandingMs,
             megabytes: frameCache.byteCount >> 20,
+            decoding: frameCache.decodingCost,
             packing: frameCache.packingCost,
             opening: frameCache.openingCost?.average,
             isPlain: frameCache.usesPlainPictures,
-            fallsBehind: frameCache.fallsBehind
-        ))
+            fallsBehind: frameCache.fallsBehind,
+            playing: frameCache.playingFrameRate
+        )))
     }
 
     private func setUpObservers() {
@@ -572,7 +580,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
                 guard let self else { return }
                 if let interval {
                     self.scrubber.keyFrameInterval = interval
-                    self.frameCache.keyFrameInterval = interval
+                    self.frameCache.setKeyFrameInterval(interval)
                 }
                 #if DEBUG
                 self.keyFrameProbeResult = interval.map { String(format: "%.2f", $0) } ?? "none"
@@ -580,7 +588,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             }
         }
 
-        // 拖动用的画面：在后台把当前位置前后各 60 秒备好
+        // 拖动用的画面：在后台备好当前位置前后各 60 秒的（左右滑用），和整部片子疏疏的一套（拖进度条用）
         frameCache.prepare(duration: duration)
         if let resume = store.resumePosition(for: video.id), resume > 0, resume < duration - 1 {
             scrubber.seek(to: resume)
@@ -842,6 +850,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     }
 
     private func pauseFromSystem() {
+        notePip("系统打断")
         resumesAfterPip = false
         guard !isClosing, wantsToPlay else { return }
         pausePlayback()
@@ -855,6 +864,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         frameCache.setInBackground(true, at: scrubber.currentTime)
         brightness.restoreScreen(currentScreen)
         saveProgress()
+        notePip("进后台(想播\(wantsToPlay),小窗\(pipActive),能开\(pipController?.isPictureInPicturePossible == true))")
         guard wantsToPlay, !pipActive else { return }
         if let pip = pipController, pip.canStartPictureInPictureAutomaticallyFromInline, pip.isPictureInPicturePossible {
             // 系统正在把画面变成小窗（有时比这个通知晚一点到）：等一下，小窗没起来再暂停
@@ -863,6 +873,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 guard let self, !Task.isCancelled, !self.isClosing else { return }
                 if !self.pipActive, UIApplication.shared.applicationState == .background, self.wantsToPlay {
+                    self.notePip("小窗没起来就停下")
                     self.pausePlayback()
                 }
             }
@@ -873,6 +884,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
 
     @objc private func willEnterForeground() {
         guard !isClosing else { return }
+        notePip("回来")
         backgroundPauseTask?.cancel()
         backgroundPauseTask = nil
         frameCache.setInBackground(false, at: scrubber.currentTime)
@@ -881,6 +893,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
 
     /// 1.3：回桌面自动变了小窗，用户又直接点开 Nyx（播放界面还在）：关掉小窗，接着在大画面里播。
     @objc private func didBecomeActive() {
+        notePip("在前台了(想播\(wantsToPlay),小窗\(pipActive))")
         guard !isClosing, pipActive, !pipHidden, presentingViewController != nil else { return }
         stopPictureInPicture()
     }
@@ -1071,7 +1084,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         hideControlsTask?.cancel()
         swipeStart = scrubber.currentTime
         swipeTarget = swipeStart
-        scrubber.beginScrubbing(source: .swipe)
+        scrubber.beginScrubbing(
+            source: .swipe,
+            secondsPerPoint: SwipeSeek.fullWidthSeconds / max(Double(view.bounds.width), 1)
+        )
         updateSpinner()
         showSwipeHUD()
     }
@@ -1113,7 +1129,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private func seekBarBegan() {
         guard isReady else { return }
         hideControlsTask?.cancel()
-        scrubber.beginScrubbing(source: .seekBar)
+        scrubber.beginScrubbing(source: .seekBar, secondsPerPoint: controls.seekBar.secondsPerPoint)
         updateSpinner()
     }
 
@@ -1124,6 +1140,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     }
 
     private func seekBarFineLevelChanged(_ level: Int) {
+        if scrubber.isScrubbing {
+            scrubber.secondsPerPoint = controls.seekBar.secondsPerPoint
+        }
         if level > 0 {
             scrubHUD.show(
                 target: controls.seekBar.value,
@@ -1245,6 +1264,46 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
 
     // MARK: - 画中画（1.3）
 
+    /// 界面测试用：回桌面、开关小窗时都发生了什么，记成「事件@打开以后第几秒/放到第几秒」。
+    /// 小窗的测试没过时，靠它看出是谁把视频停下的。正式包里什么都不做。
+    private func notePip(_ event: @autoclosure () -> String) {
+        #if DEBUG
+        let entry = event() + String(format: "@%.1f/%.1f", CACurrentMediaTime() - openedAt, player.currentTime().seconds)
+        pipLog.append(entry)
+        if pipLog.count > 24 { pipLog.removeFirst() }
+        // 也写进系统日志：和系统自己开、关小窗的记录对得上先后
+        NSLog("Nyx 小窗：%@", entry)
+        #endif
+    }
+
+    #if DEBUG
+    /// 界面测试用：播放速度一变，记下系统说的原因（有人调了暂停、切到后台、被打断）；媒体服务断了也记。
+    private func watchWhoStopsPlayback() {
+        NotificationCenter.default.publisher(for: AVPlayer.rateDidChangeNotification, object: player)
+            .map { Self.reason(of: $0) }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] reason in
+                guard let self else { return }
+                self.notePip("速度\(self.player.rate)因为\(reason)")
+            }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereLostNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.notePip("媒体服务断了") }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.notePip("媒体服务重启了") }
+            .store(in: &cancellables)
+    }
+
+    nonisolated private static func reason(of note: Notification) -> String {
+        guard let value = note.userInfo?[AVPlayer.rateDidChangeReasonKey] else { return "没说" }
+        let text = (value as? AVPlayer.RateDidChangeReason)?.rawValue ?? String(describing: value)
+        return text.replacingOccurrences(of: "AVPlayerRateDidChangeReason", with: "")
+    }
+    #endif
+
     private func setUpPictureInPicture() {
         guard AVPictureInPictureController.isPictureInPictureSupported(),
               let pip = AVPictureInPictureController(playerLayer: playerView.playerLayer)
@@ -1271,6 +1330,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
                 self.syncPlayStateFromPlayer(rate: rate)
             }
             .store(in: &cancellables)
+        #if DEBUG
+        watchWhoStopsPlayback()
+        #endif
     }
 
     @objc private func pipTapped() {
@@ -1285,6 +1347,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private func syncPlayStateFromPlayer(rate: Float) {
         let playing = rate > 0
         guard playing != wantsToPlay else { return }
+        notePip(playing ? "播放器自己播了" : "播放器自己停了")
         wantsToPlay = playing
         controls.setPlaying(playing)
         if !playing {
@@ -1293,6 +1356,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     }
 
     private func pipWillStart() {
+        notePip("小窗要开")
         pipActive = true
         backgroundPauseTask?.cancel()
         backgroundPauseTask = nil
@@ -1312,6 +1376,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     }
 
     private func pipDidStart() {
+        notePip("小窗开了")
         guard pipFromButton else { return }
         pipFromButton = false
         hideForPictureInPicture()
@@ -1319,6 +1384,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
 
     private func pipFailedToStart(_ error: Error) {
         NSLog("Nyx：小窗没打开：%@", error.localizedDescription)
+        notePip("小窗没开成")
         pipActive = false
         pipFromButton = false
         frameCache.setSuspended(false, at: scrubber.currentTime)
@@ -1328,6 +1394,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     }
 
     private func pipDidStop() {
+        notePip("小窗关了(想播\(wantsToPlay),接着播\(resumesAfterPip),速度\(player.rate))")
         pipActive = false
         pipFromButton = false
         guard !isClosing else { return }
@@ -1405,7 +1472,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         presenter.present(self, animated: true) { [weak self] in
             if let self {
                 self.brightness.reapplyScreen(self.currentScreen)
-                self.frameCache.anchorMoved(to: self.scrubber.currentTime)
+                self.frameCache.moved(to: self.scrubber.currentTime)
             }
             completion()
         }
@@ -1453,7 +1520,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         }
         if frameCache.fallsBehind, !wasFallingBehind { timesFellBehind += 1 }
         wasFallingBehind = frameCache.fallsBehind
-        let parts = [
+        // 分成两段拼、写明类型：写成一大串，编译器会算不过来（报 unable to type-check）
+        let playback: [String] = [
             "pos=" + String(format: "%.2f", scrubber.currentTime),
             "ready=" + (isReady ? "1" : "0"),
             "playing=" + (player.rate > 0 ? "1" : "0"),
@@ -1477,6 +1545,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             // 1.3.4：上一次（或正在进行的）拖动的实测数字，格式见 ScrubStats.summary
             "sw=" + scrubber.stats.summary(now: CACurrentMediaTime()),
             "behind=\(frameCache.framesBefore(scrubber.currentTime, seconds: 15))",
+        ]
+        let prepared: [String] = [
             // 1.4：前后各连着备好了多少秒、一共占多少 MB（后面带 plain 是没压缩）
             "around=" + String(format: "%.1f/%.1f", around.behind, around.ahead),
             "mem=\(frameCache.byteCount >> 20)" + (frameCache.usesPlainPictures ? "plain" : ""),
@@ -1485,7 +1555,14 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             // 1.4：播放中往前最多备好过几秒、备不过来停过几次。App 自己记着：云端模拟器忙的时候，测试问一次探针要好几秒
             "best=" + String(format: "%.1f", bestAheadWhilePlaying),
             "gaveUp=\(timesFellBehind)",
-            // 1.4：慢慢备的时候：几批（4 张一批）、一批平均忙 / 歇多少毫秒、催过解码器几次
+            // 1.5：整部片子那套：备了几张 / 平均隔多久一张（秒）/ 还有几个关键帧没备；没有这一套是「-」
+            "ov=" + (frameCache.overview.map { "\($0.count)/" + String(format: "%.1f", $0.spacing) + "/\($0.pending)" } ?? "-"),
+            // 1.5：播放器实际每秒放出来几张 / 片子每秒几张；掉过帧、这一阵不赶着备（1）
+            "fps=" + (frameCache.playingFrameRate.map { String(format: "%.1f/%.1f", $0.rate, $0.nominal) } ?? "-"),
+            "careful=" + (frameCache.isCautious ? "1" : "0"),
+            // 1.5：后台走一帧片子要多少毫秒（解、缩小、压缩）
+            "dec=" + (frameCache.decodingCost.map { String(format: "%.1f", $0 * 1000) } ?? "-"),
+            // 1.4：解一会儿、歇一会儿的时候：歇过几次、每次平均忙 / 歇多少毫秒、催过解码器几次
             "fill=" + frameCache.fillingPace,
             // 1.4：解开一张（调亮时连调亮一起）要多少毫秒：平均/最长
             "open=" + (frameCache.openingCost.map { String(format: "%.0f/%.0f", $0.average * 1000, $0.longest * 1000) } ?? "-"),
@@ -1495,7 +1572,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             "pipStarts=\(pipStartCount)",
             "pipResumes=\(pipResumeCount)",
         ]
-        let text = parts.joined(separator: ";")
+        // 1.5：回桌面、开关小窗时发生的事，见 notePip
+        let smallWindow = "pipLog=" + (pipLog.isEmpty ? "-" : pipLog.joined(separator: " "))
+        let text = (playback + prepared + [smallWindow]).joined(separator: ";")
         // 内容没变就不重设
         if testProbe.accessibilityLabel != text {
             testProbe.accessibilityLabel = text
@@ -1526,6 +1605,14 @@ extension PlayerViewController: AVPictureInPictureControllerDelegate {
     ) {
         MainActor.assumeIsolated { self.pipFailedToStart(error) }
     }
+
+    #if DEBUG
+    nonisolated func pictureInPictureControllerWillStopPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        MainActor.assumeIsolated { self.notePip("小窗要关") }
+    }
+    #endif
 
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
