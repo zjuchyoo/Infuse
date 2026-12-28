@@ -15,7 +15,7 @@ look() { # 连不上时：谁在跑、主线程停在哪、系统日志怎么说
   ps -Ao pid,pcpu,etime,command | grep -E "Mini|testmanagerd|DTServiceHub|xctest" | grep -v grep | cut -c1-260
   for name in MiniUITests-Runner testmanagerd; do
     for pid in $(pgrep -f "$name" | head -4); do
-      echo "--- ${name}（$pid）停在哪"
+      echo "--- ${name}（${pid}）停在哪"
       sample "$pid" 2 -mayDie 2>/dev/null | awk '/^Call graph:/ { on = 1 } /^Binary Images:/ { exit } on' | cut -c1-200 | head -60
     done
   done
