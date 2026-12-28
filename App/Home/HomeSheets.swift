@@ -19,8 +19,10 @@ struct VideoDetailView: View {
                         Image(uiImage: thumbnail)
                             .resizable()
                             .scaledToFit()
-                            .frame(maxWidth: .infinity)
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            // 1.6：竖着的图以前占大半屏，把「看过几次」挤到下面去了，要翻一页才看得到
+                            .frame(maxHeight: thumbnail.size.height > thumbnail.size.width ? 260 : nil)
+                            .frame(maxWidth: .infinity)
                             .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
                     }
                     row("名称", item.title)
