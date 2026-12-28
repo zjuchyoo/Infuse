@@ -187,8 +187,7 @@ final class HomeDialogUITests: XCTestCase {
         }
         name.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: -45)).press(forDuration: 1.2)
         ui.tapInPicker(["Share", "Share…", "共享", "分享"], in: files, "长按视频的菜单里应该有「共享」")
-        ui.screenshot("分享")
-        ui.tapInPicker(["Nyx", "Open in Nyx", "在“Nyx”中打开"], in: files, "分享的那一排 App 里应该有 Nyx")
+        ui.tapNyxInShareSheet(of: files)
 
         XCTAssertTrue(ui.app.wait(for: .runningForeground, timeout: 30), "选了 Nyx 应该切过去")
         XCTAssertTrue(ui.app.staticTexts["player.probe"].waitForExistence(timeout: 60), "分享进来的视频应该直接打开")
@@ -243,6 +242,25 @@ private extension AppDriver {
         item.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: above > 0 ? 0 : 0.5))
             .withOffset(CGVector(dx: 0, dy: -above)).tap()
         Thread.sleep(forTimeInterval: 2)
+    }
+
+    /// 在「分享」的那一排 App 里点 Nyx。
+    /// 每个 App 叫什么，系统对测试程序保密（全是同一个占位的词），所以认图标：Nyx 的是深色底，「更多」和模拟器自带的那几个都不是。
+    func tapNyxInShareSheet(of files: XCUIApplication) {
+        let sheet = files.descendants(matching: .any).matching(identifier: "ActivityListView").firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 20), "点「共享」应该弹出分享的页面")
+        Thread.sleep(forTimeInterval: 2)
+        screenshot("分享")
+        let screen = files.frame
+        // 图标在每一格的上半截，60×60。取左上角那一块，避开中间的白字
+        let spots = sheet.cells.allElementsBoundByIndex.map { CGPoint(x: $0.frame.midX - 18, y: $0.frame.minY + 34) }
+        let shades = colors(at: spots.map { CGPoint(x: ($0.x - screen.minX) / screen.width, y: ($0.y - screen.minY) / screen.height) })
+        guard let nyx = zip(spots, shades).first(where: { max($1.0, $1.1, $1.2) < 0.35 })?.0 else {
+            print("界面结构（分享的页面）：\n\(files.debugDescription)")
+            XCTFail("分享的那一排 App 里应该有 Nyx（\(spots.count) 格，颜色：\(shades)）")
+            return
+        }
+        files.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: nyx.x - screen.minX, dy: nyx.y - screen.minY)).tap()
     }
 
     /// 选文件夹的页面是系统的另一个程序画的，认它顶上那一条。
