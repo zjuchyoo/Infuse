@@ -171,7 +171,6 @@ final class HomeDialogUITests: XCTestCase {
         ui.waitForCard(AppDriver.landscapeVideo)
         let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
         files.launch()
-        addTeardownBlock { @MainActor in files.terminate() }
         let myPad = ["On My iPad", "我的 iPad", "我的iPad"]
         if !files.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", myPad)).firstMatch.waitForExistence(timeout: 15) {
             // 左边那一栏收着
