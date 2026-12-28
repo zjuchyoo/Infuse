@@ -232,16 +232,41 @@ private extension AppDriver {
     /// - Parameter above: 往上挪多少再点。文件夹要点图标，点名字是改名。
     func tapInPicker(_ names: [String], in files: XCUIApplication? = nil, above: CGFloat = 0, _ message: String) {
         let place = files ?? app
-        let found = place.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", names))
-        if !found.firstMatch.waitForExistence(timeout: 15) {
-            screenshot("失败：\(message)")
-            print("界面结构（没找到 \(names)）：\n\(place.debugDescription)")
-            XCTFail(message)
+        let deadline = Date().addingTimeInterval(30)
+        var last: CGRect?
+        while true {
+            let now = leftmostFrame(of: names, in: place)
+            // 连着两次都在同一个地方才点：页面刚弹出来时还在动
+            if let now, now == last {
+                place.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                    dx: now.midX - place.frame.minX,
+                    dy: (above > 0 ? now.minY - above : now.midY) - place.frame.minY
+                )).tap()
+                Thread.sleep(forTimeInterval: 2)
+                return
+            }
+            if Date() > deadline {
+                screenshot("失败：\(message)")
+                print("界面结构（没找到 \(names)）：\n\(place.debugDescription)")
+                XCTFail(message)
+                return
+            }
+            last = now
+            Thread.sleep(forTimeInterval: 0.5)
         }
-        let item = found.allElementsBoundByIndex.min { $0.frame.minX < $1.frame.minX } ?? found.firstMatch
-        item.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: above > 0 ? 0 : 0.5))
-            .withOffset(CGVector(dx: 0, dy: -above)).tap()
-        Thread.sleep(forTimeInterval: 2)
+    }
+
+    /// 写着其中一个名字的东西里，最左边那个在哪。
+    /// 整个界面一次记下来再找：一个一个去问位置，问到一半它可能就没了，测试会直接停掉（2026-12-28 碰到过）。
+    private func leftmostFrame(of names: [String], in place: XCUIApplication) -> CGRect? {
+        guard let everything = try? place.snapshot() else { return nil }
+        var frames: [CGRect] = []
+        func look(at element: XCUIElementSnapshot) {
+            if names.contains(element.label), !element.frame.isEmpty { frames.append(element.frame) }
+            for child in element.children { look(at: child) }
+        }
+        look(at: everything)
+        return frames.min { $0.minX < $1.minX }
     }
 
     /// 在「分享」的那一排 App 里点 Nyx。
