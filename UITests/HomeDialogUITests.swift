@@ -64,31 +64,83 @@ final class HomeDialogUITests: XCTestCase {
         XCTAssertTrue(ui.app.buttons.matching(identifier: AppDriver.landscapeVideo).firstMatch.exists, "没确认，不应该删")
     }
 
-    /// 选文件夹的页面往下一划关掉以后，再点「添加文件夹」还能打开。
+    /// 选文件夹的页面关掉以后，再点「添加文件夹」还能打开。
+    /// iPhone 上往下一划就关掉；iPad 上划不动（新旧系统都一样），点左上角的「取消」（新系统上是个叉）。
     @MainActor
-    func testFolderPickerOpensAgainAfterSwipingItAway() throws {
+    func testFolderPickerOpensAgain() throws {
         let ui = AppDriver(test: self)
         ui.waitForCard(AppDriver.landscapeVideo)
         ui.chooseAddFolder()
         let picker = ui.waitForFolderPicker("点「添加文件夹」应该弹出选文件夹的页面")
-        Thread.sleep(forTimeInterval: 1)
+        Thread.sleep(forTimeInterval: 1.5)
         ui.screenshot("选文件夹")
 
-        picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
-            forDuration: 0.1,
-            thenDragTo: ui.app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)),
-            withVelocity: .fast,
-            thenHoldForDuration: 0
-        )
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            ui.tapInPicker(["Cancel", "取消", "Close", "关闭"], "选文件夹的页面应该能取消")
+        } else {
+            picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+                forDuration: 0.1,
+                thenDragTo: ui.app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)),
+                withVelocity: .fast,
+                thenHoldForDuration: 0
+            )
+        }
         if !picker.waitForNonExistence(timeout: 10) {
-            ui.screenshot("往下划之后")
-            XCTFail("往下一划应该关掉选文件夹的页面")
+            ui.screenshot("关掉之后")
+            XCTFail("选文件夹的页面应该关掉了")
         }
         Thread.sleep(forTimeInterval: 1)
 
         ui.chooseAddFolder()
-        ui.waitForFolderPicker("往下划关掉以后，再点「添加文件夹」应该还能打开")
+        ui.waitForFolderPicker("关掉以后，再点「添加文件夹」应该还能打开")
         ui.screenshot("再次打开选文件夹")
+    }
+
+    /// 「添加文件夹」整条路走一遍：选一个文件夹 → 里面的视频出现在首页、能打开 → 关掉 Nyx 再打开还在 → 移除以后不显示了，文件还在。
+    ///
+    /// 只在 iPad 上测：iPhone 上选文件夹的页面走法不一样。
+    @MainActor
+    func testAddedFolderShowsItsVideos() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "iPhone 上选文件夹的页面走法不一样")
+        let folder = try SimulatorFiles.makeFolderOnMyPad("测试影片")
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let video = folder.appendingPathComponent("海边.mp4")
+        try FileManager.default.copyItem(at: try SimulatorFiles.nyxDocuments().appendingPathComponent("portrait.mp4"), to: video)
+
+        let ui = AppDriver(test: self)
+        ui.waitForCard(AppDriver.landscapeVideo)
+        ui.chooseAddFolder()
+        ui.waitForFolderPicker("点「添加文件夹」应该弹出选文件夹的页面")
+        ui.tapInPicker(["On My iPad", "我的 iPad", "我的iPad"], "左边应该有「我的 iPad」")
+        ui.tapInPicker(["测试影片"], "「我的 iPad」里应该有刚放进去的文件夹")
+        ui.tapInPicker(["Open", "打开"], "选文件夹的页面应该有「打开」")
+
+        let card = ui.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'video:' AND label CONTAINS '海边'")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 30), "选好文件夹以后，里面的视频应该出现在首页")
+        ui.screenshot("添加了文件夹")
+        card.tap()
+        XCTAssertTrue(ui.app.staticTexts["player.probe"].waitForExistence(timeout: 40), "点了视频，播放界面没有打开")
+        ui.waitForProbe("添加的文件夹里的视频应该能放", timeout: 60) { $0["ready"] == "1" }
+        ui.app.buttons["player.close"].tap()
+        XCTAssertTrue(ui.app.staticTexts["player.probe"].waitForNonExistence(timeout: 15), "播放界面应该关掉了")
+
+        ui.app.terminate()
+        ui.app.launch()
+        XCTAssertTrue(card.waitForExistence(timeout: 45), "关掉 Nyx 再打开，添加过的文件夹应该还在")
+
+        ui.app.buttons["home.moreMenu"].tap()
+        let entry = ui.app.buttons["添加的文件夹（1）"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 10), "「…」菜单里应该有「添加的文件夹（1）」")
+        entry.tap()
+        let remove = ui.app.buttons["移除"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 10), "添加的文件夹页面没有打开")
+        XCTAssertTrue(ui.app.staticTexts["1 个视频"].exists, "应该写着这个文件夹里有几个视频")
+        ui.screenshot("添加的文件夹")
+        remove.tap()
+        XCTAssertTrue(remove.waitForNonExistence(timeout: 10), "移除以后，清单里不应该还有它")
+        ui.app.buttons["完成"].tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 15), "移除以后，里面的视频不应该还在首页")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: video.path), "移除只是不显示，不能删文件")
     }
 }
 
@@ -117,6 +169,18 @@ private extension AppDriver {
         entry.tap()
     }
 
+    /// 在选文件夹的页面里点一下写着其中一个名字的东西（系统是英文的，真机是中文的）。
+    func tapInPicker(_ names: [String], _ message: String) {
+        let item = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", names)).firstMatch
+        if !item.waitForExistence(timeout: 15) {
+            screenshot("失败：\(message)")
+            print("选文件夹的页面（没找到 \(names)）：\n\(app.debugDescription)")
+            XCTFail(message)
+        }
+        item.tap()
+        Thread.sleep(forTimeInterval: 2)
+    }
+
     /// 选文件夹的页面是系统的另一个程序画的，认它顶上那一条。
     @discardableResult
     func waitForFolderPicker(_ message: String) -> XCUIElement {
@@ -127,5 +191,37 @@ private extension AppDriver {
             XCTFail(message)
         }
         return bar
+    }
+}
+
+/// 模拟器里的程序能直接读写别的 App 的文件（真机上不行）。测试靠这个往「我的 iPad」里放一个文件夹。
+private enum SimulatorFiles {
+    struct NotFound: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    static func makeFolderOnMyPad(_ name: String) throws -> URL {
+        let storage = try container("group.com.apple.FileProvider.LocalStorage", in: "Containers/Shared/AppGroup")
+        let folder = storage.appendingPathComponent("File Provider Storage/\(name)", isDirectory: true)
+        try? FileManager.default.removeItem(at: folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    static func nyxDocuments() throws -> URL {
+        try container("dev.local.infuse", in: "Containers/Data/Application").appendingPathComponent("Documents", isDirectory: true)
+    }
+
+    /// 每个 App 的文件夹名字是一串随机编号，是谁的写在里面的一个小文件里。
+    private static func container(_ identifier: String, in place: String) throws -> URL {
+        // 测试程序自己的文件夹在 …/data/Containers/Data/Application/<编号>，往上找到 data
+        var data = URL(fileURLWithPath: NSHomeDirectory())
+        while data.lastPathComponent != "data" && data.pathComponents.count > 1 { data.deleteLastPathComponent() }
+        let all = try FileManager.default.contentsOfDirectory(at: data.appendingPathComponent(place), includingPropertiesForKeys: nil)
+        for folder in all {
+            let info = NSDictionary(contentsOf: folder.appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist"))
+            if info?["MCMMetadataIdentifier"] as? String == identifier { return folder }
+        }
+        throw NotFound(description: "模拟器里没找到 \(identifier) 的文件夹（\(all.count) 个里都不是）")
     }
 }
