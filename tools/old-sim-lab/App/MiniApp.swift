@@ -208,24 +208,56 @@ struct Home: View {
         .accessibilityIdentifier("home.moreMenu")
     }
 
+    /// 像竖拍视频的封面：9:16 的图铺满 16:9 的格子，上下超出一大截，再裁成圆角
+    private static let tall: UIImage = UIGraphicsImageRenderer(size: CGSize(width: 360, height: 640)).image { context in
+        UIColor.brown.setFill()
+        context.fill(CGRect(x: 0, y: 0, width: 360, height: 640))
+        UIColor.white.setFill()
+        context.fill(CGRect(x: 0, y: 310, width: 360, height: 20))
+    }
+
+    private func cover(_ n: Int) -> some View {
+        Rectangle()
+            .fill(Color(hue: Double(n) / 9, saturation: 0.5, brightness: 0.6))
+            .aspectRatio(16 / 9, contentMode: .fit)
+            .overlay {
+                if has("-tall") {
+                    if has("-nohit") {
+                        Image(uiImage: Self.tall).resizable().scaledToFill().allowsHitTesting(false)
+                    } else {
+                        Image(uiImage: Self.tall).resizable().scaledToFill()
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
     private func card(_ n: Int) -> some View {
         Button {
             Spy.note("点了卡片 \(n)")
+            picked = "点了 \(n)"
         } label: {
             VStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 14).fill(Color(hue: Double(n) / 9, saturation: 0.5, brightness: 0.6)).aspectRatio(16 / 9, contentMode: .fit)
+                cover(n)
                 Text("视频 \(n)")
             }
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(Press())
         .contextMenu {
             Button("多选", systemImage: "checkmark.circle") { selecting = true }
-            Button("详细信息", systemImage: "info.circle") { detail = Item(id: n) }
+            Button("详细信息", systemImage: "info.circle") { picked = "长按了 \(n)" }
             Divider()
             Button("重选缩略图", systemImage: "photo") { cover = Item(id: n) }
             Button("删除", systemImage: "trash", role: .destructive) { ask() }
         }
         .accessibilityIdentifier("card\(n)")
+    }
+}
+
+struct Press: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.scaleEffect(configuration.isPressed ? 0.965 : 1)
     }
 }
 
