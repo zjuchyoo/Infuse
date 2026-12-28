@@ -59,8 +59,6 @@ final class MiniUITests: XCTestCase {
 
     @MainActor func test01SortMenu() { open(); tapSort(4) }
     @MainActor func test02MoreMenu() { open(); tapMore(4) }
-    @MainActor func test03SortMenuBusy() { open("-busy"); tapSort(3) }
-    @MainActor func test04MoreMenuBusy() { open("-busy"); tapMore(3) }
 
     @MainActor func test05MenusAfterFullScreen() {
         open()
@@ -101,35 +99,111 @@ final class MiniUITests: XCTestCase {
         if !shown { print(app.debugDescription.prefix(6000)) }
     }
 
-    @MainActor func test11DeleteByLongPress() { open(); askDelete(byLongPress: true) }
-    @MainActor func test12DeleteByLongPressLater() { open("-later"); askDelete(byLongPress: true) }
-    @MainActor func test13DeleteByLongPressAlert() { open("-alert"); askDelete(byLongPress: true) }
-    @MainActor func test14DeleteByLongPressAlertLater() { open("-alert", "-later"); askDelete(byLongPress: true) }
-    @MainActor func test15DeleteByBar() { open(); askDelete(byLongPress: false) }
-    @MainActor func test16DeleteByBarAlert() { open("-alert"); askDelete(byLongPress: false) }
 
+    /// 选文件夹的页面用某种办法关掉，再点「添加文件夹」，看还能不能打开。
     @MainActor
-    private func folders() {
-        for n in 1...2 {
+    private func folders(_ how: String) {
+        for n in 1...3 {
             app.buttons["home.moreMenu"].tap()
             let entry = app.buttons["添加文件夹"]
             guard report("第\(n)次更多菜单", entry) else { return }
             entry.tap()
-            let recents = app.descendants(matching: .any).matching(NSPredicate(format: "label IN {'Recents', 'On My iPad', 'Browse', 'Cancel'}")).firstMatch
-            guard report("第\(n)次选文件夹", recents, seconds: 10) else { return }
-            Thread.sleep(forTimeInterval: 1)
-            guard n == 1 else { return }
-            for y in [0.045, 0.1, 0.5] {
-                app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: y)).press(
-                    forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.97)),
-                    withVelocity: .fast, thenHoldForDuration: 0)
-                Thread.sleep(forTimeInterval: 2)
-                print("◆ \(short)：从 \(y) 往下划以后，页面\(recents.exists ? "还在" : "关掉了")")
-                if !recents.exists { break }
+            let cancel = app.buttons.matching(NSPredicate(format: "label IN {'Cancel', '取消'}")).firstMatch
+            guard report("第\(n)次选文件夹", cancel, seconds: 10) else { return }
+            Thread.sleep(forTimeInterval: 1.5)
+            switch how {
+            case "取消":
+                cancel.tap()
+            case "点旁边":
+                // 页面上面、左边露出来的那一条
+                for (x, y) in [(0.5, 0.012), (0.5, 0.025), (0.02, 0.5), (0.985, 0.5)] where cancel.exists {
+                    app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
+                    Thread.sleep(forTimeInterval: 2)
+                    print("◆ \(short)：点 (\(x), \(y)) 以后，页面\(cancel.exists ? "还在" : "关掉了")")
+                }
+                if cancel.exists { cancel.tap() }
+            default:
+                for (x, y) in [(0.6, 0.04), (0.45, 0.06), (0.36, 0.06), (0.1, 0.045), (0.6, 0.3)] where cancel.exists {
+                    app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).press(
+                        forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.95)),
+                        withVelocity: XCUIGestureVelocity(1500), thenHoldForDuration: 0)
+                    Thread.sleep(forTimeInterval: 2)
+                    print("◆ \(short)：从 (\(x), \(y)) 往下划以后，页面\(cancel.exists ? "还在" : "关掉了")")
+                }
+                if cancel.exists { cancel.tap() }
             }
+            print("◆ \(short)：第\(n)次，页面\(cancel.waitForNonExistence(timeout: 8) ? "关掉了" : "还在")")
+            Thread.sleep(forTimeInterval: 1)
         }
     }
 
-    @MainActor func test21FolderPickerTwice() { open(); folders() }
-    @MainActor func test22FolderPickerTwiceReopen() { open("-reopen"); folders() }
+    @MainActor func test31PickerCancel() { open(); folders("取消") }
+    @MainActor func test32PickerTapBeside() { open(); folders("点旁边") }
+    @MainActor func test33PickerSwipe() { open(); folders("往下划") }
+
+    @MainActor func test34PickerTapBesideLandscape() {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        open()
+        folders("点旁边")
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    /// 在「我的 iPad」里放一个文件夹（模拟器里的程序能直接读写别的 App 的文件夹，真机不行），再在选文件夹的页面里选它。
+    @MainActor func test35PickFolder() throws {
+        var data = URL(fileURLWithPath: NSHomeDirectory())
+        while data.lastPathComponent != "data" && data.pathComponents.count > 3 { data.deleteLastPathComponent() }
+        print("模拟器的文件都在 \(data.path)")
+        let groups = data.appendingPathComponent("Containers/Shared/AppGroup")
+        var storage: URL?
+        for group in (try? FileManager.default.contentsOfDirectory(at: groups, includingPropertiesForKeys: nil)) ?? [] {
+            let info = NSDictionary(contentsOf: group.appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist"))
+            if info?["MCMMetadataIdentifier"] as? String == "group.com.apple.FileProvider.LocalStorage" {
+                storage = group.appendingPathComponent("File Provider Storage")
+            }
+        }
+        print("◆ \(short)：我的 iPad 在 \(storage?.path ?? "没找到")")
+        guard let storage else { return }
+        let folder = storage.appendingPathComponent("测试影片")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "x".write(to: folder.appendingPathComponent("片子.mp4"), atomically: true, encoding: .utf8)
+
+        open()
+        app.buttons["home.moreMenu"].tap()
+        let entry = app.buttons["添加文件夹"]
+        guard report("更多菜单", entry) else { return }
+        entry.tap()
+        let cancel = app.buttons.matching(NSPredicate(format: "label IN {'Cancel', '取消'}")).firstMatch
+        guard report("选文件夹", cancel, seconds: 10) else { return }
+        for (step, names) in [("我的iPad", ["On My iPad", "我的 iPad"]), ("那个文件夹", ["测试影片", "测试影片, folder", "测试影片, Folder"]), ("打开", ["Open", "打开"])] {
+            let item = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", names)).firstMatch
+            guard report(step, item, seconds: 10) else {
+                print(app.debugDescription)
+                return
+            }
+            print("\(step) 是 \(item.elementType.rawValue) \(item.label) \(item.frame)")
+            item.tap()
+            Thread.sleep(forTimeInterval: 2)
+            shot("点了\(step)之后")
+        }
+        print("◆ \(short)：结果 \(app.staticTexts["picked"].label)")
+    }
+
+    /// 按多久菜单才会开：短到一碰就走，长到按住一会儿
+    @MainActor func test41PressLengths() {
+        open()
+        for seconds in [0.02, 0.05, 0.08, 0.12, 0.2, 0.35] {
+            for (id, label) in [("home.sortMenu", "按名称"), ("home.moreMenu", "添加文件夹")] {
+                var opened = 0
+                for _ in 1...4 {
+                    app.buttons[id].press(forDuration: seconds)
+                    if app.buttons[label].waitForExistence(timeout: 2) {
+                        opened += 1
+                        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+                    }
+                    Thread.sleep(forTimeInterval: 1)
+                }
+                print("◆ \(short)：\(id) 按 \(seconds) 秒，4 次开了 \(opened) 次")
+            }
+        }
+    }
 }

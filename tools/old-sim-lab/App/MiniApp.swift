@@ -44,6 +44,7 @@ struct Home: View {
     @State private var showFolders = false
     @State private var showPicker = false
     @State private var selecting = false
+    @State private var picked = "还没选"
     private let names = ["最新添加的在前", "最早添加的在前", "按名称", "时长（长的在前）", "文件（大的在前）", "最近播放"]
 
     var body: some View {
@@ -91,7 +92,19 @@ struct Home: View {
         .sheet(item: $cover) { item in Text("重选缩略图 \(item.id)") }
         .sheet(isPresented: $showHidden) { Text("已隐藏的视频页") }
         .sheet(isPresented: $showFolders) { Text("添加的文件夹页") }
-        .fileImporter(isPresented: $showPicker, allowedContentTypes: [.folder]) { _ in }
+        .fileImporter(isPresented: $showPicker, allowedContentTypes: [.folder]) { result in
+            Spy.note("选好了：\(result)")
+            switch result {
+            case .success(let url):
+                let started = url.startAccessingSecurityScopedResource()
+                let files = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? ["读不了"]
+                let bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+                picked = "\(url.lastPathComponent)，权限 \(started)，里面 \(files)，书签 \(bookmark?.count ?? 0)"
+            case .failure(let error):
+                picked = "失败 \(error)"
+            }
+            Spy.note(picked)
+        }
         .onChange(of: asks) { Spy.note("要不要问：\($0)") }
         .onChange(of: showPicker) { Spy.note("要不要选文件夹：\($0)") }
         .background(GeometryReader { _ in Color.clear })
@@ -136,6 +149,7 @@ struct Home: View {
             HStack(alignment: .center, spacing: 10) {
                 sortMenu
                 Spacer(minLength: 0)
+                Text(picked).accessibilityIdentifier("picked")
                 Text("9 个视频 \(settings.ticks)").font(.system(size: 12.5, weight: .medium).monospacedDigit())
             }
             .padding(.top, 14)
