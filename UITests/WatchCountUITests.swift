@@ -113,6 +113,34 @@ final class WatchCountUITests: XCTestCase {
         ui.screenshot("改名以后", intoLog: true)
     }
 
+    /// 1.6：相册里的视频按存进相册的时间排，详细信息里两个时间都写着（iOS 26 起才问得到存进相册的时间）。
+    @MainActor
+    func testPhotoDetailsShowWhenItWasAdded() throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("iOS 26 以前问不到存进相册的时间") }
+        let ui = AppDriver(test: self)
+        ui.waitForCard(AppDriver.landscapeVideo)
+        let copies = ui.cardCount(AppDriver.landscapeVideo)
+        try XCTSkipIf(copies < 2, "首页只有一个横屏测试视频，没有相册里的那个")
+        for index in 0..<copies {
+            ui.openDetails(of: AppDriver.landscapeVideo, index: index)
+            let source = ui.app.descendants(matching: .any)["detail.来源"]
+            XCTAssertTrue(source.waitForExistence(timeout: 15), "详细信息没有打开")
+            if source.label.contains("相册") {
+                let added = ui.app.descendants(matching: .any)["detail.存进相册的时间"]
+                let taken = ui.app.descendants(matching: .any)["detail.拍摄时间"]
+                for _ in 1...4 where !(added.exists && taken.exists) { ui.app.swipeUp() }
+                ui.screenshot("相册视频的详细信息", intoLog: true)
+                XCTAssertTrue(added.exists, "应该写着存进相册的时间")
+                XCTAssertTrue(taken.exists, "应该写着拍摄时间")
+                print("相册视频的探针：\(added.label)；\(taken.label)")
+                return
+            }
+            ui.app.buttons["detail.done"].tap()
+            XCTAssertTrue(source.waitForNonExistence(timeout: 10), "点「完成」应该关掉详细信息")
+        }
+        XCTFail("没有一张卡片是相册里的")
+    }
+
     // MARK: - 小工具
 
     /// 有几张卡片写着「看过 N 次」
@@ -156,6 +184,37 @@ final class WatchCountUITests: XCTestCase {
 }
 
 extension AppDriver {
+    /// 在排序菜单里点一行。已经选中的那行还带着「长的在前，再点一次反过来」的小字。
+    func chooseSort(_ title: String, screenshot name: String? = nil) {
+        app.buttons["home.sortMenu"].tap()
+        // 菜单里的开关，在界面结构里不一定算按钮
+        let option = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR (label BEGINSWITH %@ AND label CONTAINS '再点一次')", title, title
+        )).firstMatch
+        if !option.waitForExistence(timeout: 10) {
+            screenshot("排序菜单", intoLog: true)
+            print("首页界面结构（排序菜单里找不到 \(title)）：\n\(app.debugDescription)")
+            XCTFail("排序菜单里应该有「\(title)」")
+        }
+        if let name {
+            Thread.sleep(forTimeInterval: 0.6)
+            screenshot(name, intoLog: true)
+        }
+        option.tap()
+        _ = option.waitForNonExistence(timeout: 5)
+    }
+
+    /// 打开第几张一样的卡片的详细信息（从 0 数）。一次长按没出菜单就再按一次。
+    func openDetails(of identifier: String, index: Int) {
+        waitForCard(identifier)
+        let entry = app.buttons["详细信息"]
+        for _ in 1...2 where !entry.exists {
+            app.buttons.matching(identifier: identifier).element(boundBy: index).press(forDuration: 1.5)
+            _ = entry.waitForExistence(timeout: 12)
+        }
+        entry.tap()
+    }
+
     func cardLabels(_ identifier: String) -> [String] {
         app.buttons.matching(identifier: identifier).allElementsBoundByIndex.map { $0.label }
     }
