@@ -326,11 +326,11 @@ jobs:
           retention-days: 14
 
   # 拍了演示截图（demo）时，把截图存到分支 screens-<设备>，方便云端助手直接取（它下载不了产物）。
-  # 每次都覆盖成只有一次提交的新内容，不影响 main。
+  # 每次都覆盖成只有一次提交的新内容，不影响 main。旧系统上拍的不存，免得盖掉平时的，去产物里取。
   save-screens:
     name: 把截图存到 screens 分支
     needs: test
-    if: always() && inputs.demo
+    if: always() && inputs.demo && inputs.os == ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
