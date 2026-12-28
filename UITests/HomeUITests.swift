@@ -31,6 +31,35 @@ final class HomeUITests: XCTestCase {
         XCTAssertTrue(resolution.waitForNonExistence(timeout: 10), "点「完成」应该关掉详细信息")
     }
 
+    /// 1.6：相册里的视频按存进相册的时间排，详细信息里两个时间都写着（iOS 26 起才问得到存进相册的时间）。
+    @MainActor
+    func testPhotoDetailsShowWhenItWasAdded() throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("iOS 26 以前问不到存进相册的时间") }
+        let ui = AppDriver(test: self)
+        ui.waitForCard(AppDriver.landscapeVideo)
+        let copies = ui.cardCount(AppDriver.landscapeVideo)
+        try XCTSkipIf(copies < 2, "首页只有一个横屏测试视频，没有相册里的那个")
+        for index in 0..<copies {
+            ui.openLongPressMenu(on: AppDriver.landscapeVideo, expecting: "详细信息", index: index)
+            ui.app.buttons["详细信息"].tap()
+            let source = ui.app.descendants(matching: .any)["detail.来源"]
+            XCTAssertTrue(source.waitForExistence(timeout: 15), "详细信息没有打开")
+            if source.label.contains("相册") {
+                let added = ui.app.descendants(matching: .any)["detail.存进相册的时间"]
+                let taken = ui.app.descendants(matching: .any)["detail.拍摄时间"]
+                for _ in 1...4 where !(added.exists && taken.exists) { ui.app.swipeUp() }
+                ui.screenshot("相册视频的详细信息", intoLog: true)
+                XCTAssertTrue(added.exists, "应该写着存进相册的时间")
+                XCTAssertTrue(taken.exists, "应该写着拍摄时间")
+                print("相册视频的探针：\(added.label)；\(taken.label)")
+                return
+            }
+            ui.app.buttons["detail.done"].tap()
+            XCTAssertTrue(source.waitForNonExistence(timeout: 10), "点「完成」应该关掉详细信息")
+        }
+        XCTFail("没有一张卡片是相册里的")
+    }
+
     @MainActor
     func testHideAndRestore() throws {
         let ui = AppDriver(test: self)
@@ -164,10 +193,12 @@ extension AppDriver {
     }
 
     /// 长按卡片直到菜单出来。云端模拟器有时很慢，一次长按没出菜单就再按一次。
-    func openLongPressMenu(on identifier: String, expecting title: String) {
+    /// `index`：一样的卡片有好几张时按第几张（从 0 数）。
+    func openLongPressMenu(on identifier: String, expecting title: String, index: Int = 0) {
         let item = app.buttons[title]
         for attempt in 1...2 {
-            waitForCard(identifier).press(forDuration: 1.5)
+            let first = waitForCard(identifier)
+            (index == 0 ? first : app.buttons.matching(identifier: identifier).element(boundBy: index)).press(forDuration: 1.5)
             if item.waitForExistence(timeout: 12) { return }
             screenshot("长按之后（第 \(attempt) 次）")
             // 刚装好第一次打开时模拟器会卡一下，长按被当成点了一下、把视频点开了（2026-12-22）：关掉再按一次
