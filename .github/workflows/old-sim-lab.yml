@@ -1,5 +1,5 @@
 # 临时试验：测试工具连不上 iPadOS 16.1 的模拟器（The test runner hung before establishing connection），
-# 用一个小程序换几种 Xcode、几种设置试。查清楚就删。
+# 用一个小程序换几种办法试。查清楚就删。
 name: 旧系统模拟器试验
 
 on:
@@ -19,11 +19,11 @@ jobs:
       matrix:
         include:
           - runner: macos-26-intel
-            os: "16.4"
-            tries: /Applications/Xcode_26.6.app:plain /Applications/Xcode_26.6.app:quiet
-          - runner: macos-15-intel
-            os: "16.4"
-            tries: /Applications/Xcode_16.4.app:plain /Applications/Xcode_26.3.app:plain
+            os: "16.1"
+            tries: cache plain direct
+          - runner: macos-26
+            os: "16.1"
+            tries: cache plain direct
     name: ${{ matrix.runner }} ${{ matrix.os }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -36,4 +36,12 @@ jobs:
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
           echo "$RUNNER_TEMP/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
       - name: 试
+        env:
+          SHOTS_DIR: ${{ runner.temp }}/shots
         run: tools/old-sim-lab/run.sh ${{ matrix.os }} ${{ matrix.tries }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shots-${{ matrix.runner }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
