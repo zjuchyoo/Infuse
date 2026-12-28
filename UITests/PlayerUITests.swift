@@ -216,7 +216,11 @@ final class PlayerUITests: XCTestCase {
         ui.waitForCard(AppDriver.portraitVideo)
         ui.app.buttons["home.moreMenu"].tap()
         let toggle = ui.app.descendants(matching: .any).matching(NSPredicate(format: "label == '显示滑动数据'")).firstMatch
-        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "「…」菜单里应该有「显示滑动数据」")
+        if !toggle.waitForExistence(timeout: 10) {
+            ui.screenshot("点了「…」之后", intoLog: true, longSide: 900)
+            print("首页界面结构（菜单里没有「显示滑动数据」）：\n\(ui.app.debugDescription)")
+            XCTFail("「…」菜单里应该有「显示滑动数据」")
+        }
         ui.screenshot("菜单里的显示滑动数据", intoLog: true)
         toggle.tap()
         ui.openVideo(AppDriver.portraitVideo)
