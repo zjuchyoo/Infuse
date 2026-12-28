@@ -2,6 +2,7 @@
 # 查「测试工具连不上旧系统模拟器」：同一台模拟器上，换几种办法各试一次，连不上就记下卡在哪。
 # 用法：run.sh <系统版本> <办法> …
 #   cache    把系统缓存建好（没建好时，几百个系统文件要一个个打开，慢到测试程序连不上）。放在最前面就是开机之前建
+#   nogiveway 关掉「后台程序读写硬盘要给别人让路」（只影响这台云端 Mac）。也可以放在最前面
 #   direct   不经过 xcodebuild，用 simctl 直接打开测试程序
 #   plain    照平时那样用 xcodebuild 测
 #   quiet    同 plain，关掉两种线程检查
@@ -26,7 +27,11 @@ look() { # 连不上时：谁在跑、是不是被按住了、主线程停在哪
   busy
   echo "--- 相关的程序（stat 里 T 是被按住了，U 是在等硬盘）"
   ps -Ao pid,ppid,stat,wchan,pcpu,time,etime,command | grep -E "Mini|testmanagerd|DTServiceHub|xctest|debugserver" | grep -v grep | cut -c1-230
-  for name in MiniUITests-Runner DTServiceHub "xcodebuild test"; do
+  for pid in $(pgrep -f MiniUITests-Runner | head -2); do
+    echo "--- 系统给测试程序（${pid}）排的档次"
+    sudo taskinfo "$pid" 2>/dev/null | grep -i -E "policy|role|tier|darwin|background|suspend|throttle|priority" | head -30
+  done
+  for name in MiniUITests-Runner; do
     for pid in $(pgrep -f "$name" | head -3); do
       echo "--- ${name}（${pid}）停在哪"
       sample "$pid" 1 -mayDie 2>/dev/null | awk '/^Call graph:/ { on = 1 } /^Binary Images:/ { exit } on' \
@@ -64,7 +69,10 @@ try_xcodebuild() { # try_xcodebuild <plain|quiet> <最多等几秒>
 try_direct() { # try_direct <最多等几秒> [传给测试程序的参数…]
   local limit=$1 log="$work/direct-$RANDOM.log" test began=$SECONDS
   shift
-  SIMCTL_CHILD_SHOTS="$SHOTS_DIR" xcrun simctl launch --console-pty --terminate-running-process "$udid" "$runner" "$@" > "$log" 2>&1 &
+  local developer
+  developer="$(xcrun --sdk iphonesimulator --show-sdk-platform-path)/Developer"
+  SIMCTL_CHILD_DYLD_FRAMEWORK_PATH="$developer/Library/Frameworks" SIMCTL_CHILD_DYLD_LIBRARY_PATH="$developer/usr/lib" \
+    SIMCTL_CHILD_SHOTS="$SHOTS_DIR" xcrun simctl launch --console-pty --terminate-running-process "$udid" "$runner" "$@" > "$log" 2>&1 &
   test=$!
   while kill -0 $test 2>/dev/null && [ $((SECONDS - began)) -lt "$limit" ]; do sleep 2; done
   if grep -q "Test Case.*started" "$log"; then
@@ -90,10 +98,10 @@ build_cache() {
 
 xcodegen generate --quiet
 echo "$(xcodebuild -version | tr '\n' ' ')，$(uname -m)"
-if [ "$1" = cache ]; then
+while [ "$1" = cache ] || [ "$1" = nogiveway ]; do
+  if [ "$1" = cache ]; then build_cache; else sudo sysctl debug.lowpri_throttle_enabled=0; fi
   shift
-  build_cache
-fi
+done
 echo "开机 $(date +%T)"
 xcrun simctl boot "$udid"
 xcrun simctl bootstatus "$udid" -b | tail -2
@@ -112,6 +120,7 @@ for item in "$@"; do
   echo "======== ${item} $(date +%T)"
   case "$item" in
     cache) build_cache ;;
+    nogiveway) sudo sysctl debug.lowpri_throttle_enabled=0 ;;
     direct)
       xcrun simctl install "$udid" "$products/Mini.app"
       xcrun simctl install "$udid" "$products/MiniUITests-Runner.app"

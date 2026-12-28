@@ -18,12 +18,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-26-intel
-            os: "16.1"
-            tries: cache plain direct
           - runner: macos-26
             os: "16.1"
-            tries: cache plain direct
+            tries: cache nogiveway plain direct
     name: ${{ matrix.runner }} ${{ matrix.os }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
