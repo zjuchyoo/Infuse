@@ -232,7 +232,8 @@ private extension AppDriver {
     /// - Parameter above: 往上挪多少再点。文件夹要点图标，点名字是改名。
     func tapInPicker(_ names: [String], in files: XCUIApplication? = nil, above: CGFloat = 0, _ message: String) {
         let place = files ?? app
-        let deadline = Date().addingTimeInterval(30)
+        // 慢的机器上问一遍要好几秒，这里至少要问两遍
+        let deadline = Date().addingTimeInterval(60)
         var last: CGRect?
         while true {
             let now = leftmostFrame(of: names, in: place)
@@ -257,16 +258,17 @@ private extension AppDriver {
     }
 
     /// 写着其中一个名字的东西里，最左边那个在哪。
-    /// 整个界面一次记下来再找：一个一个去问位置，问到一半它可能就没了，测试会直接停掉（2026-12-28 碰到过）。
+    ///
+    /// 要一个个去问，不能用 `app.snapshot()` 把整个界面一次记下来：选文件夹的页面是别的程序画的，
+    /// 新系统上（iPadOS 26.5）那样记下来的只有 Nyx 自己，里面没有这一页（16.1 上有）。
+    /// 问的时候用 `snapshot()`，不用 `frame`：页面还在变，问到一半它可能就没了，那时 `frame` 会让测试直接停掉，`snapshot()` 只是报个错。
     private func leftmostFrame(of names: [String], in place: XCUIApplication) -> CGRect? {
-        guard let everything = try? place.snapshot() else { return nil }
-        var frames: [CGRect] = []
-        func look(at element: XCUIElementSnapshot) {
-            if names.contains(element.label), !element.frame.isEmpty { frames.append(element.frame) }
-            for child in element.children { look(at: child) }
-        }
-        look(at: everything)
-        return frames.min { $0.minX < $1.minX }
+        place.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", names))
+            .allElementsBoundByIndex
+            .compactMap { try? $0.snapshot().frame }
+            // 新系统上 Nyx 这边也有一条叫「Cancel」的，只有 1 宽，看不见，压在搜索按钮上
+            .filter { $0.width > 10 && $0.height > 10 }
+            .min { $0.minX < $1.minX }
     }
 
     /// 在「分享」的那一排 App 里点 Nyx。
