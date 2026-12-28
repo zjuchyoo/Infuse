@@ -76,7 +76,7 @@ final class HomeDialogUITests: XCTestCase {
         ui.screenshot("选文件夹")
 
         if UIDevice.current.userInterfaceIdiom == .pad {
-            ui.tapInPicker(["Cancel", "取消", "Close", "关闭"], "选文件夹的页面应该能取消")
+            ui.tapInPicker(["Cancel", "取消", "Close", "关闭"], only: .button, "选文件夹的页面应该能取消")
         } else {
             picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
                 forDuration: 0.1,
@@ -229,14 +229,17 @@ private extension AppDriver {
     /// 有好几个就点最左边的：已经在「我的 iPad」里时，左边那一栏和上面的标题都叫这个名字。
     /// 按位置点，不问系统点不点得到：这一页是别的程序画的，旧系统上常说点不到。
     /// - Parameter files: 不是在 Nyx 里，是在「文件」App 里（长得一样）。
+    /// - Parameter kind: 只找这一种东西。
     /// - Parameter above: 往上挪多少再点。文件夹要点图标，点名字是改名。
-    func tapInPicker(_ names: [String], in files: XCUIApplication? = nil, above: CGFloat = 0, _ message: String) {
+    func tapInPicker(
+        _ names: [String], in files: XCUIApplication? = nil, only kind: XCUIElement.ElementType = .any, above: CGFloat = 0, _ message: String
+    ) {
         let place = files ?? app
         // 慢的机器上问一遍要好几秒，这里至少要问两遍
         let deadline = Date().addingTimeInterval(60)
         var last: CGRect?
         while true {
-            let now = leftmostFrame(of: names, in: place)
+            let now = leftmostFrame(of: names, only: kind, in: place)
             // 连着两次都在同一个地方才点：页面刚弹出来时还在动
             if let now, now == last {
                 place.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
@@ -259,14 +262,16 @@ private extension AppDriver {
 
     /// 写着其中一个名字的东西里，最左边那个在哪。
     ///
-    /// 要一个个去问，不能用 `app.snapshot()` 把整个界面一次记下来：选文件夹的页面是别的程序画的，
-    /// 新系统上（iPadOS 26.5）那样记下来的只有 Nyx 自己，里面没有这一页（16.1 上有）。
-    /// 问的时候用 `snapshot()`，不用 `frame`：页面还在变，问到一半它可能就没了，那时 `frame` 会让测试直接停掉，`snapshot()` 只是报个错。
-    private func leftmostFrame(of names: [String], in place: XCUIApplication) -> CGRect? {
-        place.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", names))
+    /// 选文件夹的页面是别的程序画的，新系统上（iPadOS 26.5）找它里面的东西有两个坑，16.1 上都没有：
+    /// - `app.snapshot()` 把整个界面一次记下来，里面只有 Nyx 自己，没有这一页，所以要一个个去问；
+    /// - 只要 Nyx 这边有一个对得上的，问的时候就不去那一页里找了。那一页在 Nyx 这边放了一条叫「Cancel」的（只有 1 宽，看不见，不是按钮），
+    ///   所以找关闭按钮时要写明只找按钮（`only: .button`）。
+    private func leftmostFrame(of names: [String], only kind: XCUIElement.ElementType, in place: XCUIApplication) -> CGRect? {
+        place.descendants(matching: kind).matching(NSPredicate(format: "label IN %@", names))
             .allElementsBoundByIndex
+            // 不用 `frame`：问的时候要是没了，`frame` 会让测试直接停掉，`snapshot()` 只是报个错，过一会儿再问
             .compactMap { try? $0.snapshot().frame }
-            // 新系统上 Nyx 这边也有一条叫「Cancel」的，只有 1 宽，看不见，压在搜索按钮上
+            // 看不见的细条不算
             .filter { $0.width > 10 && $0.height > 10 }
             .min { $0.minX < $1.minX }
     }
