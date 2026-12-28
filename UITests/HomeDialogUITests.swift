@@ -267,7 +267,8 @@ private extension AppDriver {
     @discardableResult
     func waitForFolderPicker(_ message: String) -> XCUIElement {
         let bar = app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
-        if !bar.waitForExistence(timeout: 20) {
+        // 刚开机的模拟器第一次打开这一页，要画半分钟以上
+        if !bar.waitForExistence(timeout: 60) {
             screenshot("失败：\(message)")
             print("首页界面结构（没看到选文件夹的页面）：\n\(app.debugDescription)")
             XCTFail(message)

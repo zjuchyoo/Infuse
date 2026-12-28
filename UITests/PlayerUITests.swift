@@ -512,6 +512,17 @@ final class AppDriver {
         if Self.shotsFolder != nil {
             test.addTeardownBlock { MainActor.assumeIsolated { self.keepEvidenceIfFailed() } }
         }
+        // 机器慢的时候，相册权限的弹窗会来得很晚，下面那几秒里等不到。它挡住操作时，测试工具自己会点「不允许」，
+        // 后面的测试就都看不到相册里的视频了（2026-12-28 碰到过），所以告诉它要点允许
+        test.addUIInterruptionMonitor(withDescription: "相册权限") { alert in
+            MainActor.assumeIsolated {
+                for title in Self.allowPhotoTitles where alert.buttons[title].exists {
+                    alert.buttons[title].tap()
+                    return true
+                }
+                return false
+            }
+        }
         app.launch()
         allowPhotoAccessIfAsked()
     }
@@ -547,14 +558,15 @@ final class AppDriver {
         }
     }
 
+    private static let allowPhotoTitles = ["Allow Full Access", "允许完全访问", "Allow Access to All Photos", "允许访问所有照片"]
+
     /// 相册权限：云端流程已经预先授权；万一还是弹窗了，就点「允许完全访问」。
     private func allowPhotoAccessIfAsked() {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let titles = ["Allow Full Access", "允许完全访问", "Allow Access to All Photos", "允许访问所有照片"]
         let anyCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'video:'")).firstMatch
         let deadline = Date().addingTimeInterval(8)
         while Date() < deadline {
-            for title in titles where springboard.buttons[title].exists {
+            for title in Self.allowPhotoTitles where springboard.buttons[title].exists {
                 springboard.buttons[title].tap()
                 return
             }
