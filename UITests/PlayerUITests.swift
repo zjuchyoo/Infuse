@@ -509,8 +509,19 @@ final class AppDriver {
             app.launchArguments += ["-uiTestingStartPaused"]
         }
         app.launchArguments += extraArguments
+        if Self.shotsFolder != nil {
+            test.addTeardownBlock { MainActor.assumeIsolated { self.keepEvidenceIfFailed() } }
+        }
         app.launch()
         allowPhotoAccessIfAsked()
+    }
+
+    /// 直接打开测试程序时没有结果包：没过的话，自己留一张截图、一份当时的界面结构。
+    private func keepEvidenceIfFailed() {
+        guard let folder = Self.shotsFolder, (test.testRun?.totalFailureCount ?? 0) > 0 else { return }
+        screenshot("没过的时候")
+        let file = URL(fileURLWithPath: folder).appendingPathComponent("没过的时候的界面.txt")
+        try? app.debugDescription.write(to: file, atomically: true, encoding: .utf8)
     }
 
     // MARK: 打开视频

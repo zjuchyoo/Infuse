@@ -13,8 +13,13 @@ final class HomeDialogUITests: XCTestCase {
     func testDeleteAsksFirst() throws {
         let ui = AppDriver(test: self)
         ui.waitForCard(AppDriver.landscapeVideo)
+        // 相册和 Nyx 文件夹里各有一个，相册里的会晚一点出来
+        let deadline = Date().addingTimeInterval(30)
+        while ui.cardCount(AppDriver.landscapeVideo) < 2 && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.5)
+        }
         let before = ui.cardCount(AppDriver.landscapeVideo)
-        // 相册和 Nyx 文件夹里各有一个。只有一个时（相册权限没给上）不删：别的测试还要用它
+        // 还是只有一个（相册权限没给上）就不删：别的测试还要用它
         try XCTSkipIf(before < 2, "首页只有一个横屏测试视频，不删")
 
         ui.longPressMenu(on: AppDriver.landscapeVideo, choose: "删除")
@@ -31,8 +36,8 @@ final class HomeDialogUITests: XCTestCase {
 
         // 删的是相册里的那个时，系统还会再问一次
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let deadline = Date().addingTimeInterval(8)
-        while ui.cardCount(AppDriver.landscapeVideo) == before && Date() < deadline {
+        let asked = Date().addingTimeInterval(8)
+        while ui.cardCount(AppDriver.landscapeVideo) == before && Date() < asked {
             for place in [ui.app, springboard] {
                 for title in ["Delete", "删除"] where place.alerts.buttons[title].exists {
                     ui.screenshot("系统再问一次")
