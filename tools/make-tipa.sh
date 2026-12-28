@@ -25,7 +25,6 @@ if [ "$(/usr/libexec/PlistBuddy -c "Print :NyxEdition" "$PLIST")" != TrollStore 
   exit 1
 fi
 ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PLIST")
-BINARY="$APP/$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$PLIST")"
 
 # TROLLTROLL：巨魔给没有团队编号的 App 用的就是这个
 cat > "$WORK/entitlements.plist" <<PLIST
@@ -44,10 +43,12 @@ cat > "$WORK/entitlements.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-ldid "-S$WORK/entitlements.plist" "$BINARY"
+# 巨魔的说明里用的是 ldid，但 Homebrew 没有给 Intel Mac 编好的，要现场编译、很慢。系统自带的 codesign 写进去的是同一种东西
+codesign --force --sign - --timestamp=none --entitlements "$WORK/entitlements.plist" "$APP"
 
 echo "写进去的权限："
-ldid -e "$BINARY" | tee "$WORK/signed.plist"
+codesign --display --entitlements - --xml "$APP" | tee "$WORK/signed.plist"
+echo
 grep -q "TROLLTROLL.${ID}" "$WORK/signed.plist"
 if grep -q "get-task-allow" "$WORK/signed.plist"; then
   echo "带了 get-task-allow，装上会要求打开开发者模式"

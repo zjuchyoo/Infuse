@@ -2,6 +2,7 @@
 """备一台旧系统的模拟器，把它的 UDID 打印出来（界面测试填了 os 时用，见 ui-tests.yml）。
 
     python3 tools/old-simulator.py <iphone|ipad> <系统版本，比如 16.1>
+    python3 tools/old-simulator.py root <系统版本>    只装系统、不建设备，打印系统文件放在哪（给 check-imports.py 用）
 
 云端 Mac 只自带最新的几个系统，旧的要现下载（16.1 有 6.3 GB）。苹果的下载清单里写着 iOS 15 到 16.4 都还能配 macOS 26、Xcode 26 用。
 iPad 用 11 英寸 iPad Pro 第 4 代（2022 年那款，用户的就是它），iPhone 用 iOS 16 时最大的 14 Pro Max。
@@ -61,6 +62,9 @@ def download(version):
 kind, version = sys.argv[1].lower(), sys.argv[2]
 runtime = find_runtime(version) or download(version)
 say(f"系统：{runtime['name']}（{runtime['buildversion']}）")
+if kind == "root":
+    print(runtime["runtimeRoot"])
+    sys.exit()
 
 types = json.loads(simctl("list", "devicetypes", "-j"))["devicetypes"]
 fitting = [item for item in types if all(word in item["name"] for word in DEVICES[kind])]

@@ -86,10 +86,6 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             | xcbeautify --renderer github-actions
 
-      - name: 安装假签工具（巨魔版用）
-        if: inputs.edition == 'trollstore'
-        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install ldid
-
       - name: 打包
         run: |
           set -euo pipefail
@@ -106,6 +102,14 @@ jobs:
             (cd dist && zip -qry "$PACKAGE" Payload)
           fi
           ls -lh "dist/$PACKAGE"
+
+      # 真机上没法自动测：把要交付的这份主程序和 iOS 16.1 的系统库逐个对照，缺了什么一打开就会闪退
+      - name: 核对 iOS 16.1 上缺不缺东西（巨魔版）
+        if: inputs.edition == 'trollstore'
+        run: |
+          set -euo pipefail
+          ROOT=$(python3 tools/old-simulator.py root 16.1)
+          python3 tools/check-imports.py build/Build/Products/Release-iphoneos/Infuse.app/Infuse "$ROOT"
 
       - name: 上传安装包（Actions 产物）
         uses: actions/upload-artifact@v7
