@@ -148,6 +148,58 @@ final class HomeDialogUITests: XCTestCase {
         XCTAssertTrue(card.waitForNonExistence(timeout: 15), "移除以后，里面的视频不应该还在首页")
         XCTAssertTrue(FileManager.default.fileExists(atPath: video.path), "移除只是不显示，不能删文件")
     }
+
+    /// 在「文件」里把一个视频分享给 Nyx：切到 Nyx 直接打开，存进了 Nyx 文件夹，首页也有它。
+    ///
+    /// 只在 iPad 上测：「文件」在 iPhone 上走法不一样，存和打开是同一份代码。
+    @MainActor
+    func testVideoSharedFromFilesOpens() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "iPhone 上「文件」的走法不一样")
+        let folder = try SimulatorFiles.makeFolderOnMyPad("分享用")
+        let documents = try SimulatorFiles.nyxDocuments()
+        let saved = documents.appendingPathComponent("山顶.mp4")
+        try? FileManager.default.removeItem(at: saved)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: saved)
+        }
+        try FileManager.default.copyItem(
+            at: documents.appendingPathComponent("portrait.mp4"), to: folder.appendingPathComponent("山顶.mp4")
+        )
+
+        let ui = AppDriver(test: self)
+        ui.waitForCard(AppDriver.landscapeVideo)
+        let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
+        files.launch()
+        addTeardownBlock { @MainActor in files.terminate() }
+        let myPad = ["On My iPad", "我的 iPad", "我的iPad"]
+        if !files.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", myPad)).firstMatch.waitForExistence(timeout: 15) {
+            // 左边那一栏收着
+            ui.tapInPicker(["Show Sidebar", "显示边栏", "Browse", "浏览"], in: files, "「文件」应该能打开左边那一栏")
+        }
+        ui.tapInPicker(myPad, in: files, "「文件」里应该有「我的 iPad」")
+        ui.tapInPicker(["分享用"], in: files, above: 45, "「我的 iPad」里应该有刚放进去的文件夹")
+
+        let name = files.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '山顶'")).firstMatch
+        if !name.waitForExistence(timeout: 15) {
+            ui.screenshot("点了文件夹之后")
+            print("「文件」（点了文件夹之后）：\n\(files.debugDescription)")
+            XCTFail("文件夹里应该有刚放进去的视频")
+        }
+        name.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: -45)).press(forDuration: 1.2)
+        ui.tapInPicker(["Share", "Share…", "共享", "分享"], in: files, "长按视频的菜单里应该有「共享」")
+        ui.screenshot("分享")
+        ui.tapInPicker(["Nyx", "Open in Nyx", "在“Nyx”中打开"], in: files, "分享的那一排 App 里应该有 Nyx")
+
+        XCTAssertTrue(ui.app.wait(for: .runningForeground, timeout: 30), "选了 Nyx 应该切过去")
+        XCTAssertTrue(ui.app.staticTexts["player.probe"].waitForExistence(timeout: 60), "分享进来的视频应该直接打开")
+        ui.waitForProbe("分享进来的视频应该能放", timeout: 60) { $0["ready"] == "1" }
+        ui.screenshot("分享进来的视频")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: saved.path), "应该存进 Nyx 文件夹")
+        ui.app.buttons["player.close"].tap()
+        let card = ui.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'video:' AND label CONTAINS '山顶'")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 20), "首页应该有分享进来的视频")
+    }
 }
 
 private extension AppDriver {
@@ -178,12 +230,14 @@ private extension AppDriver {
     /// 在选文件夹的页面里点一下写着其中一个名字的东西（模拟器的系统是英文的）。
     /// 有好几个就点最左边的：已经在「我的 iPad」里时，左边那一栏和上面的标题都叫这个名字。
     /// 按位置点，不问系统点不点得到：这一页是别的程序画的，旧系统上常说点不到。
+    /// - Parameter files: 不是在 Nyx 里，是在「文件」App 里（长得一样）。
     /// - Parameter above: 往上挪多少再点。文件夹要点图标，点名字是改名。
-    func tapInPicker(_ names: [String], above: CGFloat = 0, _ message: String) {
-        let found = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", names))
+    func tapInPicker(_ names: [String], in files: XCUIApplication? = nil, above: CGFloat = 0, _ message: String) {
+        let place = files ?? app
+        let found = place.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", names))
         if !found.firstMatch.waitForExistence(timeout: 15) {
             screenshot("失败：\(message)")
-            print("选文件夹的页面（没找到 \(names)）：\n\(app.debugDescription)")
+            print("界面结构（没找到 \(names)）：\n\(place.debugDescription)")
             XCTFail(message)
         }
         let item = found.allElementsBoundByIndex.min { $0.frame.minX < $1.frame.minX } ?? found.firstMatch
