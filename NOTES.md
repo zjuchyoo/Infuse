@@ -432,6 +432,7 @@ gh workflow run ui-tests.yml --ref <分支>
        和 1.3.6 修过的「重选缩略图点错位」是同一类，修法也一样：图片 `.allowsHitTesting(false)`。以后凡是铺满（`scaledToFill`）的图片都要写上。
        一开始看着像时好时坏（封面没出来时点得开，隐藏掉那个竖拍视频也点得开），以为是云端机器慢。用小程序照样摆一遍，两台机器结果一样（run 52367448450）：铺上竖拍封面 8 次一次都没打开，图片不接点击以后 8 次都开；
        没有竖拍封面时按 0.02～0.35 秒 48 次都开（run 52366386088），和快慢无关。测试 `testTallCoversDoNotBlockTaps`。
+       小程序用完删了，要再用就从提交 85bb748 里取：`tools/old-sim-lab/`、`.github/workflows/old-sim-lab.yml`（记下手指落在谁身上、谁弹出谁收起，比猜快得多）。
      - **点「删除」什么都不出来**：`.confirmationDialog` 在 iPad 上是个小气泡，要指着某个按钮；挂在整个首页上，iPadOS 16 不知道指哪，弹了个看不见的，还把下一次点击吃掉。iPad 上改用屏幕中间的 `.alert`（`DeleteQuestion`），iPhone 不变。
        测试 `testDeleteAsksFirst`、`testDeleteSelectedAsksFirst`。
      - 顺带查过、没毛病的：选文件夹的页面点取消、横屏时点旁边关掉以后，都还能再打开。iPad 上这一页往下划不动（新旧系统都一样）。
