@@ -100,7 +100,7 @@ struct ThumbnailChoiceView: View {
             .task(id: batch) {
                 await load(batch: batch)
             }
-            .onChange(of: mode) { _, newMode in
+            .onChange(of: mode) { newMode in
                 guard newMode == .drag, let session else { return }
                 picker.start(session: session, at: chosenSeconds ?? session.duration * 0.3)
             }

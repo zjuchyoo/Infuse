@@ -29,6 +29,10 @@ on:
         options:
           - iphone
           - ipad
+      os:
+        description: 用哪个旧系统的模拟器，比如 16.1（现下载，多花几分钟）；不填用最新的
+        type: string
+        default: ""
       demo:
         description: 多放几段演示视频（拍首页截图用，平时不用勾）
         type: boolean
@@ -54,7 +58,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ui-tests-${{ github.ref }}-${{ inputs.device }}-${{ inputs.demo }}-${{ inputs.sparse }}-${{ inputs.part }}
+  group: ui-tests-${{ github.ref }}-${{ inputs.device }}-${{ inputs.os }}-${{ inputs.demo }}-${{ inputs.sparse }}-${{ inputs.part }}
   cancel-in-progress: true
 
 jobs:
@@ -116,9 +120,16 @@ jobs:
 
       # 模拟器第一次启动要好几分钟：先在后台启动，同时编译，编完再等它启动好
       - name: 选一台模拟器，开始启动
+        env:
+          DEVICE: ${{ inputs.device }}
+          OS: ${{ inputs.os }}
         run: |
           set -euo pipefail
-          UDID=$(xcrun simctl list devices available -j | python3 tools/pick-simulator.py "${{ inputs.device }}")
+          if [ -n "$OS" ]; then
+            UDID=$(python3 tools/old-simulator.py "$DEVICE" "$OS")
+          else
+            UDID=$(xcrun simctl list devices available -j | python3 tools/pick-simulator.py "$DEVICE")
+          fi
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           nohup xcrun simctl boot "$UDID" > "$RUNNER_TEMP/simctl-boot.log" 2>&1 &
 

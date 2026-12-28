@@ -78,7 +78,7 @@ struct HomeView: View {
             }
         }
         .task { await library.reload() }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase) { phase in
             guard phase == .active else { return }
             // 1.3.2：播放界面开着时（比如下拉控制中心再回来）先不刷新清单：刷新会让首页把全部视频重排一遍，
             // 视频多了会卡住正在拖的进度条。等播放界面关掉再刷。
@@ -148,9 +148,10 @@ struct HomeView: View {
         // 1.4：告诉播放界面首页现在是横着排还是竖着排，退出播放后核对用
         .background(
             GeometryReader { proxy in
-                Color.clear.onChange(of: proxy.size.width > proxy.size.height, initial: true) { _, isLandscape in
-                    HomeLayout.isLandscape = isLandscape
-                }
+                let isLandscape = proxy.size.width > proxy.size.height
+                Color.clear
+                    .onAppear { HomeLayout.isLandscape = isLandscape }
+                    .onChange(of: isLandscape) { HomeLayout.isLandscape = $0 }
             }
         )
         .homeTestProbe()

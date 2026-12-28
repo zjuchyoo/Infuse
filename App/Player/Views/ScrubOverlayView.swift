@@ -49,11 +49,19 @@ final class ScrubOverlayView: UIView {
     /// 显示一张缓存画面。
     func show(_ buffer: CVPixelBuffer) {
         guard let sample = makeSample(buffer) else { return }
-        let renderer = displayLayer.sampleBufferRenderer
-        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
-            renderer.flush()
+        if #available(iOS 17.0, *) {
+            let renderer = displayLayer.sampleBufferRenderer
+            if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+                renderer.flush()
+            }
+            renderer.enqueue(sample)
+        } else {
+            // iOS 16 没有 sampleBufferRenderer，直接交给图层，做的是同一件事
+            if displayLayer.status == .failed || displayLayer.requiresFlushToResumeDecoding {
+                displayLayer.flush()
+            }
+            displayLayer.enqueue(sample)
         }
-        renderer.enqueue(sample)
         if isHidden {
             isHidden = false
         }
@@ -63,7 +71,11 @@ final class ScrubOverlayView: UIView {
     func hide() {
         guard !isHidden else { return }
         isHidden = true
-        displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        if #available(iOS 17.0, *) {
+            displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        } else {
+            displayLayer.flushAndRemoveImage()
+        }
     }
 
     private func makeSample(_ buffer: CVPixelBuffer) -> CMSampleBuffer? {
