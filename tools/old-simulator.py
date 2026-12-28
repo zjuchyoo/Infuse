@@ -59,12 +59,32 @@ def download(version):
     sys.exit(f"iOS {version} 的模拟器没装上")
 
 
+def build_cache():
+    """把系统缓存建好。
+
+    刚装上的旧系统没有它，每个程序启动都要从安装盘里一个个打开几百个系统文件，云端 Mac 上十几分钟都起不来，
+    测试工具就报「The test runner hung before establishing connection」，看着像 App 或测试有毛病，其实不是。
+    """
+    say("建系统缓存（没有它，模拟器里的程序十几分钟都起不来）")
+    began = time.time()
+    done = subprocess.run(
+        ["xcrun", "simctl", "runtime", "dyld_shared_cache", "update", "--all"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    for line in done.stdout.strip().splitlines()[-6:]:
+        say(f"  {line}")
+    if done.returncode != 0:
+        sys.exit("系统缓存没建成")
+    say(f"建好了，用了 {time.time() - began:.0f} 秒")
+
+
 kind, version = sys.argv[1].lower(), sys.argv[2]
 runtime = find_runtime(version) or download(version)
 say(f"系统：{runtime['name']}（{runtime['buildversion']}）")
 if kind == "root":
     print(runtime["runtimeRoot"])
     sys.exit()
+build_cache()
 
 types = json.loads(simctl("list", "devicetypes", "-j"))["devicetypes"]
 fitting = [item for item in types if all(word in item["name"] for word in DEVICES[kind])]
