@@ -106,6 +106,13 @@ final class ThumbnailLoader: @unchecked Sendable {
         return true
     }
 
+    /// 视频改了名、挪了地方：把旧编号存的那张抄一份（1.6）
+    func copyChoice(from oldKey: String, to item: VideoItem) -> Bool {
+        let source = choiceFolder.appendingPathComponent(oldKey)
+        let target = choiceFolder.appendingPathComponent(item.choiceKey)
+        return (try? FileManager.default.copyItem(at: source, to: target)) != nil
+    }
+
     /// 不要自己选的了，回到自动挑的
     func removeChoice(for item: VideoItem) {
         let key = item.choiceKey

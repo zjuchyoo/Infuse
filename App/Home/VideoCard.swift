@@ -2,20 +2,20 @@ import SwiftUI
 import UIKit
 
 /// 首页的一张视频卡片：16:9 缩略图（底部压暗，右下角时长，看过一部分的有进度条），下面是标题和「1080p · 1.2 GB」。
-/// 没看过的视频左上角有个「未看」小标签。
+/// 没看过的视频左上角有个「未看」小标签，看过的在大小后面写着「看过 N 次」（1.6）。
 /// 1.2：多选的时候右上角是勾选圈（`selected` 不是 nil）。
 /// 1.3.1：换了更讲究的样式（圆角、细亮边、阴影、毛玻璃时长、分辨率小标签），功能不变。
 struct VideoCard: View {
     let item: VideoItem
     var progress: Double?
-    var unwatched = false
+    var watchCount = 0
     var selected: Bool?
 
     static let cornerRadius: CGFloat = 14
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ThumbnailView(item: item, progress: progress, unwatched: unwatched)
+            ThumbnailView(item: item, progress: progress, unwatched: watchCount == 0)
                 .overlay {
                     if selected == true {
                         RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
@@ -38,16 +38,17 @@ struct VideoCard: View {
                 .foregroundStyle(Palette.text)
                 .lineLimit(1)
                 .padding(.top, 10)
-            MetaLine(item: item)
+            MetaLine(item: item, watchCount: watchCount)
                 .padding(.top, 4)
         }
         .contentShape(Rectangle())
     }
 }
 
-/// 标题下面那一行：来源小图标（相册 / 文件夹）、分辨率小标签、文件大小。
+/// 标题下面那一行：来源小图标（相册 / 文件夹）、分辨率小标签、文件大小，右边是看过几次。
 private struct MetaLine: View {
     let item: VideoItem
+    let watchCount: Int
 
     var body: some View {
         let resolution = ResolutionLabel.label(width: item.pixelWidth, height: item.pixelHeight)
@@ -71,10 +72,25 @@ private struct MetaLine: View {
             Text(size ?? " ")
                 .font(.system(size: 11.5).monospacedDigit())
                 .foregroundStyle(Palette.muted)
+                .minimumScaleFactor(0.8)
+            if watchCount > 0 {
+                Spacer(minLength: 0)
+                HStack(alignment: .firstTextBaseline, spacing: 2.5) {
+                    Text("看过")
+                    Text("\(watchCount)")
+                        .font(.system(size: 12.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(Palette.orangeLight)
+                    Text("次")
+                }
+                .font(.system(size: 11.5))
+                .foregroundStyle(Palette.muted)
+                // 卡片窄的时候先挤大小，次数一直写全
+                .fixedSize()
+            }
         }
         .lineLimit(1)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(item.metaLine)
+        .accessibilityLabel(watchCount > 0 ? "\(item.metaLine)，看过 \(watchCount) 次" : item.metaLine)
     }
 }
 

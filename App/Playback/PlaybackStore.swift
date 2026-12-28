@@ -1,14 +1,7 @@
 import Foundation
 
-/// 一个视频的观看记录。
-struct PlaybackRecord: Codable, Equatable {
-    /// 下次接着播的位置（秒）；nil 表示从头开始（没看过进度或已看完）
-    var position: Double?
-    var duration: Double
-    var lastPlayed: Date
-}
-
-/// 记住每个视频看到哪里（存在 App 自己的资料夹里，卸载 App 才会丢）。首页的「没看过」小圆点和进度条也用它。
+/// 记住每个视频看到哪里、看过几次（存在 App 自己的资料夹里，卸载 App 才会丢）。首页的「未看」「看过 N 次」和进度条也用它。
+/// 怎么算、怎么改在 Core 的 `WatchHistory`、`WatchSession` 里，这里管存成文件、通知首页。
 ///
 /// 1.3.2（修「拖进度条偶尔没反应、卡一下」）：
 /// - 播放界面开着的时候，存进度不再通知首页（`holdHomeUpdates`）。以前播放中每 5 秒存一次，
@@ -19,9 +12,12 @@ struct PlaybackRecord: Codable, Equatable {
 final class PlaybackStore: ObservableObject {
     static let shared = PlaybackStore()
 
-    private(set) var records: [String: PlaybackRecord] = [:]
+    private(set) var history: WatchHistory
 
-    private let fileURL: URL
+    /// 看到哪里：格式和老版本一模一样，不要改
+    private let recordsURL: URL
+    /// 看过几次（1.6）：单独一个文件，退回老版本也不会被抹掉，见 `WatchHistory`
+    private let talliesURL: URL
     private let writeQueue = DispatchQueue(label: "dev.local.infuse.playback-save", qos: .utility)
     /// 播放界面开着：改了记录先不通知首页
     private var holding = false
@@ -30,56 +26,57 @@ final class PlaybackStore: ObservableObject {
     init() {
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        fileURL = folder.appendingPathComponent("playback.json")
+        recordsURL = folder.appendingPathComponent("playback.json")
+        talliesURL = folder.appendingPathComponent("watch-counts.json")
         #if DEBUG
         // 界面自动测试：每个测试都从「没看过」开始（正式安装包里没有这段）
         if ProcessInfo.processInfo.arguments.contains("-uiTestingResetPlayback") {
-            try? FileManager.default.removeItem(at: fileURL)
+            try? FileManager.default.removeItem(at: recordsURL)
+            try? FileManager.default.removeItem(at: talliesURL)
         }
         #endif
-        if let data = try? Data(contentsOf: fileURL),
-           let saved = try? JSONDecoder().decode([String: PlaybackRecord].self, from: data) {
-            records = saved
-        }
+        history = WatchHistory(records: Self.read(recordsURL) ?? [:], tallies: Self.read(talliesURL) ?? [:])
     }
 
     func resumePosition(for id: String) -> Double? {
-        records[id]?.position
-    }
-
-    func isUnwatched(_ id: String) -> Bool {
-        records[id] == nil
+        history.records[id]?.position
     }
 
     func progress(for id: String) -> Double? {
-        guard let record = records[id] else { return nil }
+        guard let record = history.records[id] else { return nil }
         return PlaybackProgress.fraction(position: record.position, duration: record.duration)
     }
 
-    /// 最后一次播放的时间（首页「最近播放」排序用）
+    /// 最后一次播放的时间（首页按「上次播放」排序用）
     func lastPlayed(for id: String) -> Date? {
-        records[id]?.lastPlayed
+        history.records[id]?.lastPlayed
+    }
+
+    /// 看过几次、一共看了多久（1.6）；`count` 是 0 就是「未看」
+    func tally(for id: String) -> WatchTally {
+        history.tally(for: id)
     }
 
     /// 视频删掉了：把它的观看记录也删掉
     func forget(_ ids: [String]) {
-        guard ids.contains(where: { records[$0] != nil }) else { return }
-        notifyChange()
-        for id in ids {
-            records.removeValue(forKey: id)
-        }
-        persist()
+        change { $0.forget(ids) }
     }
 
-    /// 保存当前位置；离结尾不到 1 秒算看完，下次从头播。
-    func save(id: String, position: Double, duration: Double) {
-        let stored = PlaybackProgress.positionToStore(position: position, duration: duration)
-        if let old = records[id], old.position == stored, old.duration == duration {
-            return
-        }
-        notifyChange()
-        records[id] = PlaybackRecord(position: stored, duration: duration, lastPlayed: Date())
-        persist()
+    /// 播放界面存进度和次数；离结尾不到 1 秒算看完，下次从头播。误点（打开不到 10 秒）什么都不存。
+    func save(id: String, position: Double, duration: Double, watch: inout WatchSession) {
+        var session = watch
+        change { $0.save(id: id, position: position, duration: duration, watch: &session, now: Date()) }
+        watch = session
+    }
+
+    /// 用户在「详细信息」里自己加减次数（1.6）
+    func setWatchCount(_ count: Int, for item: VideoItem) {
+        change { $0.setCount(count, id: item.id, duration: item.duration) }
+    }
+
+    /// 视频改了名、挪了地方：把旧编号的记录抄过来（1.6）
+    func copy(from old: String, to new: String) {
+        change { $0.copy(from: old, to: new) }
     }
 
     /// 播放界面出现时 true、消失时 false。消失时如果中间存过进度，通知首页一次。
@@ -91,21 +88,37 @@ final class PlaybackStore: ObservableObject {
         }
     }
 
-    private func notifyChange() {
+    /// 改记录都走这里：真的改了什么，才通知首页、写文件。
+    private func change(_ body: (inout WatchHistory) -> Bool) {
+        var next = history
+        guard body(&next) else { return }
         if holding {
             changedWhileHolding = true
         } else {
             objectWillChange.send()
         }
+        history = next
+        persist()
     }
 
     /// 在后台编码、写盘（按顺序一个一个写，后存的一定后写）。
     private func persist() {
-        let snapshot = records
-        let url = fileURL
+        let snapshot = history
+        let recordsURL = recordsURL
+        let talliesURL = talliesURL
         writeQueue.async {
-            guard let data = try? JSONEncoder().encode(snapshot) else { return }
-            try? data.write(to: url, options: .atomic)
+            Self.write(snapshot.records, to: recordsURL)
+            Self.write(snapshot.tallies, to: talliesURL)
         }
+    }
+
+    private static func read<Value: Decodable>(_ url: URL) -> Value? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(Value.self, from: data)
+    }
+
+    private nonisolated static func write<Value: Encodable>(_ value: Value, to url: URL) {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        try? data.write(to: url, options: .atomic)
     }
 }

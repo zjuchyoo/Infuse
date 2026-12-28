@@ -29,6 +29,7 @@ struct VideoDetailView: View {
                         row("位置", path)
                     }
                 }
+                watchSection
                 Section {
                     row("时长", item.duration > 0 ? TimeFormat.clock(item.duration) : "读不出来")
                     row("画面", resolutionText, id: "detail.resolution")
@@ -55,10 +56,13 @@ struct VideoDetailView: View {
                     }
                 }
                 Section {
-                    row(item.isPhoto ? "拍摄 / 存入时间" : "放进文件夹的时间", dateText(item.addedDate))
-                    row("上次播放", playback.lastPlayed(for: item.id).map(dateText) ?? "还没看过")
-                    if let position = playback.resumePosition(for: item.id) {
-                        row("看到", "\(TimeFormat.clock(position)) / \(TimeFormat.clock(item.duration))")
+                    if !item.isPhoto {
+                        row("放进文件夹的时间", dateText(item.addedDate))
+                    } else if let taken = item.takenDate {
+                        row("存进相册的时间", dateText(item.addedDate))
+                        row("拍摄时间", dateText(taken))
+                    } else {
+                        row("拍摄 / 存入时间", dateText(item.addedDate))
                     }
                 }
             }
@@ -77,6 +81,43 @@ struct VideoDetailView: View {
         }
         .preferredColorScheme(.dark)
         .tint(Palette.orange)
+    }
+
+    /// 1.6：看过几次（数错了自己加减）、一共看了多久、上次什么时候看、看到哪
+    private var watchSection: some View {
+        let tally = playback.tally(for: item.id)
+        return Section {
+            HStack(spacing: 12) {
+                Text("看过")
+                    .foregroundStyle(Palette.muted)
+                Spacer(minLength: 8)
+                Text("\(tally.count) 次")
+                    .monospacedDigit()
+                    .foregroundStyle(Palette.text)
+                    .accessibilityIdentifier("detail.watchCount")
+                Stepper(
+                    "看过几次",
+                    // 按住加减号会连着跳：每次都读最新的数，不用画这一行时的旧数
+                    value: Binding(
+                        get: { playback.tally(for: item.id).count },
+                        set: { playback.setWatchCount($0, for: item) }
+                    ),
+                    in: 0...WatchTally.maxCount
+                )
+                .labelsHidden()
+                .accessibilityIdentifier("detail.watchStepper")
+            }
+            .font(.system(size: 14))
+            if tally.seconds >= 1 {
+                row("一共看了", TimeFormat.spoken(tally.seconds))
+            }
+            row("上次播放", playback.lastPlayed(for: item.id).map(dateText) ?? "还没放过")
+            if let position = playback.resumePosition(for: item.id) {
+                row("看到", "\(TimeFormat.clock(position)) / \(TimeFormat.clock(item.duration))")
+            }
+        } footer: {
+            Text("数错了可以自己加减，减到 0 就变回「未看」。看了多久从 1.6 开始记。")
+        }
     }
 
     private var resolutionText: String {

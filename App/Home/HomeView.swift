@@ -168,7 +168,7 @@ struct HomeView: View {
             VideoCard(
                 item: item,
                 progress: playback.progress(for: item.id),
-                unwatched: playback.isUnwatched(item.id),
+                watchCount: playback.tally(for: item.id).count,
                 selected: chosen
             )
             .onTapGesture { toggle(item) }
@@ -185,7 +185,7 @@ struct HomeView: View {
                 VideoCard(
                     item: item,
                     progress: playback.progress(for: item.id),
-                    unwatched: playback.isUnwatched(item.id)
+                    watchCount: playback.tally(for: item.id).count
                 )
             }
             .buttonStyle(PressableCardStyle())
@@ -293,9 +293,17 @@ struct HomeView: View {
 
     private var sortMenu: some View {
         Menu {
-            Picker("排序", selection: $settings.sortOrder) {
-                ForEach(LibrarySortOrder.allCases, id: \.self) { order in
-                    Text(order.title).tag(order)
+            // 1.6：选中的那行打勾、写着现在是哪个方向，再点一次就反过来。
+            // 用开关而不是选择器：选择器里点已经选中的那行，收不到
+            ForEach(LibrarySortKey.allCases, id: \.self) { key in
+                Toggle(isOn: Binding(
+                    get: { settings.sortOrder.key == key },
+                    set: { _ in settings.chooseSort(key) }
+                )) {
+                    Text(key.title)
+                    if settings.sortOrder.key == key {
+                        Text(settings.sortOrder.hint)
+                    }
                 }
             }
         } label: {
@@ -303,7 +311,7 @@ struct HomeView: View {
                 Image(systemName: "arrow.up.arrow.down")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(Palette.orange)
-                Text(Self.sortChipTitle(settings.sortOrder))
+                Text(settings.sortOrder.title)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(Palette.text)
                 Image(systemName: "chevron.down")
@@ -319,18 +327,6 @@ struct HomeView: View {
         .accessibilityLabel("排序")
         .accessibilityValue(settings.sortOrder.title)
         .accessibilityIdentifier("home.sortMenu")
-    }
-
-    /// 排序小按钮上的短名字（菜单里还是完整名字）
-    private static func sortChipTitle(_ order: LibrarySortOrder) -> String {
-        switch order {
-        case .newest: return "最新添加"
-        case .oldest: return "最早添加"
-        case .name: return "按名称"
-        case .longest: return "时长最长"
-        case .largest: return "文件最大"
-        case .recentlyPlayed: return "最近播放"
-        }
     }
 
     private var moreMenu: some View {

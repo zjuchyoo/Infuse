@@ -53,9 +53,9 @@ gh workflow run ui-tests.yml --ref <分支>
 |---|---|
 | `project.yml` | XcodeGen 配置；Info.plist 的内容也在这里（`App/Info.plist` 是生成的，不提交） |
 | `App/InfuseApp.swift` | 入口；音频会话设为 `.playback`（静音模式下也有声音） |
-| `App/Home/` | 首页（`HomeView`：排序、「…」菜单、长按菜单、多选、添加文件夹、分享进来）、视频卡片（`VideoCard`、`ThumbnailView`）、`HomeSheets`（详细信息、已隐藏的视频、添加的文件夹） |
-| `App/Library/` | 视频来源：相册（`PhotoSource`）、Nyx 文件夹和添加的文件夹（`FolderSource`，书签存在 `AddedFolders`，Application Support/folders.json）、智能缩略图（`ThumbnailLoader`，缓存在 Caches/Thumbnails）、首页设置（`LibrarySettings`：排序、短片过滤、已隐藏）、详细信息（`VideoDetails`）、删除和分享进来（`VideoLibrary`） |
-| `App/Playback/` | 打开视频（`PlayerItemLoader`）、弹出播放界面、关掉后核对首页方向（`PlayerLauncher`、`HomeLayout`）、观看进度（`PlaybackStore`，存在 Application Support/playback.json） |
+| `App/Home/` | 首页（`HomeView`：排序、「…」菜单、长按菜单、多选、添加文件夹、分享进来）、视频卡片（`VideoCard`、`ThumbnailView`）、`HomeSheets`（详细信息、1.6 起能加减「看过几次」、已隐藏的视频、添加的文件夹） |
+| `App/Library/` | 视频来源：相册（`PhotoSource`）、Nyx 文件夹和添加的文件夹（`FolderSource`，书签存在 `AddedFolders`，Application Support/folders.json）、智能缩略图（`ThumbnailLoader`，缓存在 Caches/Thumbnails）、首页设置（`LibrarySettings`：排序、短片过滤、已隐藏）、改名和挪文件夹以后认亲（1.6 `KnownVideos`，存在 Application Support/known-videos.json）、详细信息（`VideoDetails`）、删除和分享进来（`VideoLibrary`） |
+| `App/Playback/` | 打开视频（`PlayerItemLoader`）、弹出播放界面、关掉后核对首页方向（`PlayerLauncher`、`HomeLayout`）、观看进度和看过几次（`PlaybackStore`，进度存在 Application Support/playback.json，**格式不能改**；次数单独存在 watch-counts.json，原因见 1.6） |
 | `App/Player/PlayerViewController.swift` | 播放界面（纯 UIKit）：手势、控制栏、续播、自动暂停、横竖屏、转圈、画中画（1.3，`PictureInPictureKeeper` 也在这个文件里） |
 | `App/Player/ScrubDriver.swift` | 拖动跳转：CADisplayLink（最高 120Hz）每帧问 Core 的 `ScrubCore` 要不要跳；跳转没完成时只追最新目标（QA1820） |
 | `App/Player/ScrubFrameCache.swift` | 拖动用的「提前备好的画面」里和系统、界面打交道的事（1.5 起只剩这些）：什么时候能备、内存紧张、发烫、小窗、切到后台、调亮、从播放器抄画面、每半秒看一眼播放掉没掉帧 |
@@ -69,7 +69,7 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/Player/BrightnessController.swift`、`BoostRenderer.swift` | 亮度 0～200%：屏幕亮度 + 画面增亮（`AVVideoComposition` + `CIColorCubeWithColorSpace`，颜色表由 Core 生成） |
 | `App/Player/Views/` | 进度条（`SeekBar`，含精调）、拖动提示（`ScrubHUDView`）、亮度条、双击提示、控制栏、小胶囊 |
 | `App/Resources/Assets.xcassets` | 图标（1.1.3 起是「Nyx」斜体字标，源文件 `tools/icon/nyx-icon.svg`，做法写在文件开头；用户签名时会换成自己的图）、强调色、启动背景色 |
-| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`FrameCache`（前后 60 秒那套画面的目录、播放时的节奏、跟不跟得上、每张压多大）、`ScrubPlanner`（1.5：先备哪里、用多大力气、内存满了扔哪些）、`ScrubOverview`（1.5：整部片子那套）、`ScrubStats`（「显示滑动数据」）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting`、`Library`（排序、短片过滤、重名、缩略图缓存名）、`Thumbnails`（挑封面：候选时间点和打分） |
+| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`FrameCache`（前后 60 秒那套画面的目录、播放时的节奏、跟不跟得上、每张压多大）、`ScrubPlanner`（1.5：先备哪里、用多大力气、内存满了扔哪些）、`ScrubOverview`（1.5：整部片子那套）、`ScrubStats`（「显示滑动数据」）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting`、`Library`（排序、短片过滤、重名、缩略图缓存名）、`Thumbnails`（挑封面：候选时间点和打分）、`WatchCount`（1.6：怎么算看过一次）、`WatchHistory`（1.6：全部观看记录怎么改）、`VideoIdentity`（1.6：靠大小和时长认出改了名的） |
 | `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条（`PlayerUITests`）；画中画（`PipUITests`，只能在 iPad 模拟器上跑，iPhone 上跳过）；首页长按菜单、隐藏/恢复、排序、多选、短片过滤（`HomeUITests`）。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
 | `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；`scrub-lab/`（1.4 底层试验：小程序 `main.swift`、16 段各种毛病的短片、给命令加时限的 `with-limit.sh`）；`screens-from-log.py`（把界面测试日志里的截图还原出来）；`watch-hang.sh`（测试卡住时记下停在哪）、`no-screen-recording.py`（关掉测试录屏）；1.1.2 的拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上；`scrub-sim/`（左右滑的模拟：按真机量到的快慢在电脑上比几种改法，`tools/scrub-sim/run.sh`） |
 | `release-notes/` | 每个版本的中文更新说明（发布 Release 时用） |
@@ -285,6 +285,22 @@ gh workflow run ui-tests.yml --ref <分支>
      关掉录屏、等电脑闲下来以后，五台机器同时轮流比（runs 51203005831、51203015514、51203024372、51203032974、51203041855）：两版各 90 次，全过，一次没卡（平均 31 和 30 秒一项，录屏时是 68 和 49 秒）。
      所以卡住的是被录屏拖垮的模拟器，不是 Nyx；以前几版记录里 `testLongPressMenuAndDetails` 超时多半也是这个。
      **发布** run 51212196238（编译号 24，提交 9322557），从发布页下载回来核对过：包名 `dev.local.infuse`、版本 1.4、显示名 Nyx、iPhone 和 iPad 通用、iOS 17 起、后台音频、没签名、没混进测试开关、没有网址。
+- 1.6（看过几次、排序、改名不丢记录，只给 iPhone 自签版，2026-12-29）：用户要「反映我对每一个视频的熟悉程度」的计数，列入排序；看过方案和示意图。播放、拖动那套（`ScrubDriver`、`ScrubCore`、备画面）一行没动。
+  1. **怎么算一次**（Core `WatchCount.swift`，规则和理由写在注释里）：`WatchSession` 从打开到关掉一直记三个秒数：`back`（放的是以前看到过的部分）、`fresh`（没看到过的部分）、`drag`（手指拖了几秒），和放到过的最远处 `top`。
+     看够 = 三个加起来 ≥ `min(60, 时长/2)`。加 1 的条件 = 看够，并且（以前 0 次，或 `back ≥ fresh`，或从头一路看下来而且 `back` ≥ 整部的四分之一）。每个视频记着「看到过哪里」`mark`，下次用它分 `back` / `fresh`。
+     不到 `min(10, 看够要的秒数)` 当误点，进度、次数、上次播放都不存；放到片尾的不算误点（不然停在最后几秒的视频每次打开都从那儿接着放、几秒放完，永远回不到开头）。没看够、以前也没看过的不动 `mark`，下次还当第一次。
+     整部放完又从头放（起点在前 10 秒、或短片的前四分之一）算新的一轮，所以 15 秒的短片连放 3 遍是 3 次。
+     方案里原来的规则是「`mark` 每次都往前推、重看的比新看的多就加 1」，用 36 种看法模拟（该记几次是我定的）错 8 种，主要是挑着看轮着来的会漏记；现在的错 3 种，就是跟用户说过会多记 1 次的那三种，测试 `testKnownOvercounts` 记着，改规则时别让它们变多。
+     别家的规则在头 13 种情形里：放到 90% 才算（Kodi）错 4，放满一半或 4 分钟（Last.fm）错 7，每次打开满 1 分钟就算错 4。
+  2. **每次存都从头算一遍**（`apply(to:)` 只补「上次存了以后又多出来的」）：App 半路被系统关掉，次数也是对的；小窗播放时用户在详细信息里改了次数，也不会被盖掉。
+  3. **次数单独一个文件** `watch-counts.json`，`playback.json` 和 1.5 一字不差：1.5 不认识次数，写在一起的话退回 1.5 一存进度就把次数全抹了。没有次数的旧记录打开时一次转好（看到过 1 分钟以后的算 1 次）：一开始写成「读的时候临时推算」，进度一更新推算结果就跟着变，重看会少记一次，测试抓出来的。
+  4. **改名认亲**（`KnownVideos` + Core `MovedVideos`）：视频的编号就是它放在哪、叫什么。记住上次清单里每个视频的字节数和时长，刷新时少了几个、又多了几个一样大一样长的，就把观看记录、自选封面、不再显示**抄**给新编号（旧的留着，文件夹可能只是暂时连不上）。在交给首页之前做，不会闪一下「未看」。
+     在 Linux 上用替身编过这几个文件，照「改名 → 重开 → 又挪走 → 过几次刷新才回来 → 又复制一份」跑过一遍，都对。
+  5. **排序**：13 种（旧的 `rawValue` 没动，1.5 的设置直接能用），菜单只列 7 行（`LibrarySortKey`），点已经选中的那行反过来（`choosing(_:)`）。菜单用一排 `Toggle`，因为 `Picker` 里点已经选中的那行收不到。`随机` 按种子洗，种子存着，刷新、重开都不变。
+     相册视频的「添加时间」改用 `PHAsset.addedDate`（**iOS 26 才有**，更旧的系统还是拍摄日期）；没有名字的相册视频仍用拍摄日期当标题。
+  6. 测试：Core `WatchCountTests`（35 种看法、误点、快进、旧记录、改名）、`LibraryTests`。界面测试 `WatchCountUITests`：放着看 App 半路被关也记得住、拖着看、按次数排、详细信息里加减、改名不丢。
+     等不起 1 分钟：启动参数 `-uiTestingQuickCount` 缩短成看满 4 秒、不到 1 秒当误点；`-uiTestingRenameVideos` 打开 App 时给 Nyx 文件夹里的视频改名（都只在 Debug 里有）。探针 `watched=` 是这次打开看了几秒。
+  7. 考虑过没做：按次数加权的「熟悉度」分数（看不懂为什么是这个数）、清晰度和码率排序（没人天天按这个找片）、每次加 1 的日期（用不上）、备份 / 恢复（证书暂时不换，见 HANDOFF）。
 - 1.5（播放时滑动更顺，整条进度条也顺，2026-12-25 发布，run 51798200493，编译号 26）：1.4 的反馈见下一条，方案用户看过说「可以，开工吧」。只改 iOS。
   1. **两套画面**，一共最多 260 MB（8GB 以上内存的手机：前后 60 秒 200 MB、整部片子 60 MB；`PicturePacker.Recipe.forThisDevice`）：
      - 当前位置前后各 60 秒，每一帧都有（`ScrubFrameIndex`）：左右滑用；

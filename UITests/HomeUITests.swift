@@ -50,20 +50,27 @@ final class HomeUITests: XCTestCase {
         ui.waitForCount(AppDriver.landscapeVideo, before, "「全部恢复」之后卡片应该回来")
     }
 
+    /// 按时长排，长的在前；1.6 起在菜单里再点一次「时长」就反过来。
     @MainActor
-    func testSortByDurationPutsLongestFirst() throws {
+    func testSortByDurationAndReverse() throws {
         let ui = AppDriver(test: self)
         ui.waitForCard(AppDriver.portraitVideo)
-        ui.app.buttons["home.sortMenu"].tap()
-        let option = ui.app.buttons["时长（长的在前）"]
-        XCTAssertTrue(option.waitForExistence(timeout: 10), "排序菜单里应该有「时长」")
-        option.tap()
+        ui.chooseSort("时长")
+        waitForFirstCard(AppDriver.landscapeVideo, ui, "按时长排，长一点的横屏视频应该在最前面")
+        XCTAssertEqual(ui.app.buttons["home.sortMenu"].value as? String, "时长最长")
+        ui.chooseSort("时长", screenshot: "排序菜单（时长选中）")
+        waitForFirstCard(AppDriver.portraitVideo, ui, "再点一次「时长」应该反过来，短一点的竖屏视频在最前面")
+        XCTAssertEqual(ui.app.buttons["home.sortMenu"].value as? String, "时长最短")
+    }
+
+    @MainActor
+    private func waitForFirstCard(_ identifier: String, _ ui: AppDriver, _ message: String) {
         let first = ui.allCards().element(boundBy: 0)
-        let deadline = Date().addingTimeInterval(5)
-        while first.identifier != AppDriver.landscapeVideo && Date() < deadline {
+        let deadline = Date().addingTimeInterval(8)
+        while first.identifier != identifier && Date() < deadline {
             Thread.sleep(forTimeInterval: 0.2)
         }
-        XCTAssertEqual(first.identifier, AppDriver.landscapeVideo, "按时长排，长一点的横屏视频应该在最前面")
+        XCTAssertEqual(first.identifier, identifier, message)
     }
 
     @MainActor
@@ -129,6 +136,26 @@ extension AppDriver {
             }
         }
         return card
+    }
+
+    /// 在排序菜单里点一行。已经选中的那行还带着「长的在前，再点一次反过来」的小字。
+    func chooseSort(_ title: String, screenshot name: String? = nil) {
+        app.buttons["home.sortMenu"].tap()
+        // 菜单里的开关，在界面结构里不一定算按钮
+        let option = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR (label BEGINSWITH %@ AND label CONTAINS '再点一次')", title, title
+        )).firstMatch
+        if !option.waitForExistence(timeout: 10) {
+            screenshot("排序菜单", intoLog: true)
+            print("首页界面结构（排序菜单里找不到 \(title)）：\n\(app.debugDescription)")
+            XCTFail("排序菜单里应该有「\(title)」")
+        }
+        if let name {
+            Thread.sleep(forTimeInterval: 0.6)
+            screenshot(name, intoLog: true)
+        }
+        option.tap()
+        _ = option.waitForNonExistence(timeout: 5)
     }
 
     func longPressMenu(on identifier: String, choose title: String) {

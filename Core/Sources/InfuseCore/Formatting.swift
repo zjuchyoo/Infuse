@@ -19,6 +19,17 @@ enum TimeFormat {
         (seconds < 0 ? "-" : "+") + clock(abs(seconds))
     }
 
+    /// 一共看了多久（1.6）：35 秒、41 分钟、1 小时 12 分钟。
+    static func spoken(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "0 秒" }
+        let total = Int(seconds)
+        if total < 60 { return "\(total) 秒" }
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        if hours == 0 { return "\(minutes) 分钟" }
+        return minutes == 0 ? "\(hours) 小时" : "\(hours) 小时 \(minutes) 分钟"
+    }
+
     private static func twoDigits(_ value: Int) -> String {
         value < 10 ? "0\(value)" : "\(value)"
     }

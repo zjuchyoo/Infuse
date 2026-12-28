@@ -39,9 +39,84 @@ final class LibraryTests: XCTestCase {
             LibraryEntry(id: "y", title: "x", duration: 10, size: 1, added: day(1), lastPlayed: nil),
             LibraryEntry(id: "x", title: "x", duration: 10, size: 1, added: day(1), lastPlayed: nil),
         ]
-        for order in LibrarySortOrder.allCases {
+        for order in LibrarySortOrder.allCases where order != .random {
             XCTAssertEqual(ids(LibraryArrange.sort(same, by: order)), ["x", "y"], "\(order)")
         }
+    }
+
+    // MARK: - 1.6：每种都能反过来，加了看过次数和随机
+
+    func testReversedOrders() {
+        XCTAssertEqual(ids(LibraryArrange.sort(sample, by: .name)), ids(LibraryArrange.sort(sample, by: .nameReversed)).reversed())
+        // 时长读不出来的（d），正着反着都在最后
+        XCTAssertEqual(ids(LibraryArrange.sort(sample, by: .shortest)), ["c", "a", "b", "d"])
+        XCTAssertEqual(ids(LibraryArrange.sort(sample, by: .smallest)), ["c", "b", "a", "d"])
+        var unknownSize = sample
+        unknownSize[2].size = 0
+        XCTAssertEqual(ids(LibraryArrange.sort(unknownSize, by: .smallest)), ["b", "a", "d", "c"])
+        XCTAssertEqual(ids(LibraryArrange.sort(unknownSize, by: .largest)), ["d", "a", "b", "c"])
+        // 「最久没看」：没播过的不算最久，还是排最后
+        XCTAssertEqual(ids(LibraryArrange.sort(sample, by: .leastRecentlyPlayed)), ["a", "c", "b", "d"])
+    }
+
+    func testWatchCountOrder() {
+        func entry(_ id: String, _ count: Int, added: Double, played: Double?) -> LibraryEntry {
+            LibraryEntry(id: id, title: id, duration: 60, size: 1, added: day(added), lastPlayed: played.map(day), watchCount: count)
+        }
+        let videos = [
+            entry("两次·很久前", 2, added: 1, played: 10),
+            entry("没看·旧", 0, added: 2, played: nil),
+            entry("五次", 5, added: 3, played: 11),
+            entry("两次·刚看", 2, added: 4, played: 20),
+            entry("没看·新", 0, added: 9, played: nil),
+            // 放了十几秒没算上的：也是「未看」，按添加时间，不按播放时间
+            entry("没看·放过一下", 0, added: 5, played: 30),
+            // 自己加的次数、没在 Nyx 里放过
+            entry("两次·自己加的", 2, added: 8, played: nil),
+        ]
+        XCTAssertEqual(ids(LibraryArrange.sort(videos, by: .mostWatched)), [
+            "五次", "两次·刚看", "两次·很久前", "两次·自己加的", "没看·新", "没看·放过一下", "没看·旧",
+        ])
+        XCTAssertEqual(ids(LibraryArrange.sort(videos, by: .leastWatched)), [
+            "没看·新", "没看·放过一下", "没看·旧", "两次·很久前", "两次·刚看", "两次·自己加的", "五次",
+        ])
+    }
+
+    func testShuffleIsStableUntilReshuffled() {
+        let videos = (1...60).map {
+            LibraryEntry(id: "file:第\($0)集.mp4", title: "第\($0)集", duration: 60, size: 1, added: day(Double($0)), lastPlayed: nil)
+        }
+        let first = ids(LibraryArrange.sort(videos, by: .random, shuffleSeed: 7))
+        XCTAssertEqual(Set(first).count, 60)
+        XCTAssertEqual(ids(LibraryArrange.sort(videos.reversed(), by: .random, shuffleSeed: 7)), first, "刷新以后顺序不变")
+        XCTAssertNotEqual(ids(LibraryArrange.sort(videos, by: .random, shuffleSeed: 8)), first, "再洗一次就变了")
+        // 删掉一个，别的顺序不动
+        let fewer = videos.filter { $0.id != first[10] }
+        XCTAssertEqual(ids(LibraryArrange.sort(fewer, by: .random, shuffleSeed: 7)), first.filter { $0 != first[10] })
+        // 真的打散了：本来挨着的两集，洗完平均隔得很远（完全随机是 20 左右）
+        for seed in 1...20 {
+            let order = ids(LibraryArrange.sort(videos, by: .random, shuffleSeed: seed))
+            let place = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
+            let gaps = (1..<60).map { abs(place["file:第\($0)集.mp4"]! - place["file:第\($0 + 1)集.mp4"]!) }
+            let average = Double(gaps.reduce(0, +)) / Double(gaps.count)
+            XCTAssertTrue((13...27).contains(average), "第 \(seed) 种洗法没打散：平均隔 \(average)")
+        }
+    }
+
+    func testTappingTheMenu() {
+        XCTAssertEqual(LibrarySortKey.allCases.count, 7)
+        // 每种排法都在菜单里，而且只在一行里
+        XCTAssertEqual(LibrarySortKey.allCases.flatMap(\.orders).map(\.rawValue).sorted(), LibrarySortOrder.allCases.map(\.rawValue).sorted())
+        for key in LibrarySortKey.allCases {
+            for order in key.orders { XCTAssertEqual(order.key, key) }
+        }
+        // 点别的换过去，点已经选中的反过来，再点回来
+        XCTAssertEqual(LibrarySortOrder.newest.choosing(.watchCount), .mostWatched)
+        XCTAssertEqual(LibrarySortOrder.mostWatched.choosing(.watchCount), .leastWatched)
+        XCTAssertEqual(LibrarySortOrder.leastWatched.choosing(.watchCount), .mostWatched)
+        XCTAssertEqual(LibrarySortOrder.oldest.choosing(.duration), .longest)
+        XCTAssertEqual(LibrarySortOrder.random.choosing(.random), .random)
+        XCTAssertEqual(Set(LibrarySortOrder.allCases.map(\.title)).count, LibrarySortOrder.allCases.count)
     }
 
     func testShortClipFilter() {
@@ -70,7 +145,10 @@ final class LibraryTests: XCTestCase {
 
     func testSettingsValuesStayStable() {
         // 存在设置里的值，改了会让用户的选择丢掉
-        XCTAssertEqual(LibrarySortOrder.recentlyPlayed.rawValue, "recentlyPlayed")
+        // 1.2 起就有的六种一个字都不能变；后面是 1.6 加的
+        let saved = ["newest", "oldest", "name", "longest", "largest", "recentlyPlayed",
+                     "nameReversed", "shortest", "smallest", "leastRecentlyPlayed", "mostWatched", "leastWatched", "random"]
+        XCTAssertEqual(Set(LibrarySortOrder.allCases.map(\.rawValue)), Set(saved))
         XCTAssertEqual(ShortClipFilter.under60.rawValue, 60)
     }
 
