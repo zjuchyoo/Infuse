@@ -442,7 +442,7 @@ gh workflow run ui-tests.yml --ref <分支>
      - 首页和确认框 11 项全过（run 52372563074）：长按菜单、隐藏和恢复、排序、多选、短片过滤、竖拍封面不挡点击、两处删除前的确认、选文件夹、「添加文件夹」整条路、「显示滑动数据」开关；
      - 播放器 8 项过、2 项跳过（只在 iPhone 上测的）（run 52353532626），左右滑 9 项过（run 52353510034），选封面 4 项和画中画 3 项过（run 52353496554）。这几轮之后 App 只改了首页；
      - 新系统上没有变坏：iPhone 播放器 21 项（run 52353840563），首页、确认框、选封面、回首页（runs 52353854307、52370657462）；iPad 首页和确认框（run 52370628207，还在跑）。
-     - 从「文件」分享视频给 Nyx（`testVideoSharedFromFilesOpens`）是发布以后补的：分享的那一排里有 Nyx，点了以后的部分还在测（run 52379173286）。
+     - 从「文件」分享视频给 Nyx（`testVideoSharedFromFilesOpens`）是发布以后补测的，也过了（run 52379173286）：切到 Nyx 直接打开，存进 Nyx 文件夹。分享那一排 App 叫什么，系统对测试程序保密（全是 `XCElementSnapshotPrivilegedValuePlaceholder`），所以测试按图标的颜色认 Nyx。
      - 没测到的：真机；巨魔装的 App 在「文件」里有没有自己的文件夹。
   8. **发布** run 52377912617（编译号 31，提交 390d76d），tag `v1.5-trollstore`，不占「最新版本」的位置（还是 v1.5）。出包时对照过 1395 个系统函数，16.1 上都有。
      从发布页下载回来核对过（`tools/check-package.py`）：包名 `dev.local.infuse`、版本 1.5、显示名 Nyx、标着巨魔版、最低 iOS 16.0、iPhone 和 iPad 通用、后台音频、权限清单里没有 `get-task-allow`。
