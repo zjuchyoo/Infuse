@@ -482,7 +482,13 @@ final class AppDriver {
     /// 竖屏测试视频多长（秒，见 tools/make-test-videos.swift）。
     static let portraitSeconds = 170.0
 
-    let app = XCUIApplication()
+    /// 平时由 Xcode 打开测试程序，会告诉它测哪个 App、替它收截图。旧系统的模拟器上是直接打开的
+    /// （tools/ui-tests-directly.sh），没有测试配置：测谁要写明，截图自己存到 NYX_SHOTS 指的文件夹里。
+    private static let startedByXcode = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    private static let shotsFolder = ProcessInfo.processInfo.environment["NYX_SHOTS"]
+    private static var shotsTaken = 0
+
+    let app = AppDriver.startedByXcode ? XCUIApplication() : XCUIApplication(bundleIdentifier: "dev.local.infuse")
     private let test: XCTestCase
     private let startPaused: Bool
 
@@ -684,6 +690,11 @@ final class AppDriver {
         attachment.name = name
         attachment.lifetime = .keepAlways
         test.add(attachment)
+        if let folder = Self.shotsFolder {
+            Self.shotsTaken += 1
+            let file = String(format: "%02ld %@.png", Self.shotsTaken, name.replacingOccurrences(of: "/", with: "-"))
+            try? shot.pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent(file))
+        }
         guard intoLog else { return }
         let size = shot.image.size
         let scale = longSide / max(size.width, size.height)

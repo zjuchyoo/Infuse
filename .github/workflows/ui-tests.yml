@@ -258,6 +258,7 @@ jobs:
           ONLY_TESTS: ${{ inputs.only }}
           REPEAT: ${{ inputs.repeat }}
           LOAD: ${{ inputs.load }}
+          OS: ${{ inputs.os }}
         run: |
           set -o pipefail
           mkdir -p "$RESULTS"
@@ -269,6 +270,11 @@ jobs:
           tools/watch-hang.sh "$RESULTS/xcodebuild-test.log" &
           WATCH=$!
           trap 'pkill -P $WATCH || true; kill $WATCH 2>/dev/null || true; stop_busy_and_watch' EXIT
+          # 旧系统上 xcodebuild 连不上测试程序，直接打开它（原因写在脚本里）
+          if [ -n "$OS" ]; then
+            tools/ui-tests-directly.sh build/Build/Products/Debug-iphonesimulator "$RESULTS" $ONLY_TESTS
+            exit
+          fi
           # 每个测试最多 5 分钟，卡住的那个会失败，不会拖垮整轮。
           # 边跑边打出每个测试的开始、结束和失败原因（xcbeautify 要整组跑完才打印，卡住时什么都看不到）。
           # 云端模拟器偶尔起不来测试（「Timed out while loading Accessibility」），这种情况重来一次。
