@@ -113,16 +113,10 @@ struct HomeView: View {
         } message: {
             Text(notice?.message ?? "")
         }
-        .confirmationDialog(deleteTitle, isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                let targets = deleteTargets
-                Task { await delete(targets) }
-            }
-            .accessibilityIdentifier("home.confirmDelete")
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text(deleteMessage)
-        }
+        .modifier(DeleteQuestion(title: deleteTitle, message: deleteMessage, isPresented: $showDeleteConfirm) {
+            let targets = deleteTargets
+            Task { await delete(targets) }
+        })
         .sheet(item: $detailItem) { item in
             VideoDetailView(item: item)
         }
@@ -745,6 +739,32 @@ struct HomeView: View {
         if let url = URL(string: UIApplication.openSettingsURLString) {
             UIApplication.shared.open(url)
         }
+    }
+}
+
+/// 删除前问一句。iPhone 上从屏幕底下弹出来，iPad 上用屏幕中间的提示框。
+///
+/// iPad 上「从底下弹出来」会变成一个气泡，要挂在某个东西旁边；挂在整个首页上时，iPadOS 16 找不到地方画：
+/// 什么都看不见，还蒙着一层透明的东西，把下一次点击吃掉，看着像点了「删除」没反应。
+private struct DeleteQuestion: ViewModifier {
+    let title: String
+    let message: String
+    @Binding var isPresented: Bool
+    let delete: () -> Void
+
+    func body(content: Content) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            content.alert(title, isPresented: $isPresented) { buttons } message: { Text(message) }
+        } else {
+            content.confirmationDialog(title, isPresented: $isPresented, titleVisibility: .visible) { buttons } message: { Text(message) }
+        }
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        Button("删除", role: .destructive, action: delete)
+            .accessibilityIdentifier("home.confirmDelete")
+        Button("取消", role: .cancel) {}
     }
 }
 

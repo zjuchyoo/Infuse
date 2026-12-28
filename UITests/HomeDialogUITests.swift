@@ -24,13 +24,7 @@ final class HomeDialogUITests: XCTestCase {
 
         ui.longPressMenu(on: AppDriver.landscapeVideo, choose: "删除")
         XCTAssertTrue(ui.app.buttons["重选缩略图"].waitForNonExistence(timeout: 10), "长按菜单应该收起来")
-        let confirm = ui.app.buttons.matching(NSPredicate(format: "identifier == 'home.confirmDelete' OR label == '删除'")).firstMatch
-        if !confirm.waitForExistence(timeout: 10) {
-            ui.screenshot("点了删除之后")
-            XCTFail("点「删除」应该先问一句")
-        }
-        Thread.sleep(forTimeInterval: 0.6)
-        ui.screenshot("删除前的确认")
+        let confirm = ui.waitForDeleteQuestion()
         XCTAssertEqual(ui.cardCount(AppDriver.landscapeVideo), before, "还没确认，不应该删")
         confirm.tap()
 
@@ -47,6 +41,27 @@ final class HomeDialogUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.3)
         }
         ui.waitForCount(AppDriver.landscapeVideo, before - 1, "确认删除之后应该少一张卡片")
+    }
+
+    /// 多选以后点底下的「删除」，也要先问一句；不确认就什么都不删，还在多选。
+    @MainActor
+    func testDeleteSelectedAsksFirst() throws {
+        let ui = AppDriver(test: self)
+        ui.waitForCard(AppDriver.landscapeVideo)
+        ui.longPressMenu(on: AppDriver.landscapeVideo, choose: "多选")
+        ui.waitForSelectionCount(1)
+        ui.app.buttons["home.deleteSelected"].tap()
+        let confirm = ui.waitForDeleteQuestion()
+        // 新系统的 iPhone 上没有「取消」，点旁边就是取消
+        let cancel = ui.app.buttons["取消"]
+        if cancel.exists {
+            cancel.tap()
+        } else {
+            ui.app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap()
+        }
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 10), "取消以后，问的那句应该收起来")
+        ui.waitForSelectionCount(1)
+        XCTAssertTrue(ui.app.buttons.matching(identifier: AppDriver.landscapeVideo).firstMatch.exists, "没确认，不应该删")
     }
 
     /// 选文件夹的页面往下一划关掉以后，再点「添加文件夹」还能打开。
@@ -78,6 +93,20 @@ final class HomeDialogUITests: XCTestCase {
 }
 
 private extension AppDriver {
+    /// 删除前问的那句话里的「删除」。没问就算没过。
+    func waitForDeleteQuestion() -> XCUIElement {
+        let confirm = app.buttons.matching(NSPredicate(
+            format: "identifier == 'home.confirmDelete' OR (label == '删除' AND identifier != 'home.deleteSelected')"
+        )).firstMatch
+        if !confirm.waitForExistence(timeout: 10) {
+            screenshot("点了删除之后")
+            XCTFail("点「删除」应该先问一句")
+        }
+        Thread.sleep(forTimeInterval: 0.6)
+        screenshot("删除前的确认")
+        return confirm
+    }
+
     func chooseAddFolder() {
         app.buttons["home.moreMenu"].tap()
         let entry = app.buttons["添加文件夹"]
