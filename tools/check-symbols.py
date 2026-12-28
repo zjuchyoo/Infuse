@@ -4,7 +4,7 @@
     python3 tools/check-symbols.py <最低系统版本，比如 16.0>
 
 图标是按名字写的，名字太新编译器不会报错，在旧系统上就是一片空白。
-只在新系统上用的（同一行或前两行有 #available）不算。
+只在新系统上用的（同一行或前两行有 #available，写的版本够新）不算。
 """
 import pathlib
 import plistlib
@@ -33,7 +33,9 @@ for path in sorted(pathlib.Path(__file__).resolve().parent.parent.joinpath("App"
             if name not in since:
                 continue
             used[name] = since[name]
-            if number(since[name]) > lowest and not any("#available" in near for near in lines[max(index - 2, 0):index + 1]):
+            near = "\n".join(lines[max(index - 2, 0):index + 1])
+            guarded = [number(version) for version in re.findall(r"#available\(iOS ([\d.]+)", near)]
+            if number(since[name]) > max([lowest, *guarded]):
                 bad.append(f"{path.name}:{index + 1}  {name}（iOS {since[name]} 才有）")
 
 print("、".join(f"{name}（{version}）" for name, version in sorted(used.items())))

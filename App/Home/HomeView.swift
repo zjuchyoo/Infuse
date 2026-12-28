@@ -759,9 +759,9 @@ private struct NoticeCard: View {
     let actionTitle: String
     let action: () -> Void
 
-    /// 「照片带感叹号」iOS 17 才有，旧系统用感叹号
+    /// 「照片带感叹号」iOS 18 才有，旧系统用感叹号
     private var icon: String {
-        if #available(iOS 17.0, *) { return "photo.badge.exclamationmark" }
+        if #available(iOS 18.0, *) { return "photo.badge.exclamationmark" }
         return "exclamationmark.triangle"
     }
 
