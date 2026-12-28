@@ -50,3 +50,62 @@ enum PlayerScreen {
     /// 播放界面要消失了（关掉或收成小窗）
     nonisolated static let didHide = Notification.Name("dev.local.infuse.playerDidHide")
 }
+
+/// 1.4：退出播放界面以后，核对首页是不是按现在的方向排的版。
+///
+/// 播放界面盖着的时候首页不在屏幕上，系统转屏不通知它，退出时才按新的尺寸放回来。机器正忙时偶尔会漏掉，
+/// 首页就一直按转之前的方向排版（竖着的屏幕上摆着横排的首页）。排得对的时候，这里什么也不做。
+@MainActor
+enum HomeLayout {
+    /// 首页最近一次是横着排的还是竖着排的（首页自己报告）
+    static var isLandscape: Bool?
+
+    /// 刚开始退出、退出动画放完、再过一会儿，各核对一次。
+    static func checkSoon(in window: UIWindow?) {
+        guard UIDevice.current.userInterfaceIdiom != .pad else { return }
+        for delay in [0, 0.3, 1] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak window] in check(in: window) }
+        }
+    }
+
+    private static func check(in window: UIWindow?) {
+        guard let window, let home = window.rootViewController?.viewIfLoaded, home.window === window,
+              let isLandscape, isLandscape != (window.bounds.width > window.bounds.height)
+        else { return }
+        mark("stale", home, window)
+        UIView.performWithoutAnimation {
+            // 从外到里，每一层都要铺满窗口
+            var layers: [UIView] = []
+            var layer: UIView? = home
+            while let current = layer, current !== window {
+                layers.append(current)
+                layer = current.superview
+            }
+            for view in layers.reversed() where view.bounds.size != window.bounds.size {
+                view.frame = CGRect(origin: .zero, size: window.bounds.size)
+            }
+            home.setNeedsLayout()
+            home.layoutIfNeeded()
+            // 尺寸对了，SwiftUI 里面可能还记着转之前的：高度少一点点再还原，让它重新量一遍
+            let frame = home.frame
+            home.frame.size.height -= 1
+            home.layoutIfNeeded()
+            home.frame = frame
+            home.layoutIfNeeded()
+        }
+        DispatchQueue.main.async { mark("fixed", home, window) }
+    }
+
+    /// 界面测试的方向记录里写下每一层的尺寸（从首页到窗口）、首页自己量到的方向。
+    private static func mark(_ event: String, _ home: UIView, _ window: UIWindow) {
+        #if DEBUG
+        var sizes: [String] = []
+        var layer: UIView? = home
+        while let current = layer {
+            sizes.append("\(Int(current.bounds.width))x\(Int(current.bounds.height))")
+            layer = current === window ? nil : current.superview
+        }
+        OrientationLog.shared.mark("\(event)[\(sizes.joined(separator: "<"))|\(isLandscape == true ? "landscape" : "portrait")]")
+        #endif
+    }
+}

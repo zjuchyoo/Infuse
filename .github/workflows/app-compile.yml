@@ -1,0 +1,51 @@
+# 编译检查：App 和界面测试的代码编不编得过（模拟器、Debug，和界面测试用的一样）。
+# 直接叫编译器，不生成工程、不开模拟器，两三分钟出结果，出错的原因原样印在日志里。
+# 改了代码推到 claude/ 开头的分支会自动跑；过了再跑界面测试（那边光编译加开模拟器就要十分钟）。
+name: 编译检查
+
+on:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "App/**"
+      - "Core/Sources/**"
+      - "UITests/**"
+      - ".github/workflows/app-compile.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-compile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    name: 编译检查
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 编译
+        run: |
+          xcrun swiftc --version
+          SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          PLATFORM=$(xcrun --sdk iphonesimulator --show-sdk-platform-path)
+          FLAGS=(-sdk "$SDK" -target x86_64-apple-ios17.0-simulator -swift-version 5 -strict-concurrency=minimal -suppress-warnings)
+          mkdir -p "$RUNNER_TEMP/app" "$RUNNER_TEMP/tests"
+          find "$GITHUB_WORKSPACE/App" "$GITHUB_WORKSPACE/Core/Sources/InfuseCore" -name '*.swift' > "$RUNNER_TEMP/app.txt"
+          find "$GITHUB_WORKSPACE/UITests" -name '*.swift' > "$RUNNER_TEMP/tests.txt"
+          echo "$GITHUB_WORKSPACE/Core/Sources/InfuseCore/Brightness.swift" >> "$RUNNER_TEMP/tests.txt"
+          (cd "$RUNNER_TEMP/app" && xcrun swiftc "${FLAGS[@]}" -module-name Infuse -parse-as-library \
+            -Onone -g -DDEBUG -enable-testing -enable-batch-mode -j 3 -c @"$RUNNER_TEMP/app.txt") > "$RUNNER_TEMP/app.log" 2>&1 & APP=$!
+          (cd "$RUNNER_TEMP/tests" && xcrun swiftc "${FLAGS[@]}" -module-name InfuseUITests -parse-as-library -typecheck \
+            -F "$PLATFORM/Developer/Library/Frameworks" -I "$PLATFORM/Developer/usr/lib" @"$RUNNER_TEMP/tests.txt") > "$RUNNER_TEMP/tests.log" 2>&1 & TESTS=$!
+          status=0
+          wait $APP || { status=1; echo "App 编译不过："; }
+          cut -c1-900 "$RUNNER_TEMP/app.log" | tail -150
+          wait $TESTS || { status=1; echo "界面测试编译不过："; }
+          cut -c1-900 "$RUNNER_TEMP/tests.log" | tail -80
+          [ $status -eq 0 ] && echo "都编译过了"
+          exit $status

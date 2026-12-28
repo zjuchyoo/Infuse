@@ -4,7 +4,7 @@ import UIKit
 /// 界面自动测试：在云端 Mac 的 iPhone 模拟器上真的去点、去滑，检查播放界面的手势和横竖屏。
 ///
 /// 运行前，云端流程（.github/workflows/ui-tests.yml）会往模拟器相册里放两段测试视频
-/// （tools/make-test-videos.swift 生成）：横屏 640×360（1 分 30 秒）、竖屏 360×640（1 分 20 秒）。
+/// （tools/make-test-videos.swift 生成）：横屏 640×360（2 分 55 秒）、竖屏 360×640（2 分 50 秒）。
 ///
 /// Debug 编译的播放界面里有一个看不见的「探针」（player.probe），写着播放位置、横竖屏、控制栏状态，
 /// 测试读它来判断结果。正式安装包（Release 编译）里没有这个探针。
@@ -73,51 +73,175 @@ final class PlayerUITests: XCTestCase {
         ui.waitForProbe("松手后应该接着播放") { $0["playing"] == "1" }
     }
 
-    /// 1.2.1：暂停后在后台解好当前位置之前的画面，往回拖时直接显示缓存画面（播放器不跳），松手后精确落到手指下。
-    /// 启动参数 -uiTestingKeepScrubOverlay（只在 Debug 编译生效）：松手后缓存画面留在屏幕上、藏起播放器画面，
-    /// 截图看缓存画面的颜色对不对（测试视频每秒换一种底色）。
+    // MARK: - 提前备好的画面（1.4：前后各 60 秒）
+
+    /// 暂停时在后台把当前位置前后都备好；往回滑、往前滑都直接换备好的画面（播放器不跳），松手后精确落到手指下。
+    /// 启动参数（只在 Debug 编译生效）：
+    /// - -uiTestingKeepScrubOverlay：松手后备好的画面留在屏幕上、藏起播放器画面，截图看它的颜色对不对（测试视频每秒换一种底色）；
+    /// - -uiTestingSmallPictures：模拟器没有编码芯片，压缩太慢会自动改存没压缩的。要测压缩的画面，就用很小的图；
+    /// - -uiTestingPlainPictures：直接存没压缩的。
     @MainActor
-    func testBackwardSwipeShowsDecodedFrameCache() throws {
-        let ui = AppDriver(test: self, extraArguments: ["-uiTestingKeepScrubOverlay"])
+    func testSwipesBothWaysShowPreparedPictures() throws {
+        try checkSwipesBothWays(arguments: ["-uiTestingSmallPictures"], reach: 20, isPlain: false)
+    }
+
+    /// 压缩太慢的机器会改存没压缩的小图：备得短一点，但照样前后都能用。
+    @MainActor
+    func testSwipesBothWaysShowPlainPictures() throws {
+        try checkSwipesBothWays(arguments: ["-uiTestingPlainPictures"], reach: 12, isPlain: true)
+    }
+
+    @MainActor
+    private func checkSwipesBothWays(arguments: [String], reach: Double, isPlain: Bool) throws {
+        let ui = AppDriver(test: self, extraArguments: ["-uiTestingKeepScrubOverlay"] + arguments)
         ui.openVideo(AppDriver.portraitVideo)
         ui.setControls(visible: false)
         let start = ui.position()
         ui.swipe(fromX: 0.2, toX: 0.8)
-        let forward = ui.waitForPosition("先往右滑快进约 35 秒（起点 \(start) 秒）") { $0 >= start + 25 }
-        // 暂停时后台解码：至少要有当前位置之前 10 秒（每秒 15 张）
-        let filled = ui.waitForProbe("暂停后应该在后台解好当前位置之前的画面", timeout: 40) {
-            (Int($0["cache"] ?? "") ?? 0) >= 150
+        ui.waitForPosition("先往右滑快进约 35 秒（起点 \(start) 秒）") { $0 >= start + 25 }
+        let ready = ui.waitForPrepared(behind: reach, ahead: reach)
+        print("备好以后的探针：\(ready)")
+        XCTAssertEqual((ready["mem"] ?? "").hasSuffix("plain"), isPlain, "存的画面\(isPlain ? "应该没压缩" : "应该是压缩的")（探针：\(ready)）")
+        for (name, from, to) in [("往回", 0.7, 0.5), ("往前", 0.4, 0.6)] as [(String, CGFloat, CGFloat)] {
+            let before = ui.probe()
+            let origin = Double(before["pos"] ?? "") ?? -1
+            let hitsBefore = Int(before["hits"] ?? "") ?? 0
+            ui.swipe(fromX: from, toX: to)
+            // 正好滑屏幕的五分之一；认出是左右滑之前的那一小段不算，机器慢的时候能有 30 点（量到过 7.96 秒），所以下限放宽一点
+            let moved = ui.waitForPosition("\(name)滑应该走约 12 秒（起点 \(origin) 秒）") { abs($0 - origin) >= 6 && abs($0 - origin) <= 16 }
+            XCTAssertEqual(moved > origin, to > from, "\(name)滑的方向不对：\(origin) → \(moved)")
+            Thread.sleep(forTimeInterval: 0.8) // 等时间提示淡出
+            let after = ui.probe()
+            print("\(name)滑之后的探针：\(after)")
+            // 换几次画面取决于模拟器这次报了几个手指移动：2026-12-12 云端同一份代码先是 5、后来一直是 3，所以门槛是 3
+            let hits = (Int(after["hits"] ?? "") ?? 0) - hitsBefore
+            XCTAssertGreaterThanOrEqual(hits, 3, "\(name)滑应该换备好的画面（探针：\(after)）")
+            guard let shown = Double(after["overlay"] ?? "") else {
+                XCTFail("\(name)滑没有显示过备好的画面（探针：\(after)）")
+                return
+            }
+            // 松手时换上的就是手指下那一张，和播放器停下来的同一帧
+            XCTAssertEqual(shown, moved, accuracy: 0.2, "\(name)滑最后盖上的画面应该就在手指下")
+            ui.checkScreenColor("\(name)滑后的备好的画面", at: shown, brightness: 100)
         }
-        print("缓存好以后的探针：\(filled)")
-        let hitsBefore = Int(filled["hits"] ?? "") ?? 0
-        ui.swipe(fromX: 0.7, toX: 0.5)
-        let back = ui.waitForPosition("往左滑应该快退约 12 秒（起点 \(forward) 秒）") { $0 <= forward - 8 && $0 >= forward - 16 }
-        Thread.sleep(forTimeInterval: 0.8) // 等时间提示淡出
-        let after = ui.probe()
-        print("往回滑之后的探针：\(after)")
-        let hits = Int(after["hits"] ?? "") ?? 0
-        // 换几次画面取决于模拟器这次报了几个手指移动：2026-12-12 云端同一份 1.2.1 代码先是 5、后来一直是 3，所以门槛是 3
-        XCTAssertGreaterThanOrEqual(hits - hitsBefore, 3, "往回滑应该显示缓存里的画面（探针：\(after)）")
-        guard let shown = Double(after["overlay"] ?? "") else {
-            XCTFail("没有显示过缓存画面（探针：\(after)）")
+    }
+
+    /// 边播边备：播放不受影响，前后慢慢备起来；滑动时照样能用。
+    /// 云端模拟器没有解码、编码芯片，太慢的机器播放中备不过来：那时 App 应该自己停下、不跟播放抢（探针 gaveUp）。
+    ///
+    /// 走平常的路（自动决定压不压）：播放时压一张要大半秒到一秒多，
+    /// App 应该自己发现、改存没压缩的（2026-12-22 强制压缩时，75 秒只备出 97 张）。
+    @MainActor
+    func testPreparesWhilePlaying() throws {
+        let ui = AppDriver(test: self, startPaused: false)
+        ui.openVideo(AppDriver.portraitVideo)
+        ui.waitForProbe("播放 4 秒后控制栏应该自动隐藏", timeout: 12) { $0["controls"] == "hidden" }
+        let first = ui.probe()
+        let begin = Date()
+        func best(_ probe: [String: String]) -> Double { Double(probe["best"] ?? "") ?? 0 }
+        func gaveUp(_ probe: [String: String]) -> Int { Int(probe["gaveUp"] ?? "") ?? 0 }
+        // 改存没压缩的以后会马上再试：第一次停下可能是压缩太慢，所以停过两次才算这台机器备不过来
+        let last = ui.waitForProbe("播放中应该往前备好 10 秒，或者发现备不过来、自己停下", timeout: 75) {
+            best($0) >= 10 || gaveUp($0) >= 2
+        }
+        let played = (Double(last["pos"] ?? "") ?? 0) - (Double(first["pos"] ?? "") ?? 0)
+        print("边播边备的探针：过了 \(String(format: "%.1f", Date().timeIntervalSince(begin))) 秒、播了 \(String(format: "%.1f", played)) 秒，\(last)")
+        XCTAssertEqual(last["playing"], "1", "备画面时应该一直在播")
+        guard best(last) >= 10 else {
+            print("边播边备：这台机器太慢、备不过来，App 自己停下了 \(gaveUp(last)) 次")
+            let before = ui.position()
+            ui.waitForPosition("停下不备以后应该照常往前播", timeout: 20) { $0 >= before + 3 }
             return
         }
-        XCTAssertEqual(shown, back, accuracy: 1, "最后盖上的缓存画面应该在手指下附近")
-        // 截图：屏幕上现在只有最后那张缓存画面，颜色要和测试视频那一秒的底色一样
-        let screenshot = XCUIScreen.main.screenshot()
-        ui.screenshot("往回滑后的缓存画面（\(shown) 秒）")
-        let expected = TestVideoPalette.colorIndex(at: shown)
-        let samples = [CGPoint(x: 0.25, y: 0.5), CGPoint(x: 0.75, y: 0.5), CGPoint(x: 0.5, y: 0.35)]
-        let seen = samples.compactMap { TestVideoPalette.nearestColorIndex(in: screenshot.image, at: $0) }
-        let fraction = shown - shown.rounded(.down)
-        var accepted: Set<Int> = [expected]
-        if fraction < 0.1 { accepted.insert((expected + TestVideoPalette.colors.count - 1) % TestVideoPalette.colors.count) }
-        if fraction > 0.9 { accepted.insert((expected + 1) % TestVideoPalette.colors.count) }
-        XCTAssertTrue(
-            seen.contains { accepted.contains($0) },
-            "缓存画面的颜色不对：\(shown) 秒应该是第 \(expected) 种底色，截图里看到的是 \(seen)（黑屏或画面错位）"
-        )
+        let hitsBefore = Int(last["hits"] ?? "") ?? 0
+        ui.swipe(fromX: 0.4, toX: 0.5, velocity: 150)
+        ui.waitForProbe("松手后应该接着播放") { $0["playing"] == "1" }
+        let after = ui.probe()
+        print("边播边滑之后的探针：\(after)")
+        XCTAssertGreaterThan(Int(after["hits"] ?? "") ?? 0, hitsBefore, "播放中往前滑也应该换备好的画面（探针：\(after)）")
     }
+
+    /// 亮度超过 100% 时：播放器的画面调亮了，拖动时换上的小图也要一样亮（1.3.7 以前这时候提前备好的画面会整个关掉）。
+    @MainActor
+    func testPreparedPicturesFollowBoostedBrightness() throws {
+        let ui = AppDriver(test: self, extraArguments: ["-uiTestingKeepScrubOverlay", "-uiTestingSmallPictures"])
+        ui.openVideo(AppDriver.portraitVideo)
+        ui.setControls(visible: false)
+        let start = ui.position()
+        ui.swipe(fromX: 0.2, toX: 0.7)
+        ui.waitForPosition("先往右滑快进约 30 秒（起点 \(start) 秒）") { $0 >= start + 20 }
+        // 左半屏往上滑，直到 130% 以上
+        for _ in 0..<6 where (Int(ui.probe()["bright"] ?? "") ?? 0) < 130 {
+            ui.verticalSwipe(x: 0.25, fromY: 0.8, toY: 0.25)
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        let lit = ui.waitForProbe("亮度应该能调到 130% 以上") { (Int($0["bright"] ?? "") ?? 0) >= 130 && $0["boost"] == "1" }
+        let brightness = Int(lit["bright"] ?? "") ?? 0
+        let ready = ui.waitForPrepared(behind: 10, ahead: 20)
+        print("调亮并备好以后的探针：\(ready)")
+        let hitsBefore = Int(ready["hits"] ?? "") ?? 0
+        // 慢慢滑一秒多：这里看的是调亮的画面用没用上、颜色对不对。模拟器没有显卡，调亮一张偶尔要两三百毫秒，
+        // 一划而过（手指只动 0.13 秒）换不了几张；快不快在底层试验里量
+        ui.swipe(fromX: 0.4, toX: 0.6, velocity: 70)
+        let moved = ui.waitForPosition("往前滑应该走约 12 秒", timeout: 10) { $0 >= (Double(ready["pos"] ?? "") ?? 0) + 6 }
+        Thread.sleep(forTimeInterval: 0.8)
+        let after = ui.probe()
+        print("亮度 \(brightness)% 往前滑之后的探针：\(after)")
+        XCTAssertGreaterThanOrEqual((Int(after["hits"] ?? "") ?? 0) - hitsBefore, 3, "亮度超过 100% 时也应该换备好的画面（探针：\(after)）")
+        guard let shown = Double(after["overlay"] ?? "") else {
+            XCTFail("没有显示过备好的画面（探针：\(after)）")
+            return
+        }
+        // 松手后播放器也在往手指下跳，谁先好用谁的。解开、调亮一张比播放器跳一次还慢的机器（云端模拟器没有显卡，
+        // 最慢量到过 558 毫秒），最后那张会来不及盖上，只要求没走过头；快的机器上必须就在手指下
+        let opening = Double((after["open"] ?? "").split(separator: "/").last ?? "") ?? 0
+        let landing = Double(after["land"] ?? "") ?? 0
+        if opening < landing {
+            XCTAssertEqual(shown, moved, accuracy: 0.2, "最后盖上的画面应该就在手指下")
+        } else {
+            print("这台机器解开、调亮一张最慢 \(opening) 毫秒，播放器 \(landing) 毫秒就跳好了")
+            XCTAssertTrue(shown > (Double(ready["pos"] ?? "") ?? 0) && shown <= moved + 0.2, "最后盖上的画面（\(shown) 秒）应该在手指走过的路上（探针：\(after)）")
+        }
+        ui.checkScreenColor("亮度 \(brightness)% 时备好的画面", at: shown, brightness: brightness)
+    }
+
+    /// 首页「…」菜单里打开「显示滑动数据」，播放时左上角有几行数字；平时没有。
+    @MainActor
+    func testScrubStatsSwitch() throws {
+        let ui = AppDriver(test: self)
+        ui.openVideo(AppDriver.portraitVideo)
+        let numbers = ui.app.staticTexts["player.scrubStats"]
+        XCTAssertFalse(numbers.exists, "平时不应该显示滑动数据")
+        ui.app.buttons["player.close"].tap()
+        ui.waitForCard(AppDriver.portraitVideo)
+        ui.app.buttons["home.moreMenu"].tap()
+        let toggle = ui.app.descendants(matching: .any).matching(NSPredicate(format: "label == '显示滑动数据'")).firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "「…」菜单里应该有「显示滑动数据」")
+        ui.screenshot("菜单里的显示滑动数据", intoLog: true)
+        toggle.tap()
+        ui.openVideo(AppDriver.portraitVideo)
+        XCTAssertTrue(numbers.waitForExistence(timeout: 10), "打开开关后，播放界面应该有滑动数据")
+        ui.screenshot("滑动数据和控制栏", intoLog: true)
+        ui.setControls(visible: false)
+        ui.waitForPrepared(behind: 0, ahead: 10)
+        ui.swipe(fromX: 0.3, toX: 0.45, velocity: 150)
+        ui.waitForProbe("松手后画面应该停好", timeout: 8) { $0["land"] != nil && $0["land"] != "-" }
+        Thread.sleep(forTimeInterval: 0.6)
+        let text = numbers.label
+        print("滑动数据的探针：\(text.replacingOccurrences(of: "\n", with: " / "))，\(ui.probe()["sw"] ?? "-")")
+        for part in ["每秒换", "最长卡", "松手后", "备好前", "MB"] {
+            XCTAssertTrue(text.contains(part), "滑动数据里应该有「\(part)」：\(text)")
+        }
+        ui.screenshot("滑动数据", intoLog: true)
+    }
+
+    /// iPad 的播放界面不强制横竖屏、没有横竖屏按钮，一直跟着设备转：这几项只在 iPhone 上测。
+    @MainActor
+    private func skipOnPad() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "iPad 不强制横竖屏")
+    }
+
+    // MARK: - 双击
 
     @MainActor
     func testDoubleTapRightJumpsForwardTenSeconds() throws {
@@ -172,15 +296,16 @@ final class PlayerUITests: XCTestCase {
         ui.setControls(visible: true)
         let bar = ui.app.descendants(matching: .any)["player.seekBar"]
         XCTAssertTrue(bar.waitForExistence(timeout: 3), "找不到进度条")
-        // 按在 10% 处（约 6 秒），往右拖半条（约 +42 秒）：应该停在 48 秒左右
+        // 按在 10% 处，往右拖半条，应该停在 60% 左右；要是同时触发了左右滑，会差得很远
+        let expected = AppDriver.portraitSeconds * 0.6
+        let near = (expected - 10)...(expected + 10)
         let start = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
         let end = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5))
         start.press(forDuration: 0.1, thenDragTo: end, withVelocity: XCUIGestureVelocity(500), thenHoldForDuration: 0.3)
-        ui.waitForPosition("拖进度条到一半多，应该停在 48 秒左右") { $0 > 42 && $0 < 55 }
+        ui.waitForPosition("拖进度条到一半多，应该停在 \(Int(expected)) 秒左右") { near.contains($0) }
         Thread.sleep(forTimeInterval: 0.5)
         let settled = ui.position()
-        XCTAssertGreaterThan(settled, 42, "松手后位置不对（\(settled) 秒）")
-        XCTAssertLessThan(settled, 55, "松手后位置不对（\(settled) 秒）")
+        XCTAssertTrue(near.contains(settled), "松手后位置不对（\(settled) 秒，应该在 \(near) 里）")
     }
 
     /// 1.3.3：用户反馈拖进度条「基本拖不动，停下后画面要过一会才跳到正确位置」。
@@ -202,7 +327,7 @@ final class PlayerUITests: XCTestCase {
             let start = bar.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.5))
             let end = bar.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.5))
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(speed), thenHoldForDuration: 0.05)
-            let expected = 80 * Double(to)
+            let expected = AppDriver.portraitSeconds * Double(to)
             ui.waitForPosition("第 \(index + 1) 次拖进度条后应该停在 \(Int(expected)) 秒附近", timeout: 8) { abs($0 - expected) < 10 }
             ui.waitForProbe("第 \(index + 1) 次松手后画面应该停好", timeout: 8) { $0["land"] != nil && $0["land"] != "-" }
             let probe = ui.probe()
@@ -226,6 +351,7 @@ final class PlayerUITests: XCTestCase {
     /// 1.0 的反馈：横屏视频打开后没有自动横过来。
     @MainActor
     func testLandscapeVideoOpensInLandscape() throws {
+        try skipOnPad()
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.landscapeVideo)
         ui.waitForProbe("横屏视频打开后应该自动转成横屏", timeout: 8) { $0["orient"] == "landscape" }
@@ -243,6 +369,7 @@ final class PlayerUITests: XCTestCase {
     /// 1.0 的反馈：缺一个切到横屏的按钮。
     @MainActor
     func testRotateButtonSwitchesOrientation() throws {
+        try skipOnPad()
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.portraitVideo)
         ui.setControls(visible: true)
@@ -255,6 +382,7 @@ final class PlayerUITests: XCTestCase {
 
     @MainActor
     func testClosingLandscapePlayerReturnsHomeToPortrait() throws {
+        try skipOnPad()
         let ui = AppDriver(test: self)
         ui.openVideo(AppDriver.landscapeVideo)
         ui.waitForProbe("横屏视频打开后应该自动转成横屏", timeout: 8) { $0["orient"] == "landscape" }
@@ -272,6 +400,8 @@ final class PlayerUITests: XCTestCase {
 final class AppDriver {
     static let landscapeVideo = "video:640x360"
     static let portraitVideo = "video:360x640"
+    /// 竖屏测试视频多长（秒，见 tools/make-test-videos.swift）。
+    static let portraitSeconds = 170.0
 
     let app = XCUIApplication()
     private let test: XCTestCase
@@ -395,7 +525,7 @@ final class AppDriver {
         var last = probe()
         while !condition(last) {
             if Date() > deadline {
-                screenshot("失败：\(message)")
+                screenshot("失败：\(message)", intoLog: true)
                 XCTFail("\(message)（探针：\(last)）")
                 return last
             }
@@ -403,6 +533,34 @@ final class AppDriver {
             last = probe()
         }
         return last
+    }
+
+    /// 等后台把当前位置前后至少这么多秒的画面备好（1.4）。
+    @discardableResult
+    func waitForPrepared(behind: Double, ahead: Double, timeout: TimeInterval = 60) -> [String: String] {
+        waitForProbe("应该在后台备好当前位置前 \(Int(behind)) 秒、后 \(Int(ahead)) 秒的画面", timeout: timeout) {
+            let parts = ($0["around"] ?? "").split(separator: "/").compactMap { Double($0) }
+            return parts.count == 2 && parts[0] >= behind && parts[1] >= ahead
+        }
+    }
+
+    /// 截图里画面的颜色，要和测试视频 `seconds` 那一秒的底色（按 `brightness`% 调亮以后）一样。
+    func checkScreenColor(_ name: String, at seconds: Double, brightness: Int) {
+        let image = XCUIScreen.main.screenshot().image
+        screenshot("\(name)（\(seconds) 秒，亮度 \(brightness)%）")
+        // 正好在换颜色的地方，前后两种都算对
+        let candidates = Set([seconds - 0.1, seconds, seconds + 0.1].map { TestVideoPalette.colorIndex(at: max($0, 0)) })
+        let expected = candidates.map { TestVideoPalette.color($0, brightness: brightness) }
+        // 有一条白色竖条在动，可能正好挡住一个点：三个点里有两个对就行
+        let seen = [CGPoint(x: 0.25, y: 0.5), CGPoint(x: 0.75, y: 0.5), CGPoint(x: 0.5, y: 0.35)]
+            .compactMap { TestVideoPalette.color(in: image, at: $0) }
+        func off(_ color: TestVideoPalette.RGB) -> CGFloat {
+            expected.map { max(abs($0.0 - color.0), abs($0.1 - color.1), abs($0.2 - color.2)) }.min() ?? 1
+        }
+        let text = seen.map { String(format: "%.2f %.2f %.2f（差 %.2f）", $0.0, $0.1, $0.2, off($0)) }.joined(separator: "；")
+        let wanted = expected.map { String(format: "%.2f %.2f %.2f", $0.0, $0.1, $0.2) }.joined(separator: " 或 ")
+        print("颜色探针：\(name)，\(seconds) 秒，应该是 \(wanted)，看到 \(text)")
+        XCTAssertGreaterThanOrEqual(seen.filter { off($0) < 0.12 }.count, 2, "\(name)颜色不对：应该是 \(wanted)，看到 \(text)")
     }
 
     @discardableResult
@@ -417,19 +575,36 @@ final class AppDriver {
         let deadline = Date().addingTimeInterval(timeout)
         while !(element.exists && condition(element.label)) {
             if Date() > deadline {
-                screenshot("失败：\(message)")
-                XCTFail("\(message)（首页探针：\(element.exists ? element.label : "没找到")）")
+                screenshot("失败：\(message)", intoLog: true)
+                // 顺便带上方向记录：分得清是系统没转过来，还是首页没跟着重新排版
+                let log = app.descendants(matching: .any).matching(identifier: "home.orientLog").firstMatch
+                XCTFail("\(message)（首页探针：\(element.exists ? element.label : "没找到")；方向记录：\(log.exists ? log.label : "没找到")）")
                 return
             }
             Thread.sleep(forTimeInterval: 0.2)
         }
     }
 
-    func screenshot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+    /// `intoLog`：再缩小一份打进日志（云端助手下载不了产物，只能看日志），用 tools/screens-from-log.py 还原成图片。
+    func screenshot(_ name: String, intoLog: Bool = false) {
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
         attachment.name = name
         attachment.lifetime = .keepAlways
         test.add(attachment)
+        guard intoLog else { return }
+        let size = shot.image.size
+        let scale = 480 / max(size.width, size.height)
+        let small = CGSize(width: size.width * scale, height: size.height * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let data = UIGraphicsImageRenderer(size: small, format: format).jpegData(withCompressionQuality: 0.6) { _ in
+            shot.image.draw(in: CGRect(origin: .zero, size: small))
+        }
+        let text = Array(data.base64EncodedString())
+        for (n, start) in stride(from: 0, to: text.count, by: 3000).enumerated() {
+            print("截图数据 \(name) \(n) \(String(text[start..<min(start + 3000, text.count)]))")
+        }
     }
 }
 
@@ -444,13 +619,36 @@ enum TestVideoPalette {
         Int((seconds + 0.001).rounded(.down)) % colors.count
     }
 
+    typealias RGB = (CGFloat, CGFloat, CGFloat)
+
+    /// 第 `index` 种底色，按 `brightness`% 调亮以后的样子（和 App 用同一份公式）。
+    static func color(_ index: Int, brightness: Int) -> RGB {
+        let base = colors[index % colors.count]
+        let strength = BrightnessLevel.boostStrength(total: brightness)
+        guard strength > 0 else { return base }
+        let out = BrightnessBoost.apply(red: Double(base.0), green: Double(base.1), blue: Double(base.2), strength: strength)
+        return (CGFloat(out.red), CGFloat(out.green), CGFloat(out.blue))
+    }
+
     /// 截图里 `point`（0～1 的相对位置）那一点最像哪种底色；太暗（黑屏）或太白（扫过的白条）返回 nil。
     static func nearestColorIndex(in image: UIImage, at point: CGPoint) -> Int? {
+        guard let (r, g, b) = color(in: image, at: point) else { return nil }
+        print("截图取色 (\(point.x), \(point.y))：\(String(format: "%.2f %.2f %.2f", r, g, b))")
+        if max(r, g, b) < 0.08 || min(r, g, b) > 0.9 { return nil }
+        func distance(_ color: RGB) -> CGFloat {
+            pow(color.0 - r, 2) + pow(color.1 - g, 2) + pow(color.2 - b, 2)
+        }
+        guard let best = colors.indices.min(by: { distance(colors[$0]) < distance(colors[$1]) }) else { return nil }
+        return distance(colors[best]) < 0.12 ? best : nil
+    }
+
+    /// 截图里 `point`（0～1 的相对位置）那一点的颜色。
+    static func color(in image: UIImage, at point: CGPoint) -> RGB? {
         guard let cgImage = image.cgImage else { return nil }
         var pixel = [UInt8](repeating: 0, count: 4)
         guard let context = CGContext(
             data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
         let x = CGFloat(cgImage.width) * point.x
@@ -460,20 +658,6 @@ enum TestVideoPalette {
             x: -x, y: -(CGFloat(cgImage.height) - y),
             width: CGFloat(cgImage.width), height: CGFloat(cgImage.height)
         ))
-        let r = CGFloat(pixel[0]) / 255
-        let g = CGFloat(pixel[1]) / 255
-        let b = CGFloat(pixel[2]) / 255
-        print("截图取色 (\(point.x), \(point.y))：\(String(format: "%.2f %.2f %.2f", r, g, b))")
-        if max(r, g, b) < 0.08 || min(r, g, b) > 0.9 { return nil }
-        var best = 0
-        var bestDistance = CGFloat.greatestFiniteMagnitude
-        for (index, color) in colors.enumerated() {
-            let distance = pow(color.0 - r, 2) + pow(color.1 - g, 2) + pow(color.2 - b, 2)
-            if distance < bestDistance {
-                best = index
-                bestDistance = distance
-            }
-        }
-        return bestDistance < 0.12 ? best : nil
+        return (CGFloat(pixel[0]) / 255, CGFloat(pixel[1]) / 255, CGFloat(pixel[2]) / 255)
     }
 }

@@ -2,7 +2,7 @@ import XCTest
 
 /// 1.2 首页的界面测试：长按菜单、详细信息、不再显示 / 恢复、排序、多选、隐藏短片。
 ///
-/// 测试视频（横屏 640×360 1 分 30 秒、竖屏 360×640 1 分 20 秒）同时放在相册和 Nyx 文件夹里，所以首页每种各有两张卡片。
+/// 测试视频（横屏 640×360 2 分 55 秒、竖屏 360×640 2 分 50 秒）同时放在相册和 Nyx 文件夹里，所以首页每种各有两张卡片。
 /// 每个测试启动时都带 -uiTestingResetPlayback：观看记录和首页设置（排序、隐藏）都回到默认（只在 Debug 编译里生效）。
 final class HomeUITests: XCTestCase {
     override func setUpWithError() throws {
@@ -63,7 +63,7 @@ final class HomeUITests: XCTestCase {
         while first.identifier != AppDriver.landscapeVideo && Date() < deadline {
             Thread.sleep(forTimeInterval: 0.2)
         }
-        XCTAssertEqual(first.identifier, AppDriver.landscapeVideo, "按时长排，1 分 30 秒的横屏视频应该在最前面")
+        XCTAssertEqual(first.identifier, AppDriver.landscapeVideo, "按时长排，长一点的横屏视频应该在最前面")
     }
 
     @MainActor
@@ -77,6 +77,9 @@ final class HomeUITests: XCTestCase {
         ui.waitForSelectionCount(2)
         // 多选时点卡片只是选中，不打开播放
         XCTAssertFalse(ui.app.staticTexts["player.probe"].exists, "多选时点卡片不应该打开视频")
+        // 再点一次取消选中。这样「全选」之前一定没选满：只有两个视频时（相册权限没给上），选满了再点就成了「全不选」
+        ui.app.buttons.matching(identifier: AppDriver.portraitVideo).firstMatch.tap()
+        ui.waitForSelectionCount(1)
         ui.app.buttons["home.selectAll"].tap()
         ui.waitForSelectionCount(total)
         ui.screenshot("全选")
@@ -140,6 +143,13 @@ extension AppDriver {
             waitForCard(identifier).press(forDuration: 1.5)
             if item.waitForExistence(timeout: 12) { return }
             screenshot("长按之后（第 \(attempt) 次）")
+            // 刚装好第一次打开时模拟器会卡一下，长按被当成点了一下、把视频点开了（2026-12-22）：关掉再按一次
+            let close = app.buttons["player.close"]
+            if close.exists {
+                print("长按被当成了点击，把视频点开了（第 \(attempt) 次）")
+                close.tap()
+                _ = close.waitForNonExistence(timeout: 15)
+            }
         }
         XCTFail("长按菜单里没有「\(title)」")
     }

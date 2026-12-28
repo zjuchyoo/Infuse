@@ -21,7 +21,11 @@
 |---|---|---|---|
 | `逻辑测试`（`.github/workflows/core-tests.yml`） | ubuntu-24.04（自带 Swift 6.x） | 推送 `Core/` 下的改动时自动跑 | `swift test --package-path Core` |
 | `iOS 安装包`（`.github/workflows/ios.yml`） | `runner` 输入：macos-26（苹果芯片，默认）或 macos-26-intel；都是 Xcode 26.6 / iOS 26.5 SDK | 只手动触发 | XcodeGen 生成工程 → 编译不签名的 IPA → 上传；`publish=true` 时发 Release |
-| `界面自动测试`（`.github/workflows/ui-tests.yml`） | macos-26-intel（默认） | 只手动触发；改了手势、横竖屏、控制栏后、出版本前跑 | 生成两段测试视频放进模拟器相册 → 在 iPhone（或 `device=ipad` 时 iPad）模拟器上跑 `UITests/`；截图和日志在产物 `ui-test-results` 里；`demo=true` 时首页截图另推到 `screens-<device>` 分支 |
+| `编译检查`（`.github/workflows/app-compile.yml`，1.4 起） | macos-26-intel | 推到 `claude/**`、改了 `App/`、`Core/Sources/`、`UITests/` 时自动跑 | 直接用编译器编 App 和界面测试（模拟器、Debug），两三分钟出结果，出错原因原样印在日志里 |
+| `底层试验`（`.github/workflows/scrub-lab.yml`，1.4 起） | macos-26-intel | 推到 `claude/**`、改了备画面的底层文件时自动跑（约 7 分钟，新的一次会顶掉旧的） | 把 `tools/scrub-lab/main.swift` 和 App 里备画面的几个文件编成命令行小程序，在真的系统解码器上测对不对、快不快、抢不抢播放。每一步有时限（`with-limit.sh`）：卡住了先记下卡在哪一行，再停掉 |
+| `界面自动测试`（`.github/workflows/ui-tests.yml`） | macos-26-intel（默认） | 只手动触发；改了手势、横竖屏、控制栏后、出版本前跑 | 生成两段测试视频放进模拟器相册 → 在 iPhone（或 `device=ipad` 时 iPad）模拟器上跑 `UITests/`；截图和日志在产物 `ui-test-results` 里；`demo=true` 时首页截图另推到 `screens-<device>` 分支；`compare=main`（或某个提交）时两个版本在同一台机器上轮流各跑两遍，机器快慢差很多，比快慢只能这样比；测着测着一分钟没动静，`tools/watch-hang.sh` 会记下 App 和模拟器桌面的主线程各停在哪（日志里搜 ◆），分清是谁卡住；不录屏（`tools/no-screen-recording.py`：Xcode 默认给每个测试从头录到尾，云端 Mac 没有编码芯片，录屏一项就占近两个核），放好视频后等电脑闲下来再开始测 |
+
+写工作流和脚本的坑：Mac 自带的 bash 是 3.2，变量名后面直接跟中文（比如 `$load（`、`$name】`）会把中文的头一个字节算进变量名，开着 `set -u` 就报 `unbound variable` 退出，一律写成 `${load}（`。推之前查一遍：`grep -nP '\$[A-Za-z_]\w*[^\x00-\x7F]' <文件>`。
 
 手动出包（在装了 gh 的电脑上）：
 
@@ -51,18 +55,22 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/InfuseApp.swift` | 入口；音频会话设为 `.playback`（静音模式下也有声音） |
 | `App/Home/` | 首页（`HomeView`：排序、「…」菜单、长按菜单、多选、添加文件夹、分享进来）、视频卡片（`VideoCard`、`ThumbnailView`）、`HomeSheets`（详细信息、已隐藏的视频、添加的文件夹） |
 | `App/Library/` | 视频来源：相册（`PhotoSource`）、Nyx 文件夹和添加的文件夹（`FolderSource`，书签存在 `AddedFolders`，Application Support/folders.json）、智能缩略图（`ThumbnailLoader`，缓存在 Caches/Thumbnails）、首页设置（`LibrarySettings`：排序、短片过滤、已隐藏）、详细信息（`VideoDetails`）、删除和分享进来（`VideoLibrary`） |
-| `App/Playback/` | 打开视频（`PlayerItemLoader`）、弹出播放界面（`PlayerLauncher`）、观看进度（`PlaybackStore`，存在 Application Support/playback.json） |
+| `App/Playback/` | 打开视频（`PlayerItemLoader`）、弹出播放界面、关掉后核对首页方向（`PlayerLauncher`、`HomeLayout`）、观看进度（`PlaybackStore`，存在 Application Support/playback.json） |
 | `App/Player/PlayerViewController.swift` | 播放界面（纯 UIKit）：手势、控制栏、续播、自动暂停、横竖屏、转圈、画中画（1.3，`PictureInPictureKeeper` 也在这个文件里） |
 | `App/Player/ScrubDriver.swift` | 拖动跳转：CADisplayLink（最高 120Hz）每帧问 Core 的 `ScrubCore` 要不要跳；跳转没完成时只追最新目标（QA1820） |
-| `App/Player/ScrubFrameCache.swift` | 1.2.1：往回拖用的已解码画面缓存（播放时用 `AVPlayerItemVideoOutput` 顺手存、暂停/拖动时 AVAssetReader 后台补齐当前位置之前的一段，`VTPixelTransferSession` 缩成长边 720 的 YUV 小图）；规则在 Core 的 `FrameCache.swift` |
-| `App/Player/Views/ScrubOverlayView.swift` | 1.2.1：往回拖时盖在视频上显示缓存小图的一层（`AVSampleBufferDisplayLayer`，按视频方向转） |
+| `App/Player/ScrubFrameCache.swift` | 拖动用的「提前备好的画面」总管（1.2.1 起；1.4 重写：当前位置前后各 60 秒，压缩着存）：安排备哪里、用多大力气、内存满了扔哪些。规则在 Core 的 `FrameCache.swift` |
+| `App/Player/ScrubFiller.swift` | 1.4：在后台把一段解出来（AVAssetReader 只读不解，自己用 `VTDecompressionSession` 解），随时能停、能让开、能放慢；`KeyFrameFinder` 用 `AVSampleCursor` 看文件目录找关键帧 |
+| `App/Player/ScrubPicture.swift` | 1.4：画面缩小、压缩（`PicturePacker`，H.264 全关键帧）和解开（`PictureUnpacker`）；`PictureLook` 记着颜色信息和像素宽高比 |
+| `App/Player/ScrubViewer.swift` | 1.4：拖动时在自己的队列里把手指下的画面解开，亮度超过 100% 时按播放器同一张颜色表调亮 |
+| `App/Player/Views/ScrubOverlayView.swift` | 1.2.1：拖动时盖在视频上显示备好的画面的一层（`AVSampleBufferDisplayLayer`，按视频方向转） |
+| `App/Player/Views/ScrubStatsView.swift` | 1.4：「显示滑动数据」打开时左上角的几行小字；数字怎么算在 Core 的 `ScrubStats.swift` |
 | `App/Player/KeyFrameProbe.swift` | 1.1.2：打开视频后在后台用 AVAssetReader（`outputSettings: nil`，不解码）读前 60 秒的样本，量关键帧间隔，交给 `ScrubDriver` |
 | `App/Player/BrightnessController.swift`、`BoostRenderer.swift` | 亮度 0～200%：屏幕亮度 + 画面增亮（`AVVideoComposition` + `CIColorCubeWithColorSpace`，颜色表由 Core 生成） |
 | `App/Player/Views/` | 进度条（`SeekBar`，含精调）、拖动提示（`ScrubHUDView`）、亮度条、双击提示、控制栏、小胶囊 |
 | `App/Resources/Assets.xcassets` | 图标（1.1.3 起是「Nyx」斜体字标，源文件 `tools/icon/nyx-icon.svg`，做法写在文件开头；用户签名时会换成自己的图）、强调色、启动背景色 |
 | `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`FrameCache`（往回拖缓存的目录、先解哪段、内存满了扔哪些）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting`、`Library`（排序、短片过滤、重名、缩略图缓存名）、`Thumbnails`（挑封面：候选时间点和打分） |
 | `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条（`PlayerUITests`）；画中画（`PipUITests`，只能在 iPad 模拟器上跑，iPhone 上跳过）；首页长按菜单、隐藏/恢复、排序、多选、短片过滤（`HomeUITests`）。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
-| `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上 |
+| `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；`scrub-lab/`（1.4 底层试验：小程序 `main.swift`、16 段各种毛病的短片、给命令加时限的 `with-limit.sh`）；`screens-from-log.py`（把界面测试日志里的截图还原出来）；`watch-hang.sh`（测试卡住时记下停在哪）、`no-screen-recording.py`（关掉测试录屏）；1.1.2 的拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上 |
 | `release-notes/` | 每个版本的中文更新说明（发布 Release 时用） |
 
 ## 版本记录
@@ -211,6 +219,71 @@ gh workflow run ui-tests.yml --ref <分支>
      出版本前：iPhone 全部 21 项（首页截图那项没演示视频时跳过、画中画 2 项在 iPhone 上跳过）run 48996550000 + 重跑超时的 1 项 run 48999721686 都过；
      iPad 上画中画 2 项过（run 48996557689）。那次 iPad 上播放测试的横竖屏几项本来就是按 iPhone 写的（iPad 不强制横竖屏），不算问题。
 
+- 1.4（直接在画面上左右滑更顺，2026-12-22）：用户要「拉动进度条、直接左右滑动都要超丝滑流畅」。分两版：1.4 先做左右滑，整条进度条放到下一版。只改 iOS。
+  1. **问题**：关键帧稀疏（10 秒左右一个）的片子，AVPlayer 每换一张画面都要从前一个关键帧解起。1.3.7 只备往回的二十多秒（没压缩，一张 0.45 MB，200 MB 就满），
+     往前滑、往回滑得远一点都靠播放器跳；亮度超过 100% 时整个关掉。
+  2. **做法**：后台把当前位置前后各 60 秒（左右滑一整屏）的每一帧都解出来，缩到长边 1280、压成 H.264 全关键帧（一张约 53 KB，前后各 60 秒约 150 MB，上限 260 MB；内存小的机器自动降档），
+     手指动时只解开手指下那一张换上，播放器不跳；松手再精确跳过去、换回原画。
+     - `ScrubFiller`：AVAssetReader 用 `outputSettings: nil` 只读不解，自己用 VideoToolbox 解。能停在任意两张之间，播放器要跳时马上让开（1.3.3 的教训：同一时间最多一段在解）。
+     - 节奏（Core `ScrubPrefetch.pace / rest`）：播放器在跳就停；播放中解 4 张歇一会儿，最多用一半时间；暂停时全速；低电量模式、手机很烫时播放中不备。
+     - 播放中备得比播得还慢，备它只会抢播放：量 2.5 秒，备出来的不到用掉时间的 1.1 倍就先停（Core `ScrubKeepUp`），只靠播放时顺手抄（和 1.3.7 一样），隔 10、20、40、60 秒再试。
+       播放中每半秒重新安排一次；刚播过正在备的这一段时接着解（`slackWhilePlaying`），不从头换一段。
+     - 离当前位置最近的先备；手指往哪边走先备哪边；内存满了先扔离得远的。
+     - 暂停时一次只开口要 1 秒（`ScrubPrefetch.pieceLength`）：解码自己会走到下一个关键帧，得到的就是整整一段，前后轮着来。
+       原来一次要 10 秒，手指停在两个关键帧中间时会跨到第二段，先把后面 20 秒解完才轮到前面的：同机对比（run 51137206649）「跳到新地方、等 5 秒再慢慢往回滑」，
+       1.4 换 8～16 张，1.3.7 有 19～27 张。`ScrubFiller` 开始时报告实际从哪解到哪（`began`），手指还在这一截里就不换地方。
+       关键帧密的片子、播放中、退路用的系统解码，还是一次要一整段。
+     - 亮度超过 100%：存的是原样的画面，解开后用播放器同一张颜色表调亮（`BoostRenderer.brightened`），颜色和播放时一样。
+     - 「显示滑动数据」（首页「…」菜单，平时关）：每秒换几张、最长卡多久、松手后多久停好、前后备好几秒、占多少内存、压一张和解一张各要多久。
+  3. **用不上的**：iCloud 没下载的、「照片」里编辑过的、只有杜比视界一种画面的（dvh1 / dvhe / dav1，自己解出来偏色）；HDR 片子亮度超过 100% 时（播放器会先换算成普通亮度，小图做不到一模一样）。
+  4. **底层试验查出来的坑**（`tools/scrub-lab`，日志里能看到每一轮的数字）：
+     - 直接读出来的画面，`PresentationTimeStamp` 是文件内部时间，和播放器差两三帧；要用 `CMSampleBufferGetOutputPresentationTimeStamp`。
+     - AVAssetReader 从半路读起时，会悄悄丢掉「不显示、也没人参考」的画面（HEVC 一段少一成多）。正好从关键帧读起就不丢，所以先用 `AVSampleCursor` 找到关键帧。
+     - 编码器会攒十几张才交，`MaxFrameDelayCount` 不管用，只有 `VTCompressionSessionCompleteFrames` 才交。凡是「等这一张回来再送下一张」的写法都会互相等死。所以每 8 张收一次，边播边抄的每张都收。
+     - 不要在 VideoToolbox 的回调里缩小、压缩，会把解码器堵住；解好的先放着，拿回自己的队列里做。
+     - 60 帧的片子隔一张存一张，要按「第几帧」挑，不能先到先得（有 B 帧时解码顺序是跳着的，会忽密忽疏）。
+     - 开放式片段（open GOP）：关键帧后面还有几张时间在它前面的，要多解到下一个关键帧之后才停。
+     - 片子没写 YUV 矩阵时，播放器按画面大小猜；缩小后会猜成另一种，颜色就偏了，要按原尺寸猜好写死（`PictureLook`）。
+     - 像素不是正方形的片子（DVD 转的）亮度超过 100% 时右边空一条黑的，1.4 顺手修了（`BoostRenderer.render`）。
+     - `AVAssetTrack.canProvideSampleCursors` 只有电脑系统有，手机上编不过。底层试验跑在 macOS 上发现不了，所以加了「编译检查」。
+     - 后台任务的优先级不能放到最低（`.utility`）：播放时处理器忙，最低的一直排不上队，模拟器上 7 秒只备了 5 张。现在抄画面用 `.userInitiated`，备画面播放中 `.default`、暂停时 `.userInitiated`。
+     - 手指一按下就先让后台停手（`fingerDown`），等真正开始滑再让就晚了，头一下跳转要排在它手上那几张后面。
+     - 一下跳到别处后，马上改备手指旁边的（`ScrubPrefetch.shouldSwitch`），不等原来那一段备完。
+     - 调亮的第一张最慢（要现准备显卡程序）。「热身」用的空画面，颜色信息要写得和片子一样，不然准备出来的是另一套程序，白热身。
+  5. **顺手修：回首页偶尔停在转之前的方向**。界面测试里，横着看完关掉，方向记录显示系统已经转成竖屏，首页却还按横屏排版（1.3.7 的 run 50890933497 就有过两次，当时以为是模拟器留下的手机方向）。
+     原因：`turnToReturnOrientation` 最多等 1 秒；机器很忙、转一次要 1 秒多时，转到一半就 `dismiss`，首页按转之前的大小排版。现在系统已经开始转（`viewWillTransition` 来过）就等它转完再退。
+     兜底（系统没转、转了没消息）是半秒看一眼：没开始转看 3 眼，在转看 10 眼。数看了几眼、不数过了几秒：主线程一卡好几秒时，按秒数一醒来就「超时」，其实还没转完。
+     云端一台特别慢的机器上，原来「最多 4 秒」的兜底先到、转到一半就退，首页整个横躺在屏幕上（run 51149742828）；`testClosingWaitsForASlowTurn` 用 `-uiTestingSlowTurn` 照着卡 5 秒：
+     同机轮流各跑两次（run 51167083574），旧写法两次首页都横着，新写法两次都对。
+     同一台慢机器上轮流实测（run 51114541343，转屏四项）：1.3.7 跑 16 次有 10 次首页方向不对，改完跑 10 次还剩 1 次——屏幕转完、播放界面也退了，首页还是没重新排版。
+     所以又加了一道：转动收拾完的下一轮再退；首页报告自己是横着排还是竖着排（`HomeLayout.isLandscape`），退出时核对三次，和窗口对不上才让每一层重新铺满、重新量一遍。
+     改完同样四项各跑 4 次（run 51132961125）16 次全过；核对那一道一次也没用上（方向记录里没有 `stale`），留着防万一。
+     **顺手修：小窗里播着直接点开 Nyx，视频偶尔停住**。iPad 模拟器上碰到过一次（run 51118246642：回来时还在播，小窗关掉就停在 23.95 秒，离片尾还远）。
+     Nyx 自己关小窗时，系统会顺手把播放器停下；同机对比（run 51125923166）新旧两版都没再出现，分不清是不是 1.4 才有的。
+     现在 Nyx 关小窗时记住「正在播」（`resumesAfterPip`），关掉以后发现停了就接着播；用户按暂停、来电话、拔耳机、已到片尾、又离开了 Nyx，都不接着播。
+     测试用 `-uiTestingPauseWhenPipStops` 照着系统的样子停一下。
+  6. **模拟器和云端 Mac 没有编码、解码芯片**，压一张要 40～60 毫秒（播放时处理器全占满，能到一秒），真机只要几毫秒。
+     `PicturePacker` 一直量着压一张要等多久（Core `ScrubPackingSpeed`）：连着三次算账都超过 20 毫秒，就改存没压缩的小图（和 1.3.7 一样长边 720、每秒 15 张，前后各约 19 秒）。
+     一开始只在打开视频时试压几张，够快就再也不量；同机对比（run 51124573958）第二轮正好赶上开头清闲，判成「够快」，后面一直拖着，备好以后滑还不如 1.3.7，所以改成一直量。
+     所以界面测试用启动参数分别测两种：`-uiTestingSmallPictures`（很小的压缩画面，强制压缩）、`-uiTestingPlainPictures`（没压缩的）；边播边备那项不带参数，走自动的路。
+  7. **测试**：Core 共 147 项。底层试验 15 段短片（另有一段 MPEG-4 云端 Mac 自己也解不了，跳过；B 帧、开放式片段、剪切过、可变帧率、晚开始、竖拍、非方形像素、HEVC、HDR……）逐帧核对：张数、时间、画面、调亮后的颜色都和播放器一样。
+     云端模拟器快慢差很多，慢的时候问一次探针要好几秒，边播边测的几项会赶上片子放完（80 秒、90 秒），看着像 App 停住了。
+     所以测试视频加长到 170、175 秒（要不到 3 分钟，首页过滤短片那项要用），播放中备到多远、备不过来停过几次改由 App 自己记（探针 `best=`、`gaveUp=`）。
+     **和 1.3.7 同机轮流比**（云端模拟器、10 秒一个关键帧的 720p 片子，两轮；数字是滑一下换了几张画面）：
+     - 暂停时（run 51148414210）：刚跳到新地方马上慢慢往回 1 / 4 → 34 / 28 张，马上慢慢往前 1 / 4 → 22 / 7 张，等 5 秒再往回 11 / 23 → 31 / 21 张；备好以后往前 23 / 29、往回 33 / 33 张。
+     - 边播边滑（run 51148417382）：往回 32～33 → 28～40 张，差不多：模拟器压缩一张要几十毫秒，播放中来不及备，1.4 退回顺手抄的老办法。真机压缩只要几毫秒，这一项要在真机上看。
+     - 松手后多久停好（四台机器、210 次，runs 51164813926、51164818550、51173361706、51173371956）：主要看落点离前一个关键帧多远，每远 1 秒多 80 毫秒，所以要按同样远的比。
+       1.4 平常用和 1.3.7 分不出高下（快 75 毫秒，95% 的把握在快 168 到慢 33 之间）；前后备满了快 250 毫秒；还在备的时候一样（慢 17，快 95 到慢 150 之间）。超过 1.5 秒的，1.3.7 有 13%，1.4 有 4%。
+       一开始直接比平均（474 对 1021 毫秒）看着像 1.4 慢了一倍，其实是两版停的位置不一样。原来那段片子只有 75 秒，测到一半就放完了，后面几次是停着滑的，所以加长到 175 秒重测。
+     **最后一轮界面测试**（App 代码 77237e4 起没再动过）：iPhone 左右滑等 6 项 51174328284、播放页其他 12 项 51174339196、首页＋转屏＋封面 51167088736（首页 3 项碰上模拟器卡住，51177018371 重跑两遍全过）；
+     iPad 播放 15 项 51174350735（另 3 项只在 iPhone 上测）、小窗和封面 7 项 51174360648（「拖动选帧」碰上模拟器卡住，51188480243 重跑三遍全过）。底层试验 51187718138。
+     **模拟器卡住**：长按菜单那几项（`testHideAndRestore`、`testLongPressMenuAndDetails`、`testMultiSelect`）偶尔几分钟不动，接着报 `Timed out while evaluating UI query`、`Failed to terminate dev.local.infuse`。
+     和 1.3.7 同机轮流比（runs 51185783981、51187723163），两版都会卡，样子一样：1.3.7 过 21 次、没过 4 次；1.4 过 13 次、没过 3 次。
+     卡住时抓到的都是录屏进程 `VTEncoderXPCService` 占 170% 上下（Xcode 15 起界面测试默认从头录到尾，云端 Mac 没有编码芯片），电脑排队的活 340～360。
+     1692f09 起不再录屏（`tools/no-screen-recording.py`），并等电脑闲下来再开始测。
+     关掉录屏、等电脑闲下来以后，五台机器同时轮流比（runs 51203005831、51203015514、51203024372、51203032974、51203041855）：两版各 90 次，全过，一次没卡（平均 31 和 30 秒一项，录屏时是 68 和 49 秒）。
+     所以卡住的是被录屏拖垮的模拟器，不是 Nyx；以前几版记录里 `testLongPressMenuAndDetails` 超时多半也是这个。
+     （出包结果补在这里。）
 - 1.3.7（修回首页时横竖屏来回跳，2026-12-21）：用户说从播放页返回首页时，横屏和竖屏快速变化几次。只改 iOS。
   原因（模拟器上逐帧记录复现）：`close()` 把方向设成「打开前首页的方向」`homeOrientation`、`requestGeometryUpdate`，**同时**马上 `dismiss`。转动和退出动画叠在一起，
   手机一直竖着拿时也是 竖→横→竖 3 次（P→R→P）；手机横着拿时目标方向和手机不一致：首页（iPhone 支持竖和横、跟着手机转）出来后又被手机方向拉回去（R→P→R），或者干脆停在竖屏。
@@ -240,7 +313,7 @@ gh workflow run ui-tests.yml --ref <分支>
      界面测试 runs：iPhone 50068155869、50070876438，iPad 50056872595、50070881240，全量 iPhone 50056948953。发布 run 50076142176（编译号 20）。
 - 1.3.4（画面上左右滑：往前滑过已缓存的地方直接用缓存，2026-12-13）：用户装了 1.3.3 说进度条和原来一样顺了，但不用进度条直接左右滑还略卡、往回更卡。这轮先实测再动手。
   1. 实测工具（分支 `claude/nyx-1.3.4-swipe-measure` 起、合进本版）：`ScrubDriver.stats`（`ScrubStats`）在探针里给 `sw=t<滑动毫秒> c<换画面次数>/<其中用缓存> g<最长不换画面毫秒> f<往前精确跳 次:均:最长> b<往后精确跳> k<关键帧跳> j<滑动中同时最多几个后台解码> m<开始时缓存张数>`，
-     `behind=` 当前位置前 15 秒缓存了几张。`tools/make-test-videos.swift sparse` 生成 1280×720、75 秒、10 秒一个关键帧、3 Mbps 的 `sparse.mp4`；`ui-tests.yml` 加 `sparse` 选项只放进 Documents。
+     `behind=` 当前位置前 15 秒缓存了几张。`tools/make-test-videos.swift sparse` 生成 1280×720、75 秒（1.4 起 175 秒）、10 秒一个关键帧、3 Mbps 的 `sparse.mp4`；`ui-tests.yml` 加 `sparse` 选项只放进 Documents。
      新测试 `SwipeMeasureUITests`（小视频 / 稀疏视频 × 暂停 / 播放中），只打印「实测探针」行、断言很松；没有稀疏视频时那两项跳过。
   2. 实测（Intel 模拟器，稀疏视频，暂停；runs 49127297911、49130228961、49132955378 基线）：
      - 滑动时同时在跑的后台解码始终 1 个（j1），1.3.3 的毛病左右滑没有。

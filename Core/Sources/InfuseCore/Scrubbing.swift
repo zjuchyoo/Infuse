@@ -12,10 +12,10 @@ struct SeekCommand: Equatable {
     let exact: Bool
 }
 
-/// 拖动时每一帧要做的事（1.2.1）：让播放器跳转，或者直接显示缓存里的一张画面（往回拖用，见 FrameCache.swift）。
+/// 拖动时每一帧要做的事（1.2.1）：让播放器跳转，或者直接显示提前备好的一张画面（见 FrameCache.swift）。
 enum ScrubAction: Equatable {
     case seek(SeekCommand)
-    /// 显示缓存里这个时间的画面，播放器不动。
+    /// 显示备好的这个时间的画面，播放器不动。
     case showCached(Double)
 }
 
@@ -149,12 +149,17 @@ struct ScrubVelocityTracker {
     }
 
     func speed(at now: Double) -> Double {
+        abs(velocity(at: now))
+    }
+
+    /// 带方向的速度：往后（更晚的画面）拖是正的，往回拖是负的。
+    func velocity(at now: Double) -> Double {
         guard count >= 2 else { return 0 }
         let newest = (next - 1 + Self.sampleCount) % Self.sampleCount
         let oldest = (next - count + Self.sampleCount) % Self.sampleCount
         if now - times[newest] > Self.window { return 0 }
         let elapsed = max(times[newest] - times[oldest], 0.001)
-        return abs(positions[newest] - positions[oldest]) / elapsed
+        return (positions[newest] - positions[oldest]) / elapsed
     }
 
     mutating func reset() {
@@ -170,9 +175,9 @@ struct ScrubVelocityTracker {
 /// - 手停下 90 毫秒：补一次精确跳转，落到手指下准确的那一帧；
 /// - 松手：如有需要再做最后一次精确跳转。
 ///
-/// 1.2.1 起：往回拖时，手指下的位置附近有缓存的画面就直接显示缓存（`ScrubAction.showCached`），不让播放器跳；
-/// 一旦开始显示缓存，往前拖回来也接着用缓存（播放器还停在原处，从那里跳是冷启动，慢）。
-/// 缓存没覆盖到的地方照旧让播放器跳；手停下、松手时一定让播放器精确跳到手指下，跳好后 App 拿掉缓存画面。
+/// 1.2.1 起：手指下的位置有提前备好的画面，就直接显示它（`ScrubAction.showCached`），不让播放器跳。
+/// 1.3.7 以前主要是往回拖用；1.4 起前后各备 60 秒，往哪边拖都用。
+/// 没备好的地方照旧让播放器跳；手停下、松手时一定让播放器精确跳到手指下，跳好后 App 拿掉备好的画面，换回原画。
 struct ScrubCore {
     static let settleDelay = 0.090
     static let defaultFrameDuration = 1.0 / 30.0
@@ -196,10 +201,15 @@ struct ScrubCore {
     private var measuring: ScrubDirection?
     /// 开始拖动时画面停在哪（还没跳过时，用它判断手指是不是在往回拖）。
     private var origin: Double?
-    /// 现在盖在画面上的是缓存里的画面（播放器没跟着跳）。
+    /// 现在盖在画面上的是备好的画面（播放器没跟着跳）。
     private(set) var showingCache = false
-    /// 正在显示的缓存画面的时间。
+    /// 正在显示的那张备好的画面的时间。
     private(set) var lastShown: Double?
+
+    /// 手指现在拖得多快（每秒多少秒视频，往回是负的）。
+    func velocity(at now: Double) -> Double {
+        velocity.velocity(at: now)
+    }
 
     /// 精确跳转一次要多久（秒）：往前 / 往后的实测值（还没测过时是默认的 30 / 100 毫秒）。
     var forwardSeekCost: Double { policy.forwardCost }
@@ -267,11 +277,11 @@ struct ScrubCore {
     }
 
     /// 每个屏幕刷新帧调用一次，返回这一帧要做的事。
-    /// `cache`：问缓存「这个位置附近有没有画面」，有就返回那张画面的时间（nil：没有缓存可用）。
+    /// `cache`：问「这个位置有没有备好的画面」，有就返回那张画面的时间（nil：没有可用的）。
     mutating func action(at now: Double, seekInFlight: Bool, cache: ((Double) -> Double?)?) -> ScrubAction? {
         guard isActive else { return nil }
         if let moveTime = lastMoveTime, now - moveTime >= Self.settleDelay {
-            // 手停下了：接下来从精确模式重新开始，并补一次精确跳转（正在显示缓存时也一定要跳，换回清晰的原画）。
+            // 手停下了：接下来从精确模式重新开始，并补一次精确跳转（正在显示备好的画面时也一定要跳，换回清晰的原画）。
             lastMoveTime = nil
             policy.reset()
             if lastSent != target || !lastSentExact || showingCache {
@@ -280,12 +290,17 @@ struct ScrubCore {
             }
         }
         guard let position = pending else { return nil }
-        // 缓存画面不用等播放器：上一次跳转还没完成也能马上显示
+        // 备好的画面不用等播放器：上一次跳转还没完成也能马上显示
         if !forceExact, let cache, usesCache(for: position), let shown = cache(position) {
             pending = nil
             showingCache = true
             lastShown = shown
             return .showCached(shown)
+        }
+        // 1.4：刚按下、手指挪了还不到半帧：画面不会变，不让播放器白跳一次（稀疏关键帧的片子这一跳要几百毫秒）
+        if !forceExact, !showingCache, lastSent == nil, let origin, abs(position - origin) <= frameDuration / 2 {
+            pending = nil
+            return nil
         }
         guard !seekInFlight else { return nil }
         if !forceExact, !showingCache, lastSentExact, let last = lastSent, abs(position - last) < frameDuration {
@@ -295,7 +310,7 @@ struct ScrubCore {
         let reference = showingCache ? lastShown : lastSent
         let forward = reference.map { position >= $0 } ?? true
         let exact = forceExact || policy.shouldSeekExactly(speed: velocity.speed(at: now), forward: forward)
-        // 刚显示过缓存：播放器还停在老地方，这一跳是冷启动，不记耗时
+        // 刚显示过备好的画面：播放器还停在老地方，这一跳是冷启动，不记耗时
         measuring = showingCache
             ? nil
             : Self.measuredDirection(exact: exact, position: position, lastSent: lastSent, lastSentExact: lastSentExact)
@@ -307,18 +322,15 @@ struct ScrubCore {
         return .seek(SeekCommand(time: position, exact: exact))
     }
 
-    /// 1.3.4：往前精确跳一次实测超过这么久（秒），往前拖也用缓存画面。
-    /// 实测（模拟器、1280×720、10 秒一个关键帧）往前一跳 160～380 毫秒，每秒只换 4～6 张；缓存画面不用等。
-    /// 关键帧密的片子往前跳很快（实验里 9～13 毫秒），还是让播放器跳、显示原画。
-    static let slowForwardCost = 0.05
-
-    /// 这个位置要不要用缓存：已经在显示缓存了就接着用；往回拖用；
-    /// 往前拖只在播放器往前跳得慢时用（快的话播放器自己跳、而且是原画）。
+    /// 这个位置要不要用备好的画面：已经在用了就接着用；手指离开屏幕上这一帧（往哪边都行）就用。
+    /// 还在同一帧里就不换，免得手指一碰、画面没动却从原画换成小图。
+    ///
+    /// 1.3.4～1.3.7 往前拖只在「播放器往前跳一次超过 50 毫秒」时才用；1.4 起往前也备好了 60 秒，而且每一帧都有，
+    /// 换图不用等播放器，两个方向一样顺。
     private func usesCache(for position: Double) -> Bool {
         if showingCache { return true }
         guard let reference = lastSent ?? origin else { return false }
-        if position < reference - frameDuration / 2 { return true }
-        return position > reference + frameDuration / 2 && policy.forwardCost > Self.slowForwardCost
+        return abs(position - reference) > frameDuration / 2
     }
 
     /// 这一跳完成后，耗时记到哪个方向（规则见 `recordExactSeek`）。

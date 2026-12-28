@@ -9,12 +9,15 @@ final class BrightnessController {
     var boostAvailable = false
     /// 暂停时画面需要重画（增亮强度变了）
     var onFrameRefreshNeeded: (@MainActor () -> Void)?
+    /// 1.4：增亮挂到视频上了、拿掉了、换了强度：拖动时用的小图也要跟着变。没挂着时给 nil。
+    var onBoostChanged: (@MainActor (BoostRenderer?) -> Void)?
     private(set) var total = BrightnessLevel.screenMax
 
     private let playerItem: AVPlayerItem
     private let renderer = BoostRenderer()
     private var composition: AVVideoComposition?
-    private var boostAttached = false
+    /// 增亮现在挂在视频上（界面测试的探针里显示）
+    private(set) var boostAttached = false
     private var originalScreenBrightness: CGFloat?
 
     init(playerItem: AVPlayerItem) {
@@ -53,9 +56,14 @@ final class BrightnessController {
             }
             playerItem.videoComposition = composition
             boostAttached = true
+            onBoostChanged?(renderer)
         }
         renderer.setStrength(strength) { [weak self] in
-            self?.onFrameRefreshNeeded?()
+            guard let self else { return }
+            if self.boostAttached {
+                self.onBoostChanged?(self.renderer)
+            }
+            self.onFrameRefreshNeeded?()
         }
     }
 
@@ -64,6 +72,7 @@ final class BrightnessController {
         guard boostAttached, BrightnessLevel.boostStrength(total: total) == 0 else { return }
         playerItem.videoComposition = nil
         boostAttached = false
+        onBoostChanged?(nil)
         onFrameRefreshNeeded?()
     }
 

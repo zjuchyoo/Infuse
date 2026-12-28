@@ -15,7 +15,11 @@ on:
           - macos-26-intel
           - macos-26
       only:
-        description: 只跑一部分（可不填），比如 InfuseUITests/HomeUITests
+        description: 只跑一部分（可不填），比如 InfuseUITests/HomeUITests；几个之间用空格隔开
+        type: string
+        default: ""
+      part:
+        description: 拆成几份同时跑时，每份起个不同的名字（同名的后一次会顶掉前一次）
         type: string
         default: ""
       device:
@@ -33,12 +37,20 @@ on:
         description: 多放一段 720p、10 秒一个关键帧的视频（实测左右滑手感用，平时不用勾）
         type: boolean
         default: false
+      repeat:
+        description: 每一项重复跑几遍（分辨是偶尔失败还是真有毛病，平时填 1）
+        type: string
+        default: "1"
+      compare:
+        description: 和另一个版本在同一台机器上轮流跑，填分支名或提交（比如 main），平时不填。only 不填就实测左右滑（要勾 sparse），填了就两边都跑那几项
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: ui-tests-${{ github.ref }}-${{ inputs.device }}-${{ inputs.demo }}-${{ inputs.sparse }}
+  group: ui-tests-${{ github.ref }}-${{ inputs.device }}-${{ inputs.demo }}-${{ inputs.sparse }}-${{ inputs.part }}
   cancel-in-progress: true
 
 jobs:
@@ -51,6 +63,14 @@ jobs:
       BUNDLE_ID: dev.local.infuse
     steps:
       - uses: actions/checkout@v7
+
+      # 云端每台机器快慢差很多，两个版本要在同一台上轮流量才能比
+      - name: 取另一个版本
+        if: inputs.compare != ''
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.compare }}
+          path: other
 
       - name: 准备文件夹
         run: |
@@ -75,7 +95,9 @@ jobs:
           fi
 
       - name: 生成 Xcode 工程
-        run: xcodegen generate
+        run: |
+          xcodegen generate
+          python3 tools/no-screen-recording.py Infuse.xcodeproj
 
       - name: 生成测试视频
         run: swift tools/make-test-videos.swift "$MEDIA"
@@ -99,10 +121,28 @@ jobs:
       - name: 编译（模拟器、Debug）
         run: |
           set -o pipefail
+          if ! xcodebuild build-for-testing \
+            -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
+            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build \
+            2>&1 | tee "$RUNNER_TEMP/build.log" | xcbeautify --renderer github-actions; then
+            # 有些错误 xcbeautify 认不出来、不显示（比如编译器自己崩溃），从完整日志里捞出来
+            grep -nE "error:|Stack dump|Assertion failed|PLEASE submit" -A 25 "$RUNNER_TEMP/build.log" | cut -c1-600 | head -200
+            exit 65
+          fi
+
+      - name: 编译另一个版本
+        if: inputs.compare != ''
+        run: |
+          set -o pipefail
+          # 实测和首页的测试两边用同一份，才是同一种量法、同一种测法。别的测试用到了新版才有的东西，拷过去编不过
+          cp UITests/SwipeMeasureUITests.swift UITests/HomeUITests.swift other/UITests/
+          cd other
+          xcodegen generate
+          python3 ../tools/no-screen-recording.py Infuse.xcodeproj
           xcodebuild build-for-testing \
             -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build \
-            | xcbeautify --renderer github-actions
+            2>&1 | tee "$RUNNER_TEMP/build-other.log" | grep -E "error:|TEST BUILD" | head -40
 
       - name: 等模拟器启动好
         timeout-minutes: 15
@@ -135,13 +175,77 @@ jobs:
           if [ -d "$RUNNER_TEMP/sparse" ]; then cp "$RUNNER_TEMP/sparse/"*.mp4 "$DATA/Documents/"; fi
           ls -l "$DATA/Documents"
           echo "准备完毕 $(date +%T)"
+          # 模拟器刚启动、刚放进视频，自己的后台服务（照片分析等）会忙一阵：等它闲下来再测，最多等 4 分钟
+          for _ in $(seq 1 24); do
+            load=$(sysctl -n vm.loadavg | awk '{ print int($2) }')
+            [ "$load" -ge 30 ] || break
+            sleep 10
+          done
+          echo "电脑现在排队的活：${load}（$(date +%T)）。最忙的几个："
+          ps -Ao pcpu,comm -r | head -8 | sed 's|/.*/||' || true
+          grep -aE -A1 "AttachmentLifetime|ScreenCaptureFormat" build/Build/Products/*.xctestrun | head -12 || true
+
+      - name: 两个版本轮流实测
+        if: inputs.compare != ''
+        env:
+          ONLY_TESTS: ${{ inputs.only }}
+          REPEAT: ${{ inputs.repeat }}
+          PART: ${{ inputs.part }}
+        run: |
+          mkdir -p "$RESULTS"
+          SUITE=InfuseUITests/SwipeMeasureUITests
+          # 现在的版本量两种：正常的（模拟器压缩太慢，会自动改存没压缩的）、存很小的压缩画面的（和真机走一样的路）
+          PAUSED="$SUITE/testMeasureSwipeOnSparseVideoPaused"
+          PLAYING="$SUITE/testMeasureSwipeOnSparseVideoPlaying"
+          SMALL_PAUSED="$SUITE/testMeasureSmallPicturesOnSparseVideoPaused"
+          SMALL_PLAYING="$SUITE/testMeasureSmallPicturesOnSparseVideoPlaying"
+          # part 里带 paused / playing 就只量那一半：拆成两次同时跑，快一倍
+          case "$PART" in
+            *paused*) OLD="$PAUSED"; NEW="$PAUSED $SMALL_PAUSED" ;;
+            *playing*) OLD="$PLAYING"; NEW="$PLAYING $SMALL_PLAYING" ;;
+            *) OLD="$PAUSED $PLAYING"; NEW="$PAUSED $PLAYING $SMALL_PAUSED $SMALL_PLAYING" ;;
+          esac
+          if [ -n "$ONLY_TESTS" ]; then OLD="$ONLY_TESTS"; NEW="$ONLY_TESTS"; fi
+          measure() { # measure <名字> <工程文件夹> <测试…>
+            local name="$1" folder="$2"
+            shift 2
+            local only=()
+            for test in "$@"; do only+=("-only-testing:$test"); done
+            if [ "${REPEAT:-1}" -gt 1 ]; then only+=(-test-iterations "$REPEAT"); fi
+            echo "======== $name"
+            (cd "$folder" && xcodebuild test-without-building \
+              -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
+              -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build \
+              -test-timeouts-enabled YES \
+              -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 300 \
+              "${only[@]}" 2>&1) | tee -a "$RESULTS/compare.log" \
+              | grep --line-buffered -E "Test Case.*(passed|failed)|error:|探针" \
+              | while IFS= read -r line; do echo "$(date +%T) 【${name}】$line"; done
+          }
+          # 卡住时记下 App 和模拟器各卡在哪
+          tools/watch-hang.sh "$RESULTS/compare.log" &
+          WATCH=$!
+          trap 'pkill -P $WATCH || true; kill $WATCH 2>/dev/null || true' EXIT
+          for round in 1 2; do
+            measure "第 $round 轮 ${{ inputs.compare }}" other $OLD
+            measure "第 $round 轮 现在" . $NEW
+          done
 
       - name: 运行界面测试
+        if: inputs.compare == ''
+        env:
+          ONLY_TESTS: ${{ inputs.only }}
+          REPEAT: ${{ inputs.repeat }}
         run: |
           set -o pipefail
           mkdir -p "$RESULTS"
           ONLY=()
-          if [ -n "${{ inputs.only }}" ]; then ONLY=(-only-testing:"${{ inputs.only }}"); fi
+          for name in $ONLY_TESTS; do ONLY+=("-only-testing:$name"); done
+          if [ "${REPEAT:-1}" -gt 1 ]; then ONLY+=(-test-iterations "$REPEAT"); fi
+          # 卡住时记下 App 和模拟器各卡在哪
+          tools/watch-hang.sh "$RESULTS/xcodebuild-test.log" &
+          WATCH=$!
+          trap 'pkill -P $WATCH || true; kill $WATCH 2>/dev/null || true' EXIT
           # 每个测试最多 5 分钟，卡住的那个会失败，不会拖垮整轮。
           # 边跑边打出每个测试的开始、结束和失败原因（xcbeautify 要整组跑完才打印，卡住时什么都看不到）。
           # 云端模拟器偶尔起不来测试（「Timed out while loading Accessibility」），这种情况重来一次。
@@ -156,7 +260,7 @@ jobs:
               -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 300 \
               "${ONLY[@]}" \
               2>&1 | tee "$RESULTS/xcodebuild-test.log" \
-              | grep --line-buffered -E "Test Case|error:|Executed|探针|failed to initialize" \
+              | grep --line-buffered -E "Test Case|error:|Executed|探针|截图数据|failed to initialize" \
               | while IFS= read -r line; do echo "$(date +%T) $line"; done || status=$?
             if [ "$status" -ne 0 ] && grep -q "failed to initialize for UI testing" "$RESULTS/xcodebuild-test.log" && [ "$attempt" -eq 1 ]; then
               echo "测试程序没起来，重来一次"
@@ -178,6 +282,7 @@ jobs:
               --path "$RUNNER_TEMP/UITests.xcresult" | tee "$RESULTS/summary.json" || true
           fi
           ls -la "$RESULTS" "$RESULTS/attachments" | head -80
+          if [ ! -f "$RESULTS/xcodebuild-test.log" ]; then exit 0; fi
           # 失败的测试在页面上标出来
           xcbeautify --renderer github-actions < "$RESULTS/xcodebuild-test.log" || true
           grep -E "Test Case .*(passed|failed)|Executed" "$RESULTS/xcodebuild-test.log" || true
