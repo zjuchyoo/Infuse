@@ -119,4 +119,9 @@ enum AppInfo {
     static var build: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
     }
+
+    /// 是不是巨魔（TrollStore）版：编译时填的（project.yml 的 NYX_EDITION），自签版是空的。
+    static var isTrollStore: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "NyxEdition") as? String == "TrollStore"
+    }
 }

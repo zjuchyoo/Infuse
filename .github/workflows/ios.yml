@@ -1,7 +1,10 @@
-# 在云端 Mac 上编译不签名的 IPA。只手动触发（Mac 分钟按 10 倍计费，省着用）：
-#   gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true [-f runner=macos-26-intel]
+# 在云端 Mac 上编译安装包。只手动触发（Mac 分钟按 10 倍计费，省着用）：
+#   gh workflow run ios.yml --ref <分支> -f version=0.1 -f publish=true [-f edition=trollstore] [-f runner=macos-26-intel]
 # 苹果芯片（arm64）的云端 Mac 有时排不上队（报 "not acquired by Runner"，不扣额度），这时改用 intel。
-# publish=true 时，编译成功后自动发布到 Releases（tag v<版本号>），说明取自 release-notes/v<版本号>.md。
+# edition 选哪种（同一份代码）：
+#   ipa         自签版 Nyx-<版本号>.ipa，不签名，用户自己签。发布到 tag v<版本号>
+#   trollstore  巨魔版 Nyx-<版本号>-TrollStore.tipa，给装了巨魔的 iPad（iPadOS 16.1.1）。发布到 tag v<版本号>-trollstore，不占「最新版」的位置
+# publish=true 时，编译成功后自动发布到 Releases，说明取自 release-notes/<tag>.md。
 name: iOS 安装包
 
 on:
@@ -14,6 +17,13 @@ on:
         description: 编译成功后发布到 Releases
         type: boolean
         default: false
+      edition:
+        description: ipa 是自签版，trollstore 是巨魔版（.tipa）
+        type: choice
+        default: ipa
+        options:
+          - ipa
+          - trollstore
       runner:
         description: 云端 Mac 机型（苹果芯片的机器排不上队时选 intel）
         type: choice
@@ -31,11 +41,14 @@ concurrency:
 
 jobs:
   build:
-    name: 编译不签名 IPA
+    name: 编译安装包
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 40
     env:
       VERSION: ${{ inputs.version }}
+      EDITION: ${{ inputs.edition }}
+      TAG: v${{ inputs.version }}${{ inputs.edition == 'trollstore' && '-trollstore' || '' }}
+      PACKAGE: Nyx-${{ inputs.version }}${{ inputs.edition == 'trollstore' && '-TrollStore.tipa' || '.ipa' }}
       XCODEGEN_VERSION: "2.49.0"
     steps:
       - uses: actions/checkout@v7
@@ -69,25 +82,35 @@ jobs:
             -project Infuse.xcodeproj -scheme Infuse -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath build \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            NYX_EDITION="${{ inputs.edition == 'trollstore' && 'TrollStore' || '' }}" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             | xcbeautify --renderer github-actions
 
-      - name: 打包 IPA
+      - name: 安装假签工具（巨魔版用）
+        if: inputs.edition == 'trollstore'
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install ldid
+
+      - name: 打包
         run: |
           set -euo pipefail
           APP="build/Build/Products/Release-iphoneos/Infuse.app"
           test -d "$APP"
           echo "版本：$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")（编译号 $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")）"
           echo "包名：$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
-          mkdir -p dist/Payload
-          cp -R "$APP" dist/Payload/
-          (cd dist && zip -qry "Nyx-${VERSION}.ipa" Payload)
-          ls -lh "dist/Nyx-${VERSION}.ipa"
+          echo "最低系统：$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist")"
+          if [ "$EDITION" = trollstore ]; then
+            tools/make-tipa.sh "$APP" "dist/$PACKAGE"
+          else
+            mkdir -p dist/Payload
+            cp -R "$APP" dist/Payload/
+            (cd dist && zip -qry "$PACKAGE" Payload)
+          fi
+          ls -lh "dist/$PACKAGE"
 
-      - name: 上传 IPA（Actions 产物）
+      - name: 上传安装包（Actions 产物）
         uses: actions/upload-artifact@v7
         with:
-          path: dist/Nyx-${{ inputs.version }}.ipa
+          path: dist/${{ env.PACKAGE }}
           archive: false
           retention-days: 30
 
@@ -97,7 +120,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          NOTES="release-notes/v${VERSION}.md"
+          NOTES="release-notes/${TAG}.md"
           test -f "$NOTES"
-          gh release create "v${VERSION}" "dist/Nyx-${VERSION}.ipa" \
-            --target "$GITHUB_SHA" --title "Nyx ${VERSION}" --notes-file "$NOTES"
+          if [ "$EDITION" = trollstore ]; then
+            gh release create "$TAG" "dist/$PACKAGE" \
+              --target "$GITHUB_SHA" --title "Nyx ${VERSION} 巨魔版（TrollStore）" --notes-file "$NOTES" --latest=false
+          else
+            gh release create "$TAG" "dist/$PACKAGE" \
+              --target "$GITHUB_SHA" --title "Nyx ${VERSION}" --notes-file "$NOTES"
+          fi

@@ -9,6 +9,7 @@ dist/
 DerivedData/
 Payload/
 *.ipa
+*.tipa
 
 # Swift Package（Linux 测试）
 .build/

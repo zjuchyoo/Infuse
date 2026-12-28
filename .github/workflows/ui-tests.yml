@@ -133,12 +133,14 @@ jobs:
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           nohup xcrun simctl boot "$UDID" > "$RUNNER_TEMP/simctl-boot.log" 2>&1 &
 
+      # 旧系统是给巨魔版测的，编成巨魔版（首页最下面写着「巨魔版」）
       - name: 编译（模拟器、Debug）
         run: |
           set -o pipefail
           if ! xcodebuild build-for-testing \
             -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build \
+            NYX_EDITION="${{ inputs.os != '' && 'TrollStore' || '' }}" \
             2>&1 | tee "$RUNNER_TEMP/build.log" | xcbeautify --renderer github-actions; then
             # 有些错误 xcbeautify 认不出来、不显示（比如编译器自己崩溃），从完整日志里捞出来
             grep -nE "error:|Stack dump|Assertion failed|PLEASE submit" -A 25 "$RUNNER_TEMP/build.log" | cut -c1-600 | head -200

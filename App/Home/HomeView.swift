@@ -421,14 +421,14 @@ struct HomeView: View {
         switch library.photoStatus {
         case .denied, .restricted:
             NoticeCard(
-                message: "没有相册权限，所以看不到相册里的视频。",
+                message: "没有相册权限，所以看不到相册里的视频。" + photoSwitchPlace,
                 actionTitle: "去设置里打开",
                 action: { openSettings() }
             )
             .padding(.top, 14)
         case .limited:
             NoticeCard(
-                message: "现在只能看到你挑选过的部分相册视频。想看全部，请在设置里把「照片」改成「完全访问」。",
+                message: "现在只能看到你挑选过的部分相册视频。想看全部，请在设置里把「照片」改成「\(fullAccessName)」。" + photoSwitchPlace,
                 actionTitle: "去设置",
                 action: { openSettings() }
             )
@@ -436,6 +436,17 @@ struct HomeView: View {
         default:
             EmptyView()
         }
+    }
+
+    /// 「照片」权限里看全部的那一项：iOS 17 起叫「完全访问」，以前叫「所有照片」
+    private var fullAccessName: String {
+        if #available(iOS 17.0, *) { return "完全访问" }
+        return "所有照片"
+    }
+
+    /// 巨魔装的 App 在「设置」里没有自己的那一页（巨魔的规矩），只能从照片权限那边找
+    private var photoSwitchPlace: String {
+        AppInfo.isTrollStore ? "位置：「设置」→「隐私与安全性」→「照片」→「Nyx」。" : ""
     }
 
     private var emptyState: some View {
@@ -448,7 +459,7 @@ struct HomeView: View {
             if library.items.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     EmptyHint(icon: "photo.on.rectangle", text: "相册里的视频会自动出现在这里。")
-                    EmptyHint(icon: "folder", text: "把视频放进「文件」App →「我的 iPhone」→「Nyx」，再回来往下拉刷新。")
+                    EmptyHint(icon: "folder", text: "把视频放进「文件」App →「\(deviceFolderName)」→「Nyx」，再回来往下拉刷新。")
                     EmptyHint(icon: "folder.badge.plus", text: "或者点右上角「…」→「添加文件夹」。")
                 }
                 .padding(16)
@@ -471,11 +482,16 @@ struct HomeView: View {
         .padding(.top, 56)
     }
 
+    /// 「文件」App 里本机那一栏的名字
+    private var deviceFolderName: String {
+        UIDevice.current.userInterfaceIdiom == .pad ? "我的 iPad" : "我的 iPhone"
+    }
+
     private var footer: some View {
         HStack(spacing: 5) {
             Image(systemName: "moon.stars.fill")
                 .font(.system(size: 10))
-            Text("Nyx \(AppInfo.version)（编译号 \(AppInfo.build)）")
+            Text("Nyx \(AppInfo.version)\(AppInfo.isTrollStore ? " 巨魔版" : "")（编译号 \(AppInfo.build)）")
                 .font(.system(size: 11))
         }
         .foregroundStyle(Palette.muted.opacity(0.6))
@@ -743,9 +759,15 @@ private struct NoticeCard: View {
     let actionTitle: String
     let action: () -> Void
 
+    /// 「照片带感叹号」iOS 17 才有，旧系统用感叹号
+    private var icon: String {
+        if #available(iOS 17.0, *) { return "photo.badge.exclamationmark" }
+        return "exclamationmark.triangle"
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "photo.badge.exclamationmark")
+            Image(systemName: icon)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Palette.orange)
                 .frame(width: 32, height: 32)

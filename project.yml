@@ -17,6 +17,8 @@ settings:
     SWIFT_STRICT_CONCURRENCY: minimal
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
     TARGETED_DEVICE_FAMILY: "1,2"
+    # 编巨魔版时填 TrollStore（见 .github/workflows/ios.yml），自签版空着
+    NYX_EDITION: ""
 
 targets:
   Infuse:
@@ -50,6 +52,7 @@ targets:
         CFBundleAllowMixedLocalizations: true
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NyxEdition: $(NYX_EDITION)
         LSRequiresIPhoneOS: true
         UIRequiredDeviceCapabilities: [arm64]
         UILaunchScreen:
