@@ -96,7 +96,8 @@ for name, weak in libraries:
             check(since <= int(lowest.split(".")[0]), f"硬连了 iOS {since} 才有的 {newer}，iOS {lowest} 上一打开就闪退")
 for word in TEST_ONLY:
     check(word not in binary, f"混进了测试专用的「{word.decode()}」")
-urls = set(re.findall(rb"https?://[\w./-]+", binary))
+# 签名里的权限清单开头固定有一行苹果的格式说明，不是 App 要访问的网址
+urls = {url for url in re.findall(rb"https?://[\w./-]+", binary) if not url.endswith(b"www.apple.com/DTDs/PropertyList-1.0.dtd")}
 check(not urls, f"有网址：{urls}")
 if is_trollstore:
     check(path.endswith(".tipa"), "巨魔版的后缀应该是 .tipa")
