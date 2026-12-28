@@ -52,12 +52,12 @@ final class HomeDialogUITests: XCTestCase {
         ui.waitForSelectionCount(1)
         ui.app.buttons["home.deleteSelected"].tap()
         let confirm = ui.waitForDeleteQuestion()
-        // 新系统的 iPhone 上没有「取消」，点旁边就是取消
+        // 新系统的 iPhone 上没有「取消」，点旁边就是取消。点标题那里：顶上正中间是灵动岛，点了 App 收不到
         let cancel = ui.app.buttons["取消"]
         if cancel.exists {
             cancel.tap()
         } else {
-            ui.app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap()
+            ui.app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.115)).tap()
         }
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 10), "取消以后，问的那句应该收起来")
         ui.waitForSelectionCount(1)
