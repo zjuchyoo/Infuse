@@ -89,8 +89,8 @@ final class HomeUITests: XCTestCase {
 
     /// 竖拍视频的封面铺满 16:9 的格子，上下各超出一大截（裁掉了，看不见）。看不见的部分不能挡点击。
     ///
-    /// iPadOS 16.1 上挡过（2026-12-28，新系统没事）：封面一出来，上面的「最新添加」和「…」就点不开；
-    /// 点上一排卡片的下半截，点中的是下一排的竖拍视频。
+    /// iPadOS 16.1 上挡过（2026-12-28，新系统没事）：封面一出来，上面的「最新添加」和「…」就点不开。
+    /// 1.3.6 修过「重选缩略图」里同一类的毛病，那次是点哪张都会错，所以这里连卡片一起测。
     @MainActor
     func testTallCoversDoNotBlockTaps() throws {
         let ui = AppDriver(test: self)

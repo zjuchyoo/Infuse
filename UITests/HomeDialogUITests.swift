@@ -112,7 +112,13 @@ final class HomeDialogUITests: XCTestCase {
         ui.chooseAddFolder()
         ui.waitForFolderPicker("点「添加文件夹」应该弹出选文件夹的页面")
         ui.tapInPicker(["On My iPad", "我的 iPad", "我的iPad"], "左边应该有「我的 iPad」")
-        ui.tapInPicker(["测试影片"], "「我的 iPad」里应该有刚放进去的文件夹")
+        ui.tapInPicker(["测试影片"], above: 45, "「我的 iPad」里应该有刚放进去的文件夹")
+        let inside = ui.app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH '海边'")).firstMatch
+        if !inside.waitForExistence(timeout: 10) {
+            ui.screenshot("点了文件夹之后")
+            print("选文件夹的页面（点了文件夹之后）：\n\(ui.app.debugDescription)")
+            XCTFail("点文件夹应该进到里面，看得到里面的视频")
+        }
         ui.tapInPicker(["Open", "打开"], "选文件夹的页面应该有「打开」")
 
         let card = ui.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'video:' AND label CONTAINS '海边'")).firstMatch
@@ -169,15 +175,20 @@ private extension AppDriver {
         entry.tap()
     }
 
-    /// 在选文件夹的页面里点一下写着其中一个名字的东西（系统是英文的，真机是中文的）。
-    func tapInPicker(_ names: [String], _ message: String) {
-        let item = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", names)).firstMatch
-        if !item.waitForExistence(timeout: 15) {
+    /// 在选文件夹的页面里点一下写着其中一个名字的东西（模拟器的系统是英文的）。
+    /// 有好几个就点最左边的：已经在「我的 iPad」里时，左边那一栏和上面的标题都叫这个名字。
+    /// 按位置点，不问系统点不点得到：这一页是别的程序画的，旧系统上常说点不到。
+    /// - Parameter above: 往上挪多少再点。文件夹要点图标，点名字是改名。
+    func tapInPicker(_ names: [String], above: CGFloat = 0, _ message: String) {
+        let found = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", names))
+        if !found.firstMatch.waitForExistence(timeout: 15) {
             screenshot("失败：\(message)")
             print("选文件夹的页面（没找到 \(names)）：\n\(app.debugDescription)")
             XCTFail(message)
         }
-        item.tap()
+        let item = found.allElementsBoundByIndex.min { $0.frame.minX < $1.frame.minX } ?? found.firstMatch
+        item.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: above > 0 ? 0 : 0.5))
+            .withOffset(CGVector(dx: 0, dy: -above)).tap()
         Thread.sleep(forTimeInterval: 2)
     }
 

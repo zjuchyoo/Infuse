@@ -102,8 +102,8 @@ struct ThumbnailView: View {
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .overlay {
                 if let image {
-                    // 竖拍视频铺满 16:9 时上下超出一大截，`clipShape` 只裁画面、不裁点击。新系统靠卡片的 contentShape 就够了，
-                    // iOS 16 上超出的部分照样挡着上面的菜单按钮和上一排的卡片（看不见，但点不动），所以图片不接点击。
+                    // 竖拍视频铺满 16:9 时上下超出一大截，`clipShape` 只裁画面、不裁点击。iOS 16 上超出的部分（看不见）
+                    // 会挡住上面的「排序」和「…」：菜单按钮要系统先找得到它，先找到的却是盖在上面的图片。所以图片不接点击。
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
