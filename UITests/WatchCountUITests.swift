@@ -65,6 +65,11 @@ final class WatchCountUITests: XCTestCase {
         XCTAssertEqual(count.label, "0 次")
         // 加减号的无障碍名字跟着系统语言变，按位置点：左边是减，右边是加
         let stepper = ui.app.steppers["detail.watchStepper"].buttons
+        if !stepper.element(boundBy: 1).waitForExistence(timeout: 5) {
+            ui.screenshot("找加减号", intoLog: true)
+            print("首页界面结构（详细信息里找不到加减号）：\n\(ui.app.debugDescription)")
+            XCTFail("详细信息里应该有加减号")
+        }
         for expected in 1...3 {
             stepper.element(boundBy: 1).tap()
             waitUntil("点一下加号应该是 \(expected) 次", ui) { count.label == "\(expected) 次" }
