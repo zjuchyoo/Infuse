@@ -12,10 +12,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: old-sim-lab-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   lab:
     strategy:
@@ -23,10 +19,12 @@ jobs:
       matrix:
         include:
           - runner: macos-26-intel
-            tries: /Applications/Xcode_26.6.app:plain /Applications/Xcode_26.6.app:quiet /Applications/Xcode_26.3.app:plain /Applications/Xcode_26.0.1.app:plain
+            os: "16.4"
+            tries: /Applications/Xcode_26.6.app:plain /Applications/Xcode_26.6.app:quiet
           - runner: macos-15-intel
-            tries: /Applications/Xcode_16.4.app:plain /Applications/Xcode_26.3.app:plain /Applications/Xcode_26.3.app:quiet
-    name: ${{ matrix.runner }}
+            os: "16.4"
+            tries: /Applications/Xcode_16.4.app:plain /Applications/Xcode_26.3.app:plain
+    name: ${{ matrix.runner }} ${{ matrix.os }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -38,4 +36,4 @@ jobs:
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
           echo "$RUNNER_TEMP/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
       - name: 试
-        run: tools/old-sim-lab/run.sh 16.1 ${{ matrix.tries }}
+        run: tools/old-sim-lab/run.sh ${{ matrix.os }} ${{ matrix.tries }}
