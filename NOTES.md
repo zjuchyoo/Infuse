@@ -71,7 +71,7 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/Resources/Assets.xcassets` | 图标（1.1.3 起是「Nyx」斜体字标，源文件 `tools/icon/nyx-icon.svg`，做法写在文件开头；用户签名时会换成自己的图）、强调色、启动背景色 |
 | `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`FrameCache`（前后 60 秒那套画面的目录、播放时的节奏、跟不跟得上、每张压多大）、`ScrubPlanner`（1.5：先备哪里、用多大力气、内存满了扔哪些）、`ScrubOverview`（1.5：整部片子那套）、`ScrubStats`（「显示滑动数据」）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting`、`Library`（排序、短片过滤、重名、缩略图缓存名）、`Thumbnails`（挑封面：候选时间点和打分） |
 | `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条（`PlayerUITests`）；画中画（`PipUITests`，只能在 iPad 模拟器上跑，iPhone 上跳过）；首页长按菜单、隐藏/恢复、排序、多选、短片过滤（`HomeUITests`）。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
-| `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；`scrub-lab/`（1.4 底层试验：小程序 `main.swift`、16 段各种毛病的短片、给命令加时限的 `with-limit.sh`）；`screens-from-log.py`（把界面测试日志里的截图还原出来）；`watch-hang.sh`（测试卡住时记下停在哪）、`no-screen-recording.py`（关掉测试录屏）；1.1.2 的拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上；`scrub-sim/`（左右滑的模拟：按真机量到的快慢在电脑上比几种改法，`tools/scrub-sim/run.sh`） |
+| `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`icon/concepts/`（2026-12-29 的三个新图标方案，等用户选）、`remote-ci.sh`（云端会话遥控的执行脚本）；`scrub-lab/`（1.4 底层试验：小程序 `main.swift`、16 段各种毛病的短片、给命令加时限的 `with-limit.sh`）；`screens-from-log.py`（把界面测试日志里的截图还原出来）；`watch-hang.sh`（测试卡住时记下停在哪）、`no-screen-recording.py`（关掉测试录屏）；1.1.2 的拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上；`scrub-sim/`（左右滑的模拟：按真机量到的快慢在电脑上比几种改法，`tools/scrub-sim/run.sh`） |
 | `release-notes/` | 每个版本的中文更新说明（发布 Release 时用） |
 
 ## 版本记录
@@ -140,7 +140,7 @@ gh workflow run ui-tests.yml --ref <分支>
   1. `project.yml`：`CFBundleDisplayName: Nyx`（「文件」App 里的文件夹名跟着它变成 Nyx，里面的东西不变）、相册权限说明、版本 1.1.3。
   2. 首页、文件夹空白提示里的「Infuse」都改成「Nyx」；`ios.yml` 出的包叫 `Nyx-<版本>.ipa`，发布页标题「Nyx <版本>」。
   3. 新图标：深夜蓝底（#232248→#07070E 径向渐变）+ 白到淡银紫的 Playfair Display Bold Italic「Nyx」，字宽占 62%，按笔画做了视觉居中，
-     加了 ±1.5 色阶颗粒防色阶。旧图标的 `tools/draw-icon.ps1` 删了。用户觉得自带图标一般般，签名时会换成自己的图，不用再打磨。
+     加了 ±1.5 色阶颗粒防色阶。旧图标的 `tools/draw-icon.ps1` 删了。用户觉得自带图标一般般，签名时会换成自己的图，不用再打磨。（2026-12-29 用户改主意了，要把图标做好看，见 `tools/icon/concepts/README.md`。）
   4. 还没编译发布：用户想让下一个助手（Claude Duet）来发，试试能不能接力。改名不动播放代码，不用跑界面测试。
 
 - 1.2（首页）：播放界面没动（只把 `close()` 改成可带完成回调，好让「分享进来」时先关掉正在放的视频再开新的）。
