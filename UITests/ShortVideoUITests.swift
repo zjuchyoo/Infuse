@@ -106,6 +106,11 @@ extension AppDriver {
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         let deadline = Date().addingTimeInterval(5)
         while toggle.value as? String != wanted && Date() < deadline { Thread.sleep(forTimeInterval: 0.2) }
+        if toggle.value as? String != wanted {
+            screenshot("开关没拨过去", intoLog: true)
+            print("探针 开关在 \(toggle.frame)，里面的开关：\(toggle.switches.allElementsBoundByIndex.map(\.frame))，屏幕 \(app.frame)")
+            print(app.debugDescription)
+        }
         XCTAssertEqual(toggle.value as? String, wanted, "开关应该拨过去了")
     }
 }
