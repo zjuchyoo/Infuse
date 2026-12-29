@@ -11,11 +11,16 @@ concurrency:
   cancel-in-progress: true
 jobs:
   home:
-    name: 模拟器主屏
-    runs-on: xcode-27
+    name: 模拟器主屏（${{ matrix.mac }}）
+    runs-on: ${{ matrix.mac }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-26-intel, xcode-27]   # iOS 26 的不用排队，iOS 27 的要等
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with: { ref: "${{ github.ref_name }}" }   # 轮到的时候取分支上最新的
       - name: 选模拟器，开始启动
         run: |
           set -euo pipefail
@@ -46,4 +51,4 @@ jobs:
         run: tools/icon/preview/render.sh /tmp/icon-shots/render27
       - uses: actions/upload-artifact@v7
         if: always()
-        with: { name: icon-home, path: /tmp/icon-shots, retention-days: 7 }
+        with: { name: "icon-home-${{ matrix.mac }}", path: /tmp/icon-shots, retention-days: 7 }

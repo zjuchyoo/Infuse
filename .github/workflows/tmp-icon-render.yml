@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
-      - run: xcodebuild -version && python3 tools/icon/preview/variants.py && ANGLES_FOR="Mix FlatIcon" tools/icon/preview/render.sh "$RUNNER_TEMP/shots"
+      - run: xcodebuild -version && python3 tools/icon/preview/variants.py && ANGLES_FOR="Nyx FlatIcon" tools/icon/preview/render.sh "$RUNNER_TEMP/shots"
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: icon-render, path: "${{ runner.temp }}/shots", retention-days: 7 }

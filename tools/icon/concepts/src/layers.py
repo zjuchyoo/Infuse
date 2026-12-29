@@ -31,9 +31,12 @@ def spline(Q,closed):
         a,b=p1+(p2-p0)/6,p2-(p3-p1)/6; s+=f'C{a[0]:.2f} {a[1]:.2f} {b[0]:.2f} {b[1]:.2f} {p2[0]:.2f} {p2[1]:.2f}'
     return s+('Z' if closed else '')
 n=len(P); a=P[np.arange(it,it+n)%n]; k=np.argmin(np.hypot(*(a-B).T)); w1=a[:k+1]; w2=np.vstack([a[k:],a[:1]])[::-1]; limb=w1 if w1[:,0].min()<w2[:,0].min() else w2
-# the dark side stops half way under the crescent, so no dark hairline shows along the bright limb
-r2=w2[::-1] if limb is w1 else w1; mid=PHASE*.5; q=(T[0]+B[0])/2-(left+PHASE-mid); r1=(L*L/4+q*q)/(2*q)
-body=spline(resample(r2 if np.hypot(*(r2[0]-T))<5 else r2[::-1],64,False),False)+f'A{r1:.2f} {r1:.2f} 0 0 1 {T[0]:.2f} {T[1]:.2f}Z'
+# under the crescent the dark side follows the bright limb, a little inside it: no corner at the tips for the system's highlight to turn into, and no dark hairline along the limb
+r2=w2[::-1] if limb is w1 else w1; r2=resample(r2 if np.hypot(*(r2[0]-T))<5 else r2[::-1],64,False)            # visible edge, top -> bottom
+l2=resample(limb if np.hypot(*(limb[0]-B))<5 else limb[::-1],64,False); t=np.gradient(l2,axis=0); t/=np.hypot(*t.T)[:,None]; q=np.stack([-t[:,1],t[:,0]],1)
+if (q[32]*(np.array([600,512])-l2[32])).sum()<0: q=-q                                                          # inwards
+e=np.hypot(*np.diff(l2,axis=0).T); e=np.r_[0,np.cumsum(e)]; l2=l2+q*(9*np.clip(np.minimum(e,e[-1]-e)/90,0,1)**.8)[:,None]
+body=spline(np.vstack([r2,l2[1:-1]]),True)
 open(OUT+'/Assets/body.svg','w').write(f'<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><path d="{body}" fill="{BASE}"/></svg>\n')
 # the crescent as a plain shape: only used for Android's one-colour icon
 M=np.array([left+PHASE,(T[1]+B[1])/2]); h=(T[0]+B[0])/2-M[0]; Rt=(L*L/4+h*h)/(2*h); cres=spline(resample(limb,44,False),False)+f'A{Rt:.2f} {Rt:.2f} 0 0 1 {T[0]:.2f} {T[1]:.2f}Z'

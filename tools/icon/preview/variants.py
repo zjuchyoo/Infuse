@@ -17,14 +17,12 @@ cres=lambda glass=False:group("Crescent",[layer("crescent","crescent.png",glass)
 dark=lambda tint=.30,**k:group("Dark side",[layer("shade","shade.png",False),layer("body","body.svg",True,tint)],**k)
 # JSON 里写在前面的一组在上层（2026-12-29 用 ictool 试出来的）
 V={
- # 立体的明暗是画好的，边缘那道会动的高光、投影交给系统
- "Mix":icon([cres(),dark(shadow=("neutral",.35)),sky()]),
- # 同上，暗面半透，后面的橙光渗进来
- "MixClear":icon([cres(),dark(.42,shadow=("neutral",.35),glassy=.35,blur=.5),sky()]),
- # 同上，月牙也当玻璃
- "MixLens":icon([cres(True),dark(None,shadow=("neutral",.35)),sky()]),
- # 不要投影
- "MixBare":icon([cres(),dark(.20,shadow=("none",0)),sky()]),
+ # 选中的做法：立体的明暗是画好的，暗面边缘那道会动的高光交给系统
+ "Nyx":icon([cres(),dark(shadow=("none",0)),sky()]),
+ # 加一点投影
+ "NyxShadow":icon([cres(),dark(shadow=("neutral",.35)),sky()]),
+ # 暗面半透，后面的橙光渗进来
+ "NyxGlass":icon([cres(),dark(.36,shadow=("none",0),glassy=.4,blur=.5),sky()]),
  # 现在这张平图，放进同一个格式里对照
  "FlatIcon":icon([group("Flat",[layer("flat","flat.png",False)],specular=False,shadow=("none",0))]),
 }
