@@ -1,13 +1,17 @@
 import XCTest
 
 /// 在主屏上翻到放图标的那一页，把系统的几种图标样式都截下来。哪一步不成就跳过，截到哪算哪。
-final class HomeScreenUITests: XCTestCase {
+@MainActor final class HomeScreen {
+    let test: XCTestCase
+    init(_ test: XCTestCase) { self.test = test }
     let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
     let folder = URL(fileURLWithPath: "/tmp/icon-shots", isDirectory: true)
 
     func snap(_ name: String) {
         Thread.sleep(forTimeInterval: 1.5)
-        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: folder.appendingPathComponent(name + ".png"))
+        let shot = XCUIScreen.main.screenshot()
+        try? shot.pngRepresentation.write(to: folder.appendingPathComponent(name + ".png"))
+        let keep = XCTAttachment(screenshot: shot); keep.name = name; keep.lifetime = .keepAlways; test.add(keep)
         print("截图：\(name)")
     }
 
@@ -33,8 +37,7 @@ final class HomeScreenUITests: XCTestCase {
         print("找不到：\(names)"); return false
     }
 
-    func testHomeScreen() throws {
-        continueAfterFailure = true
+    func run() {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         guard findPage() else { snap("0-找不到图标"); print(home.debugDescription); return XCTFail("主屏上没找到图标") }
         XCUIDevice.shared.appearance = .light; snap("1-浅色")
@@ -45,5 +48,12 @@ final class HomeScreenUITests: XCTestCase {
         guard tap(["Customize", "Customise", "自定义"]) else { snap("3-没有自定义"); print(home.debugDescription); return }
         snap("3-自定义"); print(home.debugDescription)
         for (n, names) in [("4-深色样式", ["Dark"]), ("5-透明样式", ["Clear"]), ("6-色调样式", ["Tinted"]), ("7-默认样式", ["Default", "Automatic"])] where tap(names) { snap(n) }
+    }
+}
+
+final class HomeScreenUITests: XCTestCase {
+    @MainActor func testHomeScreen() {
+        continueAfterFailure = true
+        HomeScreen(self).run()
     }
 }
