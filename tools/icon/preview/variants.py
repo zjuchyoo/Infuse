@@ -12,17 +12,19 @@ def group(name,layers,specular=True,shadow=("neutral",.5),glassy=0,blur=None,lig
     if blur is not None: g["blur-material"]=blur
     return g
 def icon(groups,fill="srgb:0.08235,0.07843,0.17255,1.00000"): return {"fill":{"solid":fill},"groups":groups,"supported-platforms":{"squares":"shared"}}
-sky=lambda:group("Sky",[layer("sky","sky.png",False)],specular=False,shadow=("none",0),**{"hidden-specializations":[{"appearance":"tinted","value":True}]})
-cres=lambda glass,**k:group("Crescent",[layer("crescent","crescent.svg",glass,1.0)],specular=glass,shadow=("none",0),**k)
+sky=lambda:group("Sky",[layer("sky","sky.png",False)],specular=False,shadow=("none",0))
+cres=lambda glass=False:group("Crescent",[layer("crescent","crescent.png",glass)],specular=glass,shadow=("none",0))
+dark=lambda tint=.30,**k:group("Dark side",[layer("shade","shade.png",False),layer("body","body.svg",True,tint)],**k)
+# JSON 里写在前面的一组在上层（2026-12-29 用 ictool 试出来的）
 V={
- # 不透明的石头：暗面和月牙各自一圈高光
- "GlassA":icon([cres(True),group("Dark side",[layer("body","body.svg",True,.42)]),sky()]),
- # 深色玻璃：暗面透一点后面的橙光，月牙当成光，不当玻璃
- "GlassB":icon([cres(False),group("Dark side",[layer("body","body.svg",True,.42)],glassy=.45,blur=.5),sky()]),
- # 整颗月亮算一块玻璃：只有外轮廓一圈高光，明暗交界线上没有
- "GlassC":icon([group("Moon",[layer("crescent","crescent.svg",True,1.0),layer("body","body.svg",True,.42)],lighting="combined"),sky()]),
- # 试层的先后顺序（A 倒过来）：哪个图看得到月亮，哪个顺序就是对的
- "OrderTest":icon([sky(),group("Dark side",[layer("body","body.svg",True,.42)]),cres(True)]),
+ # 立体的明暗是画好的，边缘那道会动的高光、投影交给系统
+ "Mix":icon([cres(),dark(shadow=("neutral",.35)),sky()]),
+ # 同上，暗面半透，后面的橙光渗进来
+ "MixClear":icon([cres(),dark(.42,shadow=("neutral",.35),glassy=.35,blur=.5),sky()]),
+ # 同上，月牙也当玻璃
+ "MixLens":icon([cres(True),dark(None,shadow=("neutral",.35)),sky()]),
+ # 不要投影
+ "MixBare":icon([cres(),dark(.20,shadow=("none",0)),sky()]),
  # 现在这张平图，放进同一个格式里对照
  "FlatIcon":icon([group("Flat",[layer("flat","flat.png",False)],specular=False,shadow=("none",0))]),
 }

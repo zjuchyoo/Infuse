@@ -9,8 +9,8 @@ for name,n in (('mdpi',108),('hdpi',162),('xhdpi',216),('xxhdpi',324),('xxxhdpi'
     o=np.stack([np.asarray(Image.fromarray(out[...,c]).resize((n,n),Image.LANCZOS)) for c in range(3)],-1)      # shrink in linear light
     save(o,f'{RES}/mipmap-{name}/ic_launcher_foreground.png',dither=.6,seed=5)
 # one-colour version: only opacity counts, the launcher picks the colour
-import re; A=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..','Nyx.icon','Assets')
-path=lambda f: re.search(r'<path d="([^"]+)"',open(f'{A}/{f}.svg').read()).group(1)
+import re; HERE=os.path.dirname(os.path.abspath(__file__)); SVG={'body':HERE+'/../../Nyx.icon/Assets/body.svg','crescent':HERE+'/crescent.svg'}      # both written by layers.py
+path=lambda f: re.search(r'<path d="([^"]+)"',open(SVG[f]).read()).group(1)
 os.makedirs(RES+'/drawable',exist_ok=True)
 open(RES+'/drawable/ic_launcher_monochrome.xml','w',encoding='utf8').write(f'''<?xml version="1.0" encoding="utf-8"?>
 <!-- 安卓 13 起「主题图标」用的单色版，由 tools/icon/concepts/src/android.py 生成 -->

@@ -18,4 +18,4 @@ XML
   /usr/libexec/PlistBuddy -c "Merge $T/$1.plist" "$APP/Info.plist"; ls -l "$APP"; codesign -s - --force "$APP"; xcrun simctl install "$UDID" "$APP"; echo "装好：$1"
 }
 one Flat "$ROOT/App/Resources/Assets.xcassets" AppIcon
-for n in GlassA GlassB GlassC; do one "$n" "$HERE/icons/$n.icon" "$n"; done
+for n in Mix MixClear MixLens; do one "$n" "$HERE/icons/$n.icon" "$n"; done

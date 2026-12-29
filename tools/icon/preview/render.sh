@@ -11,3 +11,8 @@ for icon in "$HERE"/icons/*.icon; do n=$(basename "$icon" .icon)
     [ -s "$f" ] && { echo "画好：$n $r"; rm -f "$OUT/$n-$r.txt"; } || { echo "没画出来：$n $r"; head -5 "$OUT/$n-$r.txt"; }
   done
 done
+# 光从不同角度照过来（手机一歪，高光会跟着跑）
+for n in ${ANGLES_FOR:-}; do for a in -180 -135 -90 -45 0 45 90 135; do
+  "$ICT" "$HERE/icons/$n.icon" --export-image --output-file "$OUT/$n-angle$a.png" --platform iOS --rendition Default --width 512 --height 512 --scale 1 --light-angle "$a" 2>&1 | head -3
+done; done
+exit 0

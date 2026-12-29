@@ -27,7 +27,7 @@ def render(N=1024, phase=104, pal='orbit', dec=3.0, gain=1.0, bg0=.56, bg1=1., b
     b=b+(np.clip(1-nz,0,1)**2.2*np.clip(-nx*.4+ny,0,1)*warm)[...,None]*C('#FF8A3C')
     near=np.clip(blur(litc,11*s)*2.0,0,1); wrap=np.exp(-np.clip(-dt,0,None)/6.0)*wrapw*near; b=b+wrap[...,None]*C('#FF7A12')
     w=np.maximum(-d,0)+np.maximum(dt,0); q=np.clip(-d/np.maximum(w,1),0,1); day=ramp(q,list(lit))
-    ins=day*litc[...,None]+b*(1-litc[...,None]); return sky*(1-body[...,None])+ins*body[...,None],dict(P=P,d=d,dt=dt,nz=nz,z=z)
+    ins=day*litc[...,None]+b*(1-litc[...,None]); return sky*(1-body[...,None])+ins*body[...,None],dict(P=P,d=d,dt=dt,nz=nz,z=z,sky=sky,dark=b,day=day,lit=litc,body=body)
 def finish(out, path, seed=5):
     """box down to one pixel per unit, then a grain of noise so dark gradients do not band"""
     f=int(out.shape[0]//SIZE); o=down(out,f) if f>1 else out; save(o,path,dither=.8,seed=seed)

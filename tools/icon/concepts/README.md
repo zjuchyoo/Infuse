@@ -30,7 +30,7 @@
 2. 苹果的分层图标（`.icon` 格式）：草稿在 `tools/icon/Nyx.icon`（夜空、暗面、月牙三层，`src/layers.py` 生成），**还没在 Mac 上看过，工程也没用它**。
    高光、投影交给系统，层里只留干净的形状。要在 iOS 27 的模拟器主屏上和平图并排看，六种外观（默认、深色、透明浅 / 深、色调浅 / 深）都看一遍，好看了再接进工程。
    `icon.json` 的写法是照一个第三方小工具推的，第一次在 Mac 上跑先看 `ictool` 认不认。
-   预览工具：`tools/icon/preview`（三种玻璃效果 `variants.py`，苹果自己的画法 `render.sh`，模拟器主屏拍照 `make-apps.sh` + `UITests`）。用临时的 `.github/workflows/tmp-icon.yml` 跑，结果在产物 `icon-render`、`icon-home` 里；挑好就删掉这个 workflow。
+   预览工具：`tools/icon/preview`（三种玻璃效果 `variants.py`，苹果自己的画法 `render.sh`，模拟器主屏拍照 `make-apps.sh` + `UITests`）。用临时的 `.github/workflows/tmp-icon-*.yml` 跑，结果在产物 `icon-render`、`icon-home` 里；挑好就删掉这个 workflow。
 3. ~~安卓的图标~~ 已换（2026-12-29）：`src/android.py` 在宽 1.5 倍的画布上重画同一个场景（安卓的桌面会切成圆形、方圆形，还会晃一下露出外圈），五种尺寸都换了，
    另加了安卓 13「主题图标」用的单色版 `drawable/ic_launcher_monochrome.xml`。资源用 aapt2 编译、链接过，切成圆形和方圆形也看过；**还没出过带新图标的安装包**，下次出安卓版时一起带上。
 4. 新图标还没在真机上看过，等用户装上 1.6 说感觉。
