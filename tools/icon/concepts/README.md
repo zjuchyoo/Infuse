@@ -41,10 +41,13 @@
      但配出来的把 iOS 26 的外框反光画死在图上，圆角也对不上；在 iPadOS 16.1 的主屏上，左上角和右下角各有一圈发糊的灰边。
      换掉那张自动配的平图没有别的办法（Xcode 26.6 上试过，run 52591659306）：工程里再放一张同名的平图、换前后顺序、网上流传的隐藏开关
      `--enable-icon-stack-fallback-generation=disabled`，配出来的都和原来逐像素一样；只有打包时直接指名要平图才行。
-   - 预览工具在 `tools/icon/preview`：几种做法 `variants.py`，苹果自己的画法 `render.sh`，模拟器主屏拍照 `make-apps.sh` + `UITests`。跑它们的临时 workflow 已经删了，要再用就从提交 2d4ef83 拷回 `.github/workflows/tmp-icon-*.yml`。
+   - 验证过的（2026-12-29，都用真的 Nyx）：自签版带的是分层图标，和 1.6 编译号 33 那包比，主程序逐字节一样，只差图标和编译号（run 52592986521）；
+     巨魔版借 `claude/blissful-gauss-t3xd0z` 的代码编的，自动挑了平图，过了那边的 `tools/check-package.py`，iPadOS 16.1 主屏上边缘是干净的（run 52602033678）。
+     **还差一样**：Xcode 26.6 编出来的包在 iOS 27 主屏上什么样还没看到，那种云端机器（`xcode-27`）一直没分到（run 52592986575，没分到就重排，编好的 App 在产物 `nyx-sim-layered` 里，留 7 天）。前面拍的 iOS 27 图是 Xcode 27.1 编的空壳。
+   - 预览工具在 `tools/icon/preview`：几种做法 `variants.py`，苹果自己的画法 `render.sh`，模拟器主屏拍照 `make-apps.sh` + `UITests`。跑它们的临时 workflow 已经删了，要再用就从提交 2d4ef83 拷回 `.github/workflows/tmp-icon-*.yml`；用真的 Nyx 验证的那两个在提交 cbaba3c。
 3. ~~安卓的图标~~ 已换（2026-12-29）：`src/android.py` 在宽 1.5 倍的画布上重画同一个场景（安卓的桌面会切成圆形、方圆形，还会晃一下露出外圈），五种尺寸都换了，
    另加了安卓 13「主题图标」用的单色版 `drawable/ic_launcher_monochrome.xml`。资源用 aapt2 编译、链接过，切成圆形和方圆形也看过；**还没出过带新图标的安装包**，下次出安卓版时一起带上。
-4. 新图标还没在真机上看过，等用户装上 1.6 说感觉。
+4. 新图标还没在真机上看过，等用户装上 1.6 说感觉。用户签名时要是自己换了图标，分层效果就没了（换上去的只是一张平图）。
 
 ## 重画
 
