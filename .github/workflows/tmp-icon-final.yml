@@ -14,45 +14,8 @@ concurrency:
 env:
   XCODEGEN: https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
 jobs:
-  pack:
-    name: 自签版（Xcode 26.6）
-    runs-on: macos-26-intel
-    timeout-minutes: 50
-    steps:
-      - uses: actions/checkout@v7
-      - name: 生成工程
-        run: |
-          set -euo pipefail
-          xcodebuild -version; mkdir -p "$RUNNER_TEMP/out"
-          curl -fsSL -o "$RUNNER_TEMP/x.zip" "$XCODEGEN"; unzip -q "$RUNNER_TEMP/x.zip" -d "$RUNNER_TEMP/x"
-          "$RUNNER_TEMP/x/xcodegen/bin/xcodegen" generate; grep -n "AppIcon" Infuse.xcodeproj/project.pbxproj
-      # 先编模拟器用的，好让排队等 iOS 27 的那台早点拿到
-      - name: 编给 iOS 27 模拟器看的
-        run: |
-          set -o pipefail
-          xcodebuild build -project Infuse.xcodeproj -scheme Infuse -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath sim \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO MARKETING_VERSION=1.6 CURRENT_PROJECT_VERSION=1 2>&1 | tee "$RUNNER_TEMP/sim.log" | grep -E "error:|warning: .*[Ii]con|BUILD" | head -30
-          (cd sim/Build/Products/Release-iphonesimulator && zip -qry "$RUNNER_TEMP/Nyx-sim.zip" Infuse.app)
-      - uses: actions/upload-artifact@v7
-        with: { name: nyx-sim-layered, path: "${{ runner.temp }}/Nyx-sim.zip", retention-days: 7 }
-      - name: 编安装包（和 ios.yml 一样）
-        run: |
-          set -o pipefail
-          xcodebuild build -project Infuse.xcodeproj -scheme Infuse -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build \
-            MARKETING_VERSION=1.6 CURRENT_PROJECT_VERSION=1 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E "error:|warning: .*[Ii]con|BUILD" | head -30
-      - name: 看包里有什么
-        run: |
-          set -euo pipefail
-          APP=build/Build/Products/Release-iphoneos/Infuse.app; OUT="$RUNNER_TEMP/out"
-          ls -l "$APP"; plutil -p "$APP/Info.plist" | grep -i "IconName\|Icon.*60"
-          xcrun assetutil --info "$APP/Assets.car" > "$OUT/assets.json"; cp "$APP"/*.png "$APP/Info.plist" "$OUT/"
-          mkdir -p "$RUNNER_TEMP/p/Payload"; cp -R "$APP" "$RUNNER_TEMP/p/Payload/"; (cd "$RUNNER_TEMP/p" && zip -qry "$OUT/check.ipa" Payload); ls -l "$OUT"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with: { name: icon-final-pack, path: "${{ runner.temp }}/out", retention-days: 7 }
-
   home16:
-    name: 巨魔版和 iPadOS 16.1 主屏
+    name: iPadOS 16.1 主屏
     runs-on: macos-26-intel
     timeout-minutes: 80
     steps:
@@ -97,6 +60,29 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: icon-final-ipad16, path: "${{ runner.temp }}/out", retention-days: 7 }
+
+  tipa:
+    name: 巨魔版安装包
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      # 巨魔版的代码在另一条分支上（还没合进 main），只借来编一次，图标换成这边的
+      - uses: actions/checkout@v7
+        with: { ref: claude/blissful-gauss-t3xd0z, path: tipa }
+      - name: 换图标，生成工程
+        working-directory: tipa
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          cp -R ../App/Resources/AppIconLayered.icon App/Resources/; cp ../App/Resources/Assets.xcassets/AppIcon.appiconset/* App/Resources/Assets.xcassets/AppIcon.appiconset/
+          python3 - <<'PY'
+          mine=open('../project.yml').read(); theirs=open('project.yml').read(); old='        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon\n'
+          assert theirs.count(old)==1; open('project.yml','w').write(theirs.replace(old,mine[mine.index('        # 图标有两份'):mine.index('        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME')]))
+          PY
+          git diff project.yml
+          curl -fsSL -o "$RUNNER_TEMP/x.zip" "$XCODEGEN"; unzip -q "$RUNNER_TEMP/x.zip" -d "$RUNNER_TEMP/x"
+          "$RUNNER_TEMP/x/xcodegen/bin/xcodegen" generate; grep -n "deploymentTarget" -A1 project.yml
       - name: 编巨魔版安装包（和 ios.yml 一样）
         working-directory: tipa
         run: |
