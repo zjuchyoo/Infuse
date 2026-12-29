@@ -79,6 +79,16 @@ final class PlaybackStore: ObservableObject {
         change { $0.copy(from: old, to: new) }
     }
 
+    #if DEBUG
+    /// 界面自动测试：写成以前看过 1 次（已经有记录的不动）。正式安装包里没有这段。
+    func pretendWatched(_ item: VideoItem, at date: Date) {
+        guard !history.contains(item.id) else { return }
+        var records = history.records
+        records[item.id] = PlaybackRecord(position: nil, duration: item.duration, lastPlayed: date)
+        history = WatchHistory(records: records, tallies: history.tallies)
+    }
+    #endif
+
     /// 播放界面出现时 true、消失时 false。消失时如果中间存过进度，通知首页一次。
     func holdHomeUpdates(_ hold: Bool) {
         holding = hold

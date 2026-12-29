@@ -52,8 +52,14 @@ struct HomeView: View {
                         if !library.isLoading { emptyState }
                     } else {
                         LazyVGrid(columns: columns, alignment: .leading, spacing: isWide ? 26 : 22) {
-                            ForEach(visible) { item in
-                                card(for: item)
+                            if Self.gridByItem {
+                                ForEach(visible) { item in
+                                    card(for: item)
+                                }
+                            } else {
+                                ForEach(Array(visible.enumerated()), id: \.offset) { slot in
+                                    card(for: slot.element)
+                                }
                             }
                         }
                         .padding(.top, 18)
@@ -155,6 +161,13 @@ struct HomeView: View {
         )
         .homeTestProbe()
     }
+
+    // 试验：老写法（按视频认卡片）和新写法（按第几格认）对比，试完去掉
+    #if DEBUG
+    static let gridByItem = ProcessInfo.processInfo.arguments.contains("-uiTestingGridByItem")
+    #else
+    static let gridByItem = false
+    #endif
 
     // MARK: - 视频卡片
 
@@ -289,6 +302,14 @@ struct HomeView: View {
         .font(.system(size: 16))
         .foregroundStyle(Palette.orange)
         .padding(.bottom, 2)
+        #if DEBUG
+        .background(
+            GeometryReader { proxy in
+                let top = proxy.frame(in: .global).minY
+                Color.clear.onChange(of: top, initial: true) { _, value in HomeScrollLog.shared.report(value) }
+            }
+        )
+        #endif
     }
 
     private var sortMenu: some View {
@@ -878,6 +899,7 @@ private extension View {
                 }
                 // 1.3.7：逐帧的方向记录（数回首页时转了几次）
                 OrientationLogProbe()
+                HomeScrollProbe()
             }
         )
         #else

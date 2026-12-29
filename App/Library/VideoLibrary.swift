@@ -66,7 +66,10 @@ final class VideoLibrary: ObservableObject {
         photoCount = photos.count
         fileCount = files.count
         folderCount = folderItems.count
-        let all = photos + files + folderItems
+        var all = photos + files + folderItems
+        #if DEBUG
+        all += TestingLibrary.extraVideos(from: files)
+        #endif
         // 1.6：先认出改了名、挪了地方的，再给首页，免得闪一下「未看」
         KnownVideos.shared.follow(all)
         items = all
