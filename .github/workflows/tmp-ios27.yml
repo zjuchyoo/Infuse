@@ -1,0 +1,158 @@
+# 临时：在 iOS 27.2 的模拟器（和用户手机同一个版本）上，看完一个视频回首页，列表跳不跳。查清就删。
+name: 临时试验：iOS 27 上看完回首页跳不跳
+
+on:
+  push:
+    branches: ["claude/serene-clarke-5cqz9f"]
+    paths: [".github/workflows/tmp-ios27.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tmp-ios27-app
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: 新旧写法对比（真的 App）
+    runs-on: macos-26
+    timeout-minutes: 110
+    env:
+      XCODEGEN_VERSION: "2.49.0"
+      BUNDLE_ID: dev.local.infuse
+    steps:
+      # 试验那个提交：新旧两种写法都在里面
+      - uses: actions/checkout@v7
+        with:
+          ref: 15ab05a06ae1b9297d5bc5d35523f17a4874d77e
+
+      - name: 后台下载 iOS 27.2 模拟器
+        run: |
+          cat > "$RUNNER_TEMP/get-ios27.sh" <<'SH'
+          for version in 24B8117 27.2 24B91016s 27.1 27.0; do
+            echo "$(date +%T) 下载 $version"
+            if xcodebuild -downloadPlatform iOS -buildVersion $version > "$RUNNER_TEMP/download.log" 2>&1; then
+              echo "$(date +%T) 下载好了 $version"
+              tr '\r' '\n' < "$RUNNER_TEMP/download.log" | tail -3
+              touch "$RUNNER_TEMP/ios27-ok"
+              exit 0
+            fi
+            echo "$(date +%T) 没下成 $version："
+            tr '\r' '\n' < "$RUNNER_TEMP/download.log" | tail -8
+          done
+          SH
+          nohup bash "$RUNNER_TEMP/get-ios27.sh" > "$RUNNER_TEMP/get-ios27.log" 2>&1 &
+          sleep 20; cat "$RUNNER_TEMP/get-ios27.log"
+
+      - name: 借用另一条分支上「直接打开测试程序」的脚本
+        run: |
+          git fetch -q --depth 1 origin claude/blissful-gauss-t3xd0z
+          git show FETCH_HEAD:tools/ui-tests-directly.sh > "$RUNNER_TEMP/ui-tests-directly.sh"
+          chmod +x "$RUNNER_TEMP/ui-tests-directly.sh"
+          # 直接打开时没有测试配置，要写明测哪个 App
+          sed -i '' 's/let app = XCUIApplication()/let app = XCUIApplication(bundleIdentifier: "dev.local.infuse")/' UITests/PlayerUITests.swift
+          grep -n 'let app = XCUIApplication' UITests/PlayerUITests.swift
+
+      - name: 生成工程和测试视频
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+          "$RUNNER_TEMP/xcodegen/xcodegen/bin/xcodegen" generate
+          python3 tools/no-screen-recording.py Infuse.xcodeproj
+          swift tools/make-test-videos.swift "$RUNNER_TEMP/media"
+
+      - name: 编译（模拟器、Debug）
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
+            -destination "generic/platform=iOS Simulator" -derivedDataPath build ARCHS=arm64 \
+            2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E "error:|TEST BUILD" | head -40
+
+      - name: 等模拟器下载好
+        timeout-minutes: 45
+        run: |
+          while pgrep -f get-ios27.sh > /dev/null; do sleep 10; done
+          cat "$RUNNER_TEMP/get-ios27.log"
+          xcrun simctl list runtimes
+          xcrun simctl runtime list
+          test -f "$RUNNER_TEMP/ios27-ok"
+
+      - name: 建缓存、开机
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          echo "$(date +%T) 建系统缓存"
+          xcrun simctl runtime dyld_shared_cache update --all 2>&1 | tail -3 || true
+          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c '
+          import json, sys
+          found = [r for r in json.load(sys.stdin)["runtimes"] if ".iOS-27" in r["identifier"]]
+          for r in found: print(r["name"], r["buildversion"], r.get("isAvailable"), r.get("availabilityError"), file=sys.stderr)
+          print(found[-1]["identifier"])')
+          UDID=$(xcrun simctl create "Nyx 27" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max "$RUNTIME")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          echo "$(date +%T) 开机 $UDID"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b | tail -3
+          echo "$(date +%T) 开好了"
+
+      - name: 安装 App、授权相册、放进测试视频
+        run: |
+          set -euo pipefail
+          MEDIA="$RUNNER_TEMP/media"
+          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/Infuse.app
+          xcrun simctl privacy "$UDID" grant photos "$BUNDLE_ID" || true
+          xcrun simctl addmedia "$UDID" "$MEDIA/landscape.mp4" "$MEDIA/portrait.mp4"
+          DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)
+          mkdir -p "$DATA/Documents"
+          cp "$MEDIA/landscape.mp4" "$MEDIA/portrait.mp4" "$DATA/Documents/"
+          sleep 30; uptime
+
+      - name: 跑新旧写法对比
+        timeout-minutes: 60
+        run: |
+          RESULTS="$RUNNER_TEMP/results"; mkdir -p "$RESULTS/shots"
+          (while true; do xcrun simctl io "$UDID" screenshot --type=jpeg "$RESULTS/shots/$(date +%H%M%S).jpg" > /dev/null 2>&1; sleep 4; done) &
+          CAMERA=$!
+          trap 'kill $CAMERA 2>/dev/null || true' EXIT
+          show() { grep --line-buffered -E "Test Case|error:|探针|failed to initialize|hung before" | while IFS= read -r line; do echo "$(date +%T) $line"; done; }
+          # 先试平常的跑法；5 分钟还没有一项开始，就改成直接打开测试程序
+          xcodebuild test-without-building \
+            -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
+            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build \
+            -resultBundlePath "$RUNNER_TEMP/UITests.xcresult" \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 300 \
+            -only-testing:InfuseUITests/HomeScrollUITests > "$RESULTS/xcodebuild-test.log" 2>&1 &
+          BUILD=$!
+          for _ in $(seq 1 60); do
+            grep -q "Test Case .* started" "$RESULTS/xcodebuild-test.log" && break
+            kill -0 $BUILD 2>/dev/null || break
+            sleep 5
+          done
+          if grep -q "Test Case .* started" "$RESULTS/xcodebuild-test.log"; then
+            echo "$(date +%T) 平常的跑法行"
+            tail -n +1 -f "$RESULTS/xcodebuild-test.log" | show &
+            wait $BUILD || true
+            sleep 3
+            pkill -f "tail -n \+1 -f" || true
+            exit 0
+          fi
+          echo "$(date +%T) 平常的跑法起不来，最后说："
+          tail -15 "$RESULTS/xcodebuild-test.log" | cut -c1-400
+          kill $BUILD 2>/dev/null || true
+          "$RUNNER_TEMP/ui-tests-directly.sh" build/Build/Products/Debug-iphonesimulator "$RESULTS" InfuseUITests/HomeScrollUITests || true
+
+      - name: 上传截图和日志
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-test-results
+          path: |
+            ${{ runner.temp }}/results
+            ${{ runner.temp }}/get-ios27.log
+            ${{ runner.temp }}/build.log
+          retention-days: 14
