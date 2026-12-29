@@ -11,7 +11,7 @@ struct Item: Identifiable {
 }
 
 /// 从哪儿点开一个没看过的视频
-struct Scene {
+struct Spot {
     let name: String
     /// 看过次数多的在前（默认）还是少的在前
     let mostFirst: Bool
@@ -21,12 +21,12 @@ struct Scene {
     let row: Int
 
     static let all = [
-        Scene(name: "少的在前，最上面，点第 1 排", mostFirst: false, start: 0, row: 0),
-        Scene(name: "少的在前，最上面，点第 3 排", mostFirst: false, start: 0, row: 2),
-        Scene(name: "少的在前，滚下去一屏，点第 1 排", mostFirst: false, start: 900, row: 0),
-        Scene(name: "少的在前，滚下去一屏，点第 3 排", mostFirst: false, start: 900, row: 2),
-        Scene(name: "多的在前，滚到没看过的那段，点第 1 排", mostFirst: true, start: 4600, row: 0),
-        Scene(name: "多的在前，滚到没看过的那段，点第 3 排", mostFirst: true, start: 4600, row: 2),
+        Spot(name: "少的在前，最上面，点第 1 排", mostFirst: false, start: 0, row: 0),
+        Spot(name: "少的在前，最上面，点第 3 排", mostFirst: false, start: 0, row: 2),
+        Spot(name: "少的在前，滚下去一屏，点第 1 排", mostFirst: false, start: 900, row: 0),
+        Spot(name: "少的在前，滚下去一屏，点第 3 排", mostFirst: false, start: 900, row: 2),
+        Spot(name: "多的在前，滚到没看过的那段，点第 1 排", mostFirst: true, start: 4600, row: 0),
+        Spot(name: "多的在前，滚到没看过的那段，点第 3 排", mostFirst: true, start: 4600, row: 2),
     ]
 }
 
@@ -222,7 +222,7 @@ final class Driver {
                 ? [(.closing, false), (.closing, true), (.covered, false), (.after, false), (.bare, false)]
                 : [(.closing, false), (.closing, true), (.after, false)]
             for (moment, isLandscape) in moments {
-                for scene in Scene.all {
+                for scene in Spot.all {
                     await one(style, moment, isLandscape: isLandscape, scene: scene)
                 }
             }
@@ -231,7 +231,7 @@ final class Driver {
         exit(0)
     }
 
-    private func one(_ style: Style, _ moment: Moment, isLandscape: Bool, scene: Scene) async {
+    private func one(_ style: Style, _ moment: Moment, isLandscape: Bool, scene: Spot) async {
         store.reset(style, mostFirst: scene.mostFirst)
         await pause(0.5)
         let name = "\(style.rawValue)｜\(moment.rawValue)\(isLandscape ? "（横屏视频）" : "")｜\(scene.name)"

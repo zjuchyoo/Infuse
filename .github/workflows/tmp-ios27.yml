@@ -58,6 +58,11 @@ jobs:
               -destination "generic/platform=iOS Simulator" -derivedDataPath build ARCHS=arm64 \
               2>&1 | tee "$RUNNER_TEMP/build-$which.log" | grep -E "error:|TEST BUILD" | head -40)
           done
+          otool -l new/build/Build/Products/Debug-iphonesimulator/Infuse.app/Infuse | grep -A4 LC_BUILD_VERSION | grep sdk
+
+      - name: 编译小模型
+        continue-on-error: true
+        run: |
           APP=Lab.app; mkdir -p "$APP"
           xcrun -sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -suppress-warnings \
             -target arm64-apple-ios17.0-simulator -o "$APP/Lab" new/tools/scroll-lab/Lab.swift
@@ -85,7 +90,6 @@ jobs:
           PLIST
           codesign -s - --force "$APP"
           otool -l "$APP/Lab" | grep -A4 LC_BUILD_VERSION | grep sdk
-          otool -l new/build/Build/Products/Debug-iphonesimulator/Infuse.app/Infuse | grep -A4 LC_BUILD_VERSION | grep sdk
 
       - name: 打包交给 iOS 27 的机器
         run: |
