@@ -1,0 +1,44 @@
+# 临时：自动配的平图带一圈灰边，试试老系统能不能用回自己画的那张。只编图标，一两分钟；看完就删
+name: 图标接入：老系统用哪张
+on:
+  push:
+    branches: ["claude/elegant-hawking-6g963g"]
+    paths: [".github/workflows/tmp-icon-old.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: icon-old
+  cancel-in-progress: true
+jobs:
+  old:
+    name: 老系统用哪张
+    runs-on: macos-26-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          xcodebuild -version; OUT="$RUNNER_TEMP/out"; mkdir -p "$OUT"; cd "$RUNNER_TEMP"
+          I="$GITHUB_WORKSPACE/App/Resources/AppIcon.icon"
+          cat_() { # cat_ <资源目录> <图标名>：把自己画的平图放进资源目录
+            mkdir -p "$1/$2.appiconset"; cp "$GITHUB_WORKSPACE/tools/icon/concepts/moon-ink.png" "$1/$2.appiconset/$2.png"
+            echo '{"info":{"author":"xcode","version":1}}' > "$1/Contents.json"
+            echo "{\"images\":[{\"filename\":\"$2.png\",\"idiom\":\"universal\",\"platform\":\"ios\",\"size\":\"1024x1024\"}],\"info\":{\"author\":\"xcode\",\"version\":1}}" > "$1/$2.appiconset/Contents.json"; }
+          cat_ Same.xcassets AppIcon; cat_ Other.xcassets AppIconFlat
+          try() { # try <名字> <最低系统> <图标名> <其余参数...>
+            local n="$1" min="$2" name="$3"; shift 3; mkdir -p "$OUT/$n"; echo "=== $n"
+            xcrun actool "$@" --compile "$OUT/$n" --app-icon "$name" --platform iphoneos --target-device iphone --target-device ipad --minimum-deployment-target "$min" \
+              --output-partial-info-plist "$OUT/$n/i.plist" --errors --warnings --notices --output-format human-readable-text 2>&1 | grep -i "warning\|error\|notice" -A2 | head -12
+            xcrun assetutil --info "$OUT/$n/Assets.car" > "$OUT/$n/assets.json"; ls "$OUT/$n"; }
+          try 1-只有分层-16 16.0 AppIcon "$I"
+          try 2-同名平图-16 16.0 AppIcon "$I" Same.xcassets
+          try 3-同名平图-17 17.0 AppIcon "$I" Same.xcassets
+          try 4-同名平图-平图在前 16.0 AppIcon Same.xcassets "$I"
+          try 5-同名平图-关掉自动配 16.0 AppIcon "$I" Same.xcassets --enable-icon-stack-fallback-generation=disabled
+          try 6-指名要平图 16.0 AppIconFlat "$I" Other.xcassets
+          try 7-指名要分层 16.0 AppIcon "$I" Other.xcassets
+          strings - "$(xcrun -f actool)" | grep -i "fallback\|icon-stack\|design-gen" | head -20
+          D="$(xcode-select -p)/../"; grep -rl "enable-icon-stack-fallback-generation" "$D/SharedFrameworks" "$D/Developer/usr" "$D/PlugIns" "$D/Frameworks" 2>/dev/null | head
+          xcrun actool --help 2>&1 | grep -i "icon\|fallback" | head -20
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: icon-old, path: "${{ runner.temp }}/out", retention-days: 7 }
