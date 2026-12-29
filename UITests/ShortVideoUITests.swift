@@ -102,15 +102,12 @@ extension AppDriver {
         XCTAssertTrue(toggle.waitForExistence(timeout: 10), "「隐藏短视频」页面里应该有开关")
         let wanted = on ? "1" : "0"
         guard toggle.value as? String != wanted else { return }
-        // 整行都算这个开关，点中间点到的是字：点最右边
-        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        // 整行都算这个开关，点中间点到的是字：点最右边。
+        // 按 0.1 秒，和真手指差不多：测试工具的 tap() 按下和抬起几乎同时，机器慢的时候开关接不到（两种写法对比过，run 52511844006）
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).press(forDuration: 0.1)
         let deadline = Date().addingTimeInterval(5)
         while toggle.value as? String != wanted && Date() < deadline { Thread.sleep(forTimeInterval: 0.2) }
-        if toggle.value as? String != wanted {
-            screenshot("开关没拨过去", intoLog: true)
-            print("探针 开关在 \(toggle.frame)，里面的开关：\(toggle.switches.allElementsBoundByIndex.map(\.frame))，屏幕 \(app.frame)")
-            print(app.debugDescription)
-        }
+        if toggle.value as? String != wanted { screenshot("开关没拨过去", intoLog: true) }
         XCTAssertEqual(toggle.value as? String, wanted, "开关应该拨过去了")
     }
 }

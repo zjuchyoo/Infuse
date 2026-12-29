@@ -53,7 +53,7 @@ gh workflow run ui-tests.yml --ref <分支>
 |---|---|
 | `project.yml` | XcodeGen 配置；Info.plist 的内容也在这里（`App/Info.plist` 是生成的，不提交） |
 | `App/InfuseApp.swift` | 入口；音频会话设为 `.playback`（静音模式下也有声音） |
-| `App/Home/` | 首页（`HomeView`：排序、「…」菜单、长按菜单、多选、添加文件夹、分享进来）、视频卡片（`VideoCard`、`ThumbnailView`）、`HomeSheets`（详细信息、1.6 起能加减「看过几次」、已隐藏的视频、添加的文件夹、1.6 隐藏短视频） |
+| `App/Home/` | 首页（`HomeView`：排序、「…」菜单、长按菜单、多选、添加文件夹、分享进来）、转屏和退出播放后列表停在原处（1.6 `HomeScrollKeeper`）、视频卡片（`VideoCard`、`ThumbnailView`）、`HomeSheets`（详细信息、1.6 起能加减「看过几次」、已隐藏的视频、添加的文件夹、1.6 隐藏短视频） |
 | `App/Library/` | 视频来源：相册（`PhotoSource`）、Nyx 文件夹和添加的文件夹（`FolderSource`，书签存在 `AddedFolders`，Application Support/folders.json）、智能缩略图（`ThumbnailLoader`，缓存在 Caches/Thumbnails）、首页设置（`LibrarySettings`：排序、自动隐藏短视频、已隐藏）、改名和挪文件夹以后认亲（1.6 `KnownVideos`，存在 Application Support/known-videos.json）、详细信息（`VideoDetails`）、删除和分享进来（`VideoLibrary`） |
 | `App/Playback/` | 打开视频（`PlayerItemLoader`）、弹出播放界面、关掉后核对首页方向（`PlayerLauncher`、`HomeLayout`）、观看进度和看过几次（`PlaybackStore`，进度存在 Application Support/playback.json，**格式不能改**；次数单独存在 watch-counts.json，原因见 1.6） |
 | `App/Player/PlayerViewController.swift` | 播放界面（纯 UIKit）：手势、控制栏、续播、自动暂停、横竖屏、转圈、画中画（1.3，`PictureInPictureKeeper` 也在这个文件里） |
@@ -69,7 +69,7 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/Player/BrightnessController.swift`、`BoostRenderer.swift` | 亮度 0～200%：屏幕亮度 + 画面增亮（`AVVideoComposition` + `CIColorCubeWithColorSpace`，颜色表由 Core 生成） |
 | `App/Player/Views/` | 进度条（`SeekBar`，含精调）、拖动提示（`ScrubHUDView`）、亮度条、双击提示、控制栏、小胶囊 |
 | `App/Resources/Assets.xcassets` | 图标（1.1.3 起是「Nyx」斜体字标，源文件 `tools/icon/nyx-icon.svg`，做法写在文件开头；用户签名时会换成自己的图）、强调色、启动背景色 |
-| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`FrameCache`（前后 60 秒那套画面的目录、播放时的节奏、跟不跟得上、每张压多大）、`ScrubPlanner`（1.5：先备哪里、用多大力气、内存满了扔哪些）、`ScrubOverview`（1.5：整部片子那套）、`ScrubStats`（「显示滑动数据」）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting`、`Library`（排序、短片过滤、重名、缩略图缓存名）、`Thumbnails`（挑封面：候选时间点和打分）、`WatchCount`（1.6：怎么算看过一次）、`WatchHistory`（1.6：全部观看记录怎么改）、`VideoIdentity`（1.6：靠大小和时长认出改了名的） |
+| `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`FrameCache`（前后 60 秒那套画面的目录、播放时的节奏、跟不跟得上、每张压多大）、`ScrubPlanner`（1.5：先备哪里、用多大力气、内存满了扔哪些）、`ScrubOverview`（1.5：整部片子那套）、`ScrubStats`（「显示滑动数据」）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting`、`Library`（排序、短片过滤、重名、缩略图缓存名）、`Thumbnails`（挑封面：候选时间点和打分）、`WatchCount`（1.6：怎么算看过一次）、`WatchHistory`（1.6：全部观看记录怎么改）、`VideoIdentity`（1.6：靠大小和时长认出改了名的）、`HomeGrid`（1.6：首页卡片多大、一行几张、转屏以后该滚到哪） |
 | `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条（`PlayerUITests`）；画中画（`PipUITests`，只能在 iPad 模拟器上跑，iPhone 上跳过）；首页长按菜单、隐藏/恢复、排序、多选、短片过滤（`HomeUITests`）。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
 | `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；`scrub-lab/`（1.4 底层试验：小程序 `main.swift`、16 段各种毛病的短片、给命令加时限的 `with-limit.sh`）；`screens-from-log.py`（把界面测试日志里的截图还原出来）；`watch-hang.sh`（测试卡住时记下停在哪）、`no-screen-recording.py`（关掉测试录屏）；1.1.2 的拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上；`scrub-sim/`（左右滑的模拟：按真机量到的快慢在电脑上比几种改法，`tools/scrub-sim/run.sh`） |
 | `release-notes/` | 每个版本的中文更新说明（发布 Release 时用） |
@@ -307,7 +307,12 @@ gh workflow run ui-tests.yml --ref <分支>
      代替 1.2 的「实况和短片」（旧设置 `home.shortClips` 留着没动，退回旧版还认得）。「…」→「隐藏短视频：10 分钟以内」打开一页：开关、分钟数（直接打字或点加减号），下面写着藏几个、首页还剩几个。全藏光了，空白页上有「改分钟数」。
      数字不能边打边存：打「1」又删掉就成了 1 分钟。点进去先清空（原来的数变灰字），离开输入框或关掉页面才存；打的时候下面那行字先按正在打的数算。
      测试视频不到 3 分钟，开着首页就空了：带 `-uiTestingResetPlayback` 时默认关着，专门测它的 `ShortVideoUITests` 再带 `-uiTestingHideShortVideos`。`-uiTestingManyVideos` 让首页多 40 个视频（1～40 分钟各一个，21～40 看过 1 次，同样两个文件换了编号和名字）。
-  9. 考虑过没做：按次数加权的「熟悉度」分数（看不懂为什么是这个数）、清晰度和码率排序（没人天天按这个找片）、每次加 1 的日期（用不上）、备份 / 恢复（证书暂时不换，见 HANDOFF）。
+  9. **看完回首页，列表自己跳到最下面**（用户同一天报的：「用看过次数排序时，从一个未看的视频里退出回主页是会自动拉到最下面，别的排序场景没试过」）。和怎么排、看没看过都没关系，1.3.1 换首页样子时就有了；要三样凑齐：大屏 iPhone、滚得靠下、点的是横屏视频。
+     原因：Pro Max 这些大屏的 iPhone 横过来，系统的 `horizontalSizeClass` 也是 `.regular`。首页拿它当「是不是 iPad」来定卡片大小。播放横屏视频时屏幕转横，盖在下面的首页还是 440 点宽，却也收到了 `.regular`，在窄窄的一条里换成 iPad 的摆法：一行一张大卡片，内容从 11308 点高变成 35955，滚到的地方从 8194 挪到 24108；退出来又变回两张一行，iOS 27.2 上停在 10400，正好是最底下（iOS 26.5 上是往上跑三千）。
+     修法：卡片多大只看首页真的有多宽（Core `HomeCardSize.fitting`，首页外面包一层 `GeometryReader`），播放界面盖着的时候宽度没变，首页就一动不动。**以后首页别再用 `horizontalSizeClass`。**
+     手机横着拿退出来，首页是真的横着（一行 3 张），再竖回去，系统自己也保不住位置。`HomeScrollKeeper`（一个铺在卡片背后的透明 `UIView`）记着用户自己滚到了哪，宽度一变就算出那一排现在在哪、滚过去（Core `HomeGrid`、`HomeScroll`），变回原来的宽度就一点不差地放回去；用户再滚过，才从新的地方记起。
+     走过的弯路：先猜是「看完换了位置，列表跟着那个视频跑」，照着改了一版（按第几格认），在 iOS 26.5 上怎么试都不跳，还以为只有 27 才有。后来让 App 逐帧记下首页列表的位置、内容高、屏幕大小，一眼就看到打开视频的那一刻内容高变成了三倍；那一版和老写法跳得一模一样，已经改回来。**先量再改。**
+  10. 考虑过没做：按次数加权的「熟悉度」分数（看不懂为什么是这个数）、清晰度和码率排序（没人天天按这个找片）、每次加 1 的日期（用不上）、备份 / 恢复（证书暂时不换，见 HANDOFF）。
 - 1.5（播放时滑动更顺，整条进度条也顺，2026-12-25 发布，run 51798200493，编译号 26）：1.4 的反馈见下一条，方案用户看过说「可以，开工吧」。只改 iOS。
   1. **两套画面**，一共最多 260 MB（8GB 以上内存的手机：前后 60 秒 200 MB、整部片子 60 MB；`PicturePacker.Recipe.forThisDevice`）：
      - 当前位置前后各 60 秒，每一帧都有（`ScrubFrameIndex`）：左右滑用；
