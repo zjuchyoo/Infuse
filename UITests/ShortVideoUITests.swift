@@ -103,8 +103,11 @@ extension AppDriver {
         let wanted = on ? "1" : "0"
         guard toggle.value as? String != wanted else { return }
         // 整行都算这个开关，点中间点到的是字：点最右边。
-        // 按 0.1 秒，和真手指差不多：测试工具的 tap() 按下和抬起几乎同时，机器慢的时候开关接不到（两种写法对比过，run 52511844006）
-        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).press(forDuration: 0.1)
+        // 按 0.1 秒，和真手指差不多：测试工具的 tap() 按下和抬起几乎同时，机器慢的时候开关接不到（两种写法对比过，run 52511844006）。
+        // iPad 上按 0.8 秒：iPad 模拟器当自己接着键盘，按一下系统就要把界面翻一遍找方向键停在哪，慢机器上要 0.15～0.55 秒，
+        // 松手的消息晚到，开关就当没点（run 52580047172，见 NOTES.md「1.6」第 7 条）。iPhone 没有这一套。
+        let seconds = UIDevice.current.userInterfaceIdiom == .pad ? 0.8 : 0.1
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).press(forDuration: seconds)
         let deadline = Date().addingTimeInterval(5)
         while toggle.value as? String != wanted && Date() < deadline { Thread.sleep(forTimeInterval: 0.2) }
         if toggle.value as? String != wanted { screenshot("开关没拨过去", intoLog: true) }
