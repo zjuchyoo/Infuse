@@ -31,7 +31,7 @@ Nyx 是用户个人自用的 iOS / iPadOS 本地视频播放器（不上架）�
   先说「先交付给我ipa吧，我审核通过了你再提交GitHub，否则容易和那个窗口的提交打架」，后来改口「**那我收回这条指令。你来看着办，你知道还有个窗口在同时和你一起工作，在做1.5tipa，你俩不要打架即可，所有关于GitHub的指令现在听你的**」。
   定下来的做法：1.6 只推自己的分支 `claude/serene-clarke-5cqz9f`；安装包先直接发给用户试，用户说行了再发布 Release、合并 `main`。
   另一个窗口在 `claude/blissful-gauss-t3xd0z` 上做 1.5 巨魔版：它的分支、`screens-*` 分支都不碰（所以界面测试别勾 `demo`）；`ios.yml` 全仓库同时只能排一个，出包前先看它有没有在排队，不然会把它顶掉；谁后合并，谁先把 `main` 合进自己的分支。
-  合并时要手改一处（git 不会报撞车，但测试会找不到按钮）：另一个窗口的 `testTallCoversDoNotBlockTaps` 点的是老菜单名「时长（长的在前）」，1.6 的菜单改了，换成 `ui.chooseSort("时长")`（在 `WatchCountUITests.swift` 里）。首页卡片多大改由 Core `HomeCardSize.fitting` 决定，iPad 上和 1.5 一样是大卡片。iPad 模拟器（26.5）上 `HomeScrollUITests` 8 项全过（run 52549346358）；**旧系统 16.1 上还没跑过 1.6 的代码**，合并后要跑一遍 `HomeUITests`、`HomeScrollUITests`、`ShortVideoUITests`、`WatchCountUITests`。
+  合并时要手改一处（git 不会报撞车，但测试会找不到按钮）：另一个窗口的 `testTallCoversDoNotBlockTaps` 点的是老菜单名「时长（长的在前）」，1.6 的菜单改了，换成 `ui.chooseSort("时长")`（在 `WatchCountUITests.swift` 里）。首页卡片多大改由 Core `HomeCardSize.fitting` 决定，iPad 上和 1.5 一样是大卡片。iPad 模拟器（26.5）上 `HomeScrollUITests` 8 项全过（run 52549346358），首页、隐藏短视频、看过几次 11 项也过了：9 项 run 52549333287，另外两项改了测试的写法（App 没改）再各连跑 5 遍都过，详细信息那页要往下滚才看得全（run 52557031710），开关要按久一点（run 52583184717，原因见 `NOTES.md`「1.6」第 7 条）；**旧系统 16.1 上还没跑过 1.6 的代码**，合并后要跑一遍 `HomeUITests`、`HomeScrollUITests`、`ShortVideoUITests`、`WatchCountUITests`。
   第一个安装包（run 52369447350，编译号 30，没发布）用户装了，12-29 说「**计数功能目前没有问题，tipa还在测试中**」，另外提了两件，都做了：
   ① 改 bug：「我使用时发现用看过次数排序时，从一个未看的视频里退出回主页是会自动拉到最下面，别的排序场景没试过」。和排序没关系，是大屏 iPhone 播放横屏视频时，首页在底下被当成 iPad 重新排了一遍，1.3.1 就有了；连「手机横着拿退出来、再竖回去」也修了。原因和修法在 `NOTES.md`「版本记录 → 1.6」第 9 条。
   ② 小优化：「自动过滤10分钟以内的视频，这个10可以自己手动调整」。刚装上就开着，「…」→「隐藏短视频」里改几分钟或者关掉，代替了 1.2 的「实况和短片」。
