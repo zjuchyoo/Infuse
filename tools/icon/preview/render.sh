@@ -12,7 +12,11 @@ for icon in "$HERE"/icons/*.icon; do n=$(basename "$icon" .icon)
   done
 done
 # 光从不同角度照过来（手机一歪，高光会跟着跑）
-for n in ${ANGLES_FOR:-}; do for a in -180 -135 -90 -45 0 45 90 135; do
+for n in ${ANGLES_FOR:-}; do for a in $(seq -180 10 170); do
   "$ICT" "$HERE/icons/$n.icon" --export-image --output-file "$OUT/$n-angle$a.png" --platform iOS --rendition Default --width 512 --height 512 --scale 1 --light-angle "$a" 2>&1 | head -3
 done; done
+# 真正用到的小尺寸：主屏 60pt、「设置」29pt、通知 20pt，都是三倍屏
+for n in ${ANGLES_FOR:-}; do for z in 60 29 20; do for r in Default ClearLight ClearDark TintedDark; do
+  "$ICT" "$HERE/icons/$n.icon" --export-image --output-file "$OUT/$n-size$z-$r.png" --platform iOS --rendition $r --width $z --height $z --scale 3 2>&1 | head -3
+done; done; done
 exit 0
