@@ -109,7 +109,7 @@ final class HomeScrollUITests: XCTestCase {
 
     @MainActor
     private func landscapeVideo(_ ui: AppDriver) -> AppDriver.CardOnScreen? {
-        let found = ui.cardsOnScreen().first { $0.element.identifier == AppDriver.landscapeVideo }
+        let found = ui.cardsOnScreen().first { $0.id == AppDriver.landscapeVideo }
         if found == nil { XCTFail("屏幕上没有横屏视频") }
         return found
     }
@@ -163,9 +163,16 @@ final class HomeScrollUITests: XCTestCase {
     }
 }
 
+extension XCUIElementSnapshot {
+    /// 自己和里面的每一层，顺序和 XCUIElementQuery 数的一样
+    @MainActor var everything: [XCUIElementSnapshot] { [self] + children.flatMap { $0.everything } }
+}
+
 extension AppDriver {
     struct CardOnScreen {
         let element: XCUIElement
+        /// 「video:宽x高」
+        let id: String
         let title: String
         let isWatched: Bool
     }
@@ -176,15 +183,19 @@ extension AppDriver {
     }
 
     /// 整张都在屏幕上的卡片，从上往下、从左往右。
+    ///
+    /// 一次把整个界面问回来，自己挑。一张一张去问，英特尔的云端 Mac 忙的时候问一遍要半分钟，测试会超时。
     func cardsOnScreen() -> [CardOnScreen] {
-        let screen = app.frame.insetBy(dx: 0, dy: 40)
-        return allCards().allElementsBoundByIndex
-            .map { ($0, $0.frame, $0.label) }
-            .filter { screen.contains($0.1) }
-            .sorted { ($0.1.minY.rounded(), $0.1.minX) < ($1.1.minY.rounded(), $1.1.minX) }
-            .map { element, _, label in
+        guard let whole = try? app.snapshot() else { XCTFail("读不出界面上有什么"); return [] }
+        let screen = whole.frame.insetBy(dx: 0, dy: 40)
+        let all = allCards()
+        return whole.everything.filter { $0.elementType == .button && $0.identifier.hasPrefix("video:") }.enumerated()
+            .filter { screen.contains($0.element.frame) }
+            .sorted { ($0.element.frame.minY.rounded(), $0.element.frame.minX) < ($1.element.frame.minY.rounded(), $1.element.frame.minX) }
+            .map { index, card in
+                let label = card.label
                 let title = label.range(of: "第 [0-9]+ 个|landscape|portrait", options: .regularExpression).map { String(label[$0]) }
-                return CardOnScreen(element: element, title: title ?? label, isWatched: label.contains("看过 "))
+                return CardOnScreen(element: all.element(boundBy: index), id: card.identifier, title: title ?? label, isWatched: label.contains("看过 "))
             }
     }
 
