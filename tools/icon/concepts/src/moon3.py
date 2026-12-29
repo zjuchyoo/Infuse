@@ -10,11 +10,11 @@ def render3(N=1024, pal='ink', tex=.20, phase=108, bg0=.60, cr=.0, crn=70, crsee
     out,g=render(N=N,pal=pal,phase=phase,bg0=bg0,**k)
     if tex:
         x,y=grid(N); P=g['P']; left=P[:,0].min(); cy=(P[:,1].min()+P[:,1].max())/2; R=(P[:,1].max()-P[:,1].min())/2
-        m=seas(x,y,left+R*1.0,cy,R,strength=tex,seed=11); lit=np.clip(.5+g['dt'],0,1)*cover(g['d'],1024/N); edge=np.clip(-g['d']/26,0,1)     # keep the burning limb clean
+        m=seas(x,y,left+R*1.0,cy,R,strength=tex,seed=11); lit=np.clip(.5+g['dt'],0,1)*cover(g['d'],SIZE/N); edge=np.clip(-g['d']/26,0,1)     # keep the burning limb clean
         a=(lit*edge)[...,None]; out=out*(1-a)+out*np.stack([m**.55,m**1.0,m**1.6],-1)*a
     if cr:
         x,y=grid(N); P=g['P']; left=P[:,0].min(); it,ib=np.argmin(P[:,1]),np.argmax(P[:,1]); T,B=P[it],P[ib]; M=np.array([left+phase,(T[1]+B[1])/2]); h=(T[0]+B[0])/2-M[0]; L=np.hypot(*(B-T)); Rt=(L*L/4+h*h)/(2*h); o=np.array([M[0]+Rt,M[1]])
-        s=craters(x,y,scatter(P,left,T,B,o,Rt,n=crn,seed=crseed)); lit=np.clip(.5+g['dt'],0,1)*cover(g['d'],1024/N); far=np.clip(1-g['dt']/phase,0,1)      # 1 at the terminator, 0 at the limb
+        s=craters(x,y,scatter(P,left,T,B,o,Rt,n=crn,seed=crseed)); lit=np.clip(.5+g['dt'],0,1)*cover(g['d'],SIZE/N); far=np.clip(1-g['dt']/phase,0,1)      # 1 at the terminator, 0 at the limb
         a=(lit*(.25+.75*far))[...,None]*cr; sh=np.clip(-s,0,1.4)[...,None]*a; hi=np.clip(s,0,1.4)[...,None]*a
         out=out*(1-sh*np.array([.55,.85,1.0],np.float32)); out=out+(1-out)*hi*np.array([.7,.8,.8],np.float32)
     return out,g

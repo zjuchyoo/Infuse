@@ -8,7 +8,7 @@ PALS.update({
 def render(N=1024, phase=104, pal='orbit', dec=3.0, gain=1.0, bg0=.56, bg1=1., bgr=1000, glow=1., soft=.06, wrapw=.36, thick=1.7,
            lit=((0,'#FFFFFF'),(.28,'#FFF7E4'),(.70,'#FFD694'),(1,'#FFA24A')), weights=(.6,.40,.22,.12,.075,.05,.035),
            base='#05060D', skyc='#3B56A8', skyk=.30, rimc='#A9BEFF', rimk=.95, rimdir=(.62,-.78), rimp=3.2, stars=(), shape=None, warm=.10):
-    x,y=grid(N); px=1024/N; s=N/1024
+    x,y=grid(N); px=SIZE/N; s=N/SIZE
     P=body_outline(**(shape or {})); d=poly_sdf(x,y,P); body=cover(d,px)
     it,ib=np.argmin(P[:,1]),np.argmax(P[:,1]); T,Bm=P[it],P[ib]; left=P[:,0].min(); right=P[:,0].max(); M=np.array([left+phase,(T[1]+Bm[1])/2])
     h=(T[0]+Bm[0])/2-M[0]; L=np.hypot(*(Bm-T)); Rt=(L*L/4+h*h)/(2*h); o=np.array([M[0]+Rt,M[1]])
@@ -29,7 +29,7 @@ def render(N=1024, phase=104, pal='orbit', dec=3.0, gain=1.0, bg0=.56, bg1=1., b
     w=np.maximum(-d,0)+np.maximum(dt,0); q=np.clip(-d/np.maximum(w,1),0,1); day=ramp(q,list(lit))
     ins=day*litc[...,None]+b*(1-litc[...,None]); return sky*(1-body[...,None])+ins*body[...,None],dict(P=P,d=d,dt=dt,nz=nz,z=z)
 def finish(out, path, seed=5):
-    """box down to 1024, then a grain of noise so dark gradients do not band"""
-    f=out.shape[0]//1024; o=down(out,f) if f>1 else out; save(o,path,dither=.8,seed=seed)
+    """box down to one pixel per unit, then a grain of noise so dark gradients do not band"""
+    f=int(out.shape[0]//SIZE); o=down(out,f) if f>1 else out; save(o,path,dither=.8,seed=seed)
 if __name__=='__main__':
     kw=json.loads(sys.argv[2]) if len(sys.argv)>2 else {}; finish(render(**kw)[0],sys.argv[1])

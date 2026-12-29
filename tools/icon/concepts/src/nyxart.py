@@ -1,11 +1,12 @@
 """Shared helpers: grid, shapes as signed distance fields, glare, tone mapping, colour."""
-import numpy as np
+import os, numpy as np
 from scipy.ndimage import gaussian_filter, zoom
 from scipy.spatial import cKDTree
 from PIL import Image
 
-def grid(n, size=1024.0):
-    a=(np.arange(n)+.5)*size/n
+SIZE=float(os.environ.get('NYX_CANVAS',1024))   # width of the canvas in icon units; 1536 for Android (the outer third is only seen when the launcher moves it)
+def grid(n, size=None):
+    size=size or SIZE; a=(np.arange(n)+.5)*size/n
     x,y=np.meshgrid(a,a); return x.astype(np.float32),y.astype(np.float32)
 
 def srgb2lin(c):
