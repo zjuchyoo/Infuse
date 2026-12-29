@@ -1,0 +1,28 @@
+# 临时：看看排不排得到苹果芯片的云端 Mac、上面有没有 iOS 27 的模拟器。看完就删。
+name: 临时试验：找能跑 iOS 27 的机器
+
+on:
+  push:
+    branches: ["claude/serene-clarke-5cqz9f"]
+    paths: [".github/workflows/tmp-look.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  look:
+    name: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-27, macos-latest, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: 有什么
+        run: |
+          sw_vers; uname -m; sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string
+          ls -d /Applications/Xcode*.app
+          xcodebuild -version
+          xcrun simctl list runtimes
+          df -h / | tail -1
