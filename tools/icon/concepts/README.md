@@ -43,7 +43,7 @@
      `--enable-icon-stack-fallback-generation=disabled`，配出来的都和原来逐像素一样；只有打包时直接指名要平图才行。
    - 验证过的（2026-12-29，都用真的 Nyx）：自签版带的是分层图标，和 1.6 编译号 33 那包比，主程序逐字节一样，只差图标和编译号（run 52592986521）；
      巨魔版借 `claude/blissful-gauss-t3xd0z` 的代码编的，自动挑了平图，过了那边的 `tools/check-package.py`，iPadOS 16.1 主屏上边缘是干净的（run 52602033678）。
-     **还差一样**：Xcode 26.6 编出来的包在 iOS 27 主屏上什么样还没看到，那种云端机器（`xcode-27`）一直没分到（run 52592986575，没分到就重排，编好的 App 在产物 `nyx-sim-layered` 里，留 7 天）。前面拍的 iOS 27 图是 Xcode 27.1 编的空壳。
+     Xcode 26.6 编出来的真 Nyx 装到 iOS 27.2 上（iPhone 18 Pro Max 模拟器），四种样式都和之前 Xcode 27.1 编的空壳画得一样，透明、色调样式里播放键整圈都在，App 也打得开（run 52592986575，`xcode-27` 那种机器排了六次才分到）。真机还没试。
    - 预览工具在 `tools/icon/preview`：几种做法 `variants.py`，苹果自己的画法 `render.sh`，模拟器主屏拍照 `make-apps.sh` + `UITests`。跑它们的临时 workflow 已经删了，要再用就从提交 2d4ef83 拷回 `.github/workflows/tmp-icon-*.yml`；用真的 Nyx 验证的那两个在提交 cbaba3c。
 3. ~~安卓的图标~~ 已换（2026-12-29）：`src/android.py` 在宽 1.5 倍的画布上重画同一个场景（安卓的桌面会切成圆形、方圆形，还会晃一下露出外圈），五种尺寸都换了，
    另加了安卓 13「主题图标」用的单色版 `drawable/ic_launcher_monochrome.xml`。资源用 aapt2 编译、链接过，切成圆形和方圆形也看过；**还没出过带新图标的安装包**，下次出安卓版时一起带上。
