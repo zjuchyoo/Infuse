@@ -25,6 +25,9 @@
 | `底层试验`（`.github/workflows/scrub-lab.yml`，1.4 起） | macos-26-intel | 推到 `claude/**`、改了备画面的底层文件时自动跑（约 7 分钟，新的一次会顶掉旧的） | 把 `tools/scrub-lab/main.swift` 和 App 里备画面的几个文件编成命令行小程序，在真的系统解码器上测对不对、快不快、抢不抢播放。每一步有时限（`with-limit.sh`）：卡住了先记下卡在哪一行，再停掉 |
 | `界面自动测试`（`.github/workflows/ui-tests.yml`） | macos-26-intel（默认） | 只手动触发；改了手势、横竖屏、控制栏后、出版本前跑 | 生成两段测试视频放进模拟器相册 → 在 iPhone（或 `device=ipad` 时 iPad）模拟器上跑 `UITests/`；截图和日志在产物 `ui-test-results` 里；`demo=true` 时首页截图另推到 `screens-<device>` 分支；`compare=main`（或某个提交）时两个版本在同一台机器上轮流各跑两遍，机器快慢差很多，比快慢只能这样比；测着测着一分钟没动静，`tools/watch-hang.sh` 会记下 App 和模拟器桌面的主线程各停在哪（日志里搜 ◆），分清是谁卡住；不录屏（`tools/no-screen-recording.py`：Xcode 默认给每个测试从头录到尾，云端 Mac 没有编码芯片，录屏一项就占近两个核），放好视频后等电脑闲下来再开始测 |
 
+**在 iOS 27 上测**（1.6 起）：`ui-tests.yml` 填 `runner=xcode-27`，里面有 iPhone 18 Pro Max + iOS 27.2 的模拟器，和用户的手机一模一样；Xcode 26.6 的机器装不了 iOS 27 的模拟器。同一个毛病在 26 和 27 上样子可能不一样（列表跳走那次，26.5 往上跑，27.2 才停在最底下），跟界面、转屏有关的改动两边都要跑。
+这种机器和 `macos-26` 都是苹果芯片，编译不到 1 分钟（Intel 要 12 分钟），但要排队，多半 5～25 分钟；排满 15 分钟没分到机器会被 GitHub 撤掉（"The job was not acquired by Runner"），重跑就行。交给用户的 IPA 还是用 Xcode 26.6 编。
+
 写工作流和脚本的坑：Mac 自带的 bash 是 3.2，变量名后面直接跟中文（比如 `$load（`、`$name】`）会把中文的头一个字节算进变量名，开着 `set -u` 就报 `unbound variable` 退出，一律写成 `${load}（`。推之前查一遍：`grep -nP '\$[A-Za-z_]\w*[^\x00-\x7F]' <文件>`。
 
 手动出包（在装了 gh 的电脑上）：
