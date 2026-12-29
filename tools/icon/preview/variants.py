@@ -17,7 +17,7 @@ cres=lambda glass=False:group("Crescent",[layer("crescent","crescent.png",glass)
 dark=lambda tint=.30,**k:group("Dark side",[layer("shade","shade.png",False),layer("body","body.svg",True,tint)],**k)
 # JSON 里写在前面的一组在上层（2026-12-29 用 ictool 试出来的）
 V={
- # 选中的做法：立体的明暗是画好的，暗面边缘那道会动的高光交给系统
+ # 选中的做法：立体的明暗是画好的，暗面边缘的高光交给系统
  "Nyx":icon([cres(),dark(shadow=("none",0)),sky()]),
  # 月牙也当玻璃
  "NyxLens":icon([cres(True),dark(shadow=("none",0)),sky()]),

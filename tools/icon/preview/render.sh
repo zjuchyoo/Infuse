@@ -11,7 +11,7 @@ for icon in "$HERE"/icons/*.icon; do n=$(basename "$icon" .icon)
     [ -s "$f" ] && { echo "画好：$n $r"; rm -f "$OUT/$n-$r.txt"; } || { echo "没画出来：$n $r"; head -5 "$OUT/$n-$r.txt"; }
   done
 done
-# 光从不同角度照过来（手机一歪，高光会跟着跑）
+# 光从不同角度照过来。只有 Xcode 26 的 ictool 认这个参数；iOS 27 的画法光固定从正上方照，画出来都一样
 for n in ${ANGLES_FOR:-Nyx FlatIcon}; do for a in $(seq -180 10 170); do
   "$ICT" "$HERE/icons/$n.icon" --export-image --output-file "$OUT/$n-angle$a.png" --platform iOS --rendition Default --width 512 --height 512 --scale 1 --light-angle "$a" 2>&1 | head -3
 done; done

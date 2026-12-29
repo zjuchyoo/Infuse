@@ -29,8 +29,11 @@
 1. ~~换 `App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png`~~ 已换。
 2. 苹果的分层图标（`.icon` 格式）：`tools/icon/Nyx.icon`，由 `src/layers.py` 生成，**试好了（2026-12-29），等用户点头再接进工程**（1.6 用的还是平图）。
    - 做法：月牙（`crescent.png`）、暗面（`shade.png` 是画好的明暗，盖在玻璃材质的 `body.svg` 上）、夜空（`sky.png`）三组，叠起来就是选定的那张平图。
-     只有暗面开系统高光：手机一歪，高光沿着播放键的边跑。透明和色调样式里暗面换成 30% 的灰，不然播放键会沉进底色。投影、暗面半透明、月牙也当玻璃都试过，看不出好处，没用。
-   - 结论：默认、深色样式里和平图几乎一样；透明、色调样式里平图的播放键看不全，分层版整个都在。对比图 `layered-vs-flat.jpg`，iOS 26.5 模拟器的真截图（run 52562577263）；iOS 27 的同一轮里还在排队。
+     只有暗面开系统高光，系统会给播放键上下两条边各勾一道亮线。透明和色调样式里暗面换成 30% 的灰，不然播放键会沉进底色。
+     试过没用上的：投影、暗面半透明（看不出好处）；月牙也当玻璃（iOS 27 上外缘多一圈黑线，把光晕切断）；暗面 42% 灰（月牙就不跳了）。
+   - 结论：默认、深色样式里和平图几乎一样；透明、色调样式里平图的播放键看不全，分层版整个都在。对比图 `layered-vs-flat.jpg`，iPhone 18 Pro Max、iOS 27.2 模拟器的真截图（run 52562577263）；iOS 26.5 上也拍过，结论一样。
+   - iOS 27 和 26 画得不一样：26 的高光跟着手机歪动，27 去掉了，光固定从正上方照，边上的亮线更细更利落。Xcode 27 的 `ictool` 也没有 `--light-angle` 了，换成 `--design-generation 26|27`。
+     苹果说老的 `.icon` 不用重新编译，在 iOS 27 上自动按新画法显示（WWDC26 的 8012），所以正式打包继续用 Xcode 26 就行。
    - 踩过的坑：明暗全交给系统的玻璃，默认样式下比平图单薄；暗面在月牙底下要顺着外缘垫到底，只垫一半的话高光会在月牙尖上拐弯，露出个小豁口；`icon.json` 里写在前面的一组在上层；`combined` 光照会让边上的高光断掉一截。
    - 怎么接：把整个文件夹搬到 `App/Resources/AppIcon.icon`，删掉 `Assets.xcassets/AppIcon.appiconset`，`project.yml` 不用动。用正式打包那套（Xcode 26.6、XcodeGen 2.49.0）试编过（run 52561307323「只用分层」）：分层图标进了包，给老系统的平图也自动配好了。
    - 预览工具在 `tools/icon/preview`：几种做法 `variants.py`，苹果自己的画法 `render.sh`，模拟器主屏拍照 `make-apps.sh` + `UITests`。跑它们的临时 workflow 已经删了，要再用就从提交 2d4ef83 拷回 `.github/workflows/tmp-icon-*.yml`。
