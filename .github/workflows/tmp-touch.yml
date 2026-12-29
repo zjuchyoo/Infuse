@@ -15,12 +15,14 @@ concurrency:
 
 jobs:
   touch:
-    name: 记下手指，${{ matrix.device }}
+    name: 记下手指，${{ matrix.device }}，${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        device: [ipad, iphone]
-    runs-on: macos-26-intel
+        include:
+          - { device: ipad, runner: macos-26-intel }
+          - { device: ipad, runner: xcode-27 }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 70
     env:
       BUNDLE_ID: dev.local.infuse
@@ -30,6 +32,7 @@ jobs:
         run: |
           cat > App/Support/TouchLog.swift <<'SWIFT'
           #if DEBUG
+          import Darwin
           import UIKit
 
           enum TouchLog {
@@ -63,6 +66,7 @@ jobs:
                   method_exchangeImplementations(old, new)
                   write("======== 打开 App")
                   ticker.start()
+                  MainWatch.start()
               }
 
               @MainActor static func describe() -> String {
@@ -120,6 +124,7 @@ jobs:
                   let before = ProcessInfo.processInfo.systemUptime
                   TouchLog.lastTouch = before
                   let names = ["按下", "移动", "不动", "抬起", "取消"]
+                  if touches.contains(where: { $0.phase == .began }) { MainWatch.isPressing = true }
                   for touch in touches {
                       if touch.phase == .began {
                           TouchLog.theSwitch = TouchLog.find(touch.view)
@@ -137,12 +142,106 @@ jobs:
                   let spent = Int((ProcessInfo.processInfo.systemUptime - before) * 1000)
                   TouchLog.write("  处理完，花了 \(spent) 毫秒。" + TouchLog.describe())
                   if touches.contains(where: { $0.phase == .ended || $0.phase == .cancelled }) {
+                      DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { MainWatch.isPressing = false }
                       for wait in [0.05, 0.3, 1.0] {
                           DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
                               TouchLog.write("  \(wait) 秒后：" + TouchLog.describe())
                           }
                       }
                   }
+              }
+          }
+
+          private typealias BacktraceCall = @convention(c) (UnsafeMutablePointer<UnsafeMutableRawPointer?>, Int32) -> Int32
+
+          private let watchStack = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: 256)
+          private var watchDepth: Int32 = 0
+          private var watchBacktrace: BacktraceCall?
+          private var watchMain: pthread_t?
+          private var watchMainCPU: UInt64 = 0
+
+          /// 盯着主线程：隔一会儿叫它一声，40 毫秒没答应、又正按着手指，就看它在干什么。
+          enum MainWatch {
+              static var isPressing = false
+
+              private static func uptime() -> Double { ProcessInfo.processInfo.systemUptime }
+
+              static func start() {
+                  _ = watchStack
+                  watchDepth = 0
+                  if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "backtrace") {
+                      watchBacktrace = unsafeBitCast(symbol, to: BacktraceCall.self)
+                  }
+                  watchMain = pthread_self()
+                  signal(SIGUSR2) { _ in
+                      watchDepth = watchBacktrace?(watchStack, 256) ?? 0
+                  }
+                  let thread = Thread { MainWatch.loop() }
+                  thread.qualityOfService = .userInteractive
+                  thread.start()
+              }
+
+              private static func loop() {
+                  var windowStart = uptime()
+                  var cpuStart: UInt64 = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+                  var mainStart: UInt64 = watchMainCPU
+                  var worst: Double = 0
+                  while true {
+                      let asked = uptime()
+                      let bell = DispatchSemaphore(value: 0)
+                      CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
+                          watchMainCPU = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                          bell.signal()
+                      }
+                      CFRunLoopWakeUp(CFRunLoopGetMain())
+                      var stacks: [String] = []
+                      var answered = bell.wait(timeout: .now() + .milliseconds(40)) == .success
+                      while !answered {
+                          if isPressing, stacks.count < 20 {
+                              stacks.append(String(format: "%.3f ", uptime()) + capture())
+                          }
+                          answered = bell.wait(timeout: .now() + .milliseconds(20)) == .success
+                      }
+                      let took = uptime() - asked
+                      worst = max(worst, took)
+                      if !stacks.isEmpty {
+                          let list = stacks.map { "      @ " + $0 }.joined(separator: "\n")
+                          TouchLog.write("  （叫主线程，\(Int(took * 1000)) 毫秒才答应，这段时间里它在）\n" + list)
+                      }
+                      let now = uptime()
+                      if now - windowStart >= 1 {
+                          let cpu: UInt64 = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+                          let main: UInt64 = watchMainCPU
+                          let length = Int((now - windowStart) * 1000)
+                          TouchLog.write("· 这 \(length) 毫秒，App 用 CPU \((cpu &- cpuStart) / 1_000_000) 毫秒，主线程占 \((main &- mainStart) / 1_000_000)，最久 \(Int(worst * 1000)) 毫秒没答应")
+                          windowStart = now
+                          cpuStart = cpu
+                          mainStart = main
+                          worst = 0
+                      }
+                      usleep(8_000)
+                  }
+              }
+
+              private static func capture() -> String {
+                  guard let target = watchMain else { return "（不知道主线程是谁）" }
+                  watchDepth = 0
+                  pthread_kill(target, SIGUSR2)
+                  usleep(4_000)
+                  let depth = Int(watchDepth)
+                  guard depth > 0 else { return "（没抓到）" }
+                  var lines: [String] = []
+                  for index in 0..<min(depth, 110) {
+                      guard let address = watchStack[index] else { continue }
+                      var info = Dl_info()
+                      guard dladdr(address, &info) != 0 else { continue }
+                      var image = "?"
+                      var name = "?"
+                      if let path = info.dli_fname { image = (String(cString: path) as NSString).lastPathComponent }
+                      if let symbol = info.dli_sname { name = String(cString: symbol) }
+                      lines.append("\(image)`\(name)")
+                  }
+                  return lines.joined(separator: " < ")
               }
           }
           #endif
@@ -154,6 +253,9 @@ jobs:
               assert text.count(old) == 1, f"{path} 里要改的那段有 {text.count(old)} 处"
               file.write_text(text.replace(old, new), encoding="utf-8")
           change("App/InfuseApp.swift", "    init() {\n", "    init() {\n        TouchLog.start()\n")
+          change("App/Home/HomeView.swift",
+                 "        let visible = library.arranged(settings: settings, playback: playback)\n        ZStack {\n",
+                 "        let visible = CommandLine.arguments.contains(\"-tmpNoCards\") ? [] : library.arranged(settings: settings, playback: playback)\n        ZStack {\n")
           change("App/Library/LibrarySettings.swift",
                  "            defaults.set(shortVideos.isOn, forKey: Keys.hidesShortVideos)\n",
                  "            defaults.set(shortVideos.isOn, forKey: Keys.hidesShortVideos)\n            TouchLog.write(\"  ★ 设置存成\\(shortVideos.isOn ? \"开\" : \"关\")\")\n")
@@ -173,7 +275,7 @@ jobs:
           xcodebuild build-for-testing \
             -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build \
-            2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E "error:|TEST BUILD" | head -40
+            2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E "error:|TouchLog.swift.*warning|TEST BUILD" | head -40
           xcrun simctl bootstatus "$UDID" -b | tail -1
       - name: 安装 App、放进测试视频
         run: |
@@ -189,12 +291,16 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/results"
           uptime
+          # 整台电脑上谁最忙：隔 2 秒记一次，时间和 App 里的记录是同一个钟
+          ( while true; do python3 -c 'import time; print("=== %.1f" % time.monotonic())'; ps -Ao pcpu,comm -r | sed -n 2,9p; sleep 2; done > "$RUNNER_TEMP/results/ps.txt" 2>&1 ) &
+          PS_LOOP=$!
           xcodebuild test-without-building \
             -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 900 -maximum-test-execution-time-allowance 900 \
             -only-testing:InfuseUITests/TmpToggleUITests 2>&1 | tee "$RUNNER_TEMP/results/toggle.log" \
             | grep --line-buffered -E "Test Case|error:|探针" || true
+          kill "$PS_LOOP" || true
           uptime
           DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)
           cp "$DATA/Documents/touch-log.txt" "$RUNNER_TEMP/results/" || echo "没有记录"
@@ -202,6 +308,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: touch-${{ matrix.device }}
+          name: touch-${{ matrix.device }}-${{ matrix.runner }}
           path: ${{ runner.temp }}/results
           retention-days: 7
