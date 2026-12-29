@@ -96,11 +96,20 @@ private struct MetaLine: View {
 
 struct ThumbnailView: View {
     let item: VideoItem
-    var progress: Double?
-    var unwatched = false
+    let progress: Double?
+    let unwatched: Bool
     @State private var image: UIImage?
     /// 1.3.2：用户在「重选缩略图」里选了或恢复了，马上换图
     @ObservedObject private var choices = ThumbnailChoices.shared
+
+    init(item: VideoItem, progress: Double? = nil, unwatched: Bool = false) {
+        self.item = item
+        self.progress = progress
+        self.unwatched = unwatched
+        // 1.6：往下滚、转屏时新建的卡片，内存里有现成的封面，头一帧就放上，不先闪一下占位图标
+        let isChosen = ThumbnailChoices.shared.chosenSeconds(for: item) != nil
+        _image = State(initialValue: ThumbnailLoader.shared.remembered(for: item, isChosen: isChosen))
+    }
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: VideoCard.cornerRadius, style: .continuous)
@@ -117,8 +126,7 @@ struct ThumbnailView: View {
             )
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .overlay {
-                // 卡片刚建出来（往下滚、转屏）就用内存里现成的，不会先闪一下占位图标（1.6）
-                if let image = image ?? ThumbnailLoader.shared.remembered(for: item, isChosen: choices.chosenSeconds(for: item) != nil) {
+                if let image {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
