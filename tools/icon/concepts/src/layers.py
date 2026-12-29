@@ -2,7 +2,7 @@
 sky.png (night + glow, full bleed), body.svg (the dark side, one plain colour: the system turns it into glass),
 shade.png (the soft light on the dark side, painted by us), crescent.png (daylight).
 The thin highlight along the edge and the glass are the system's job, so they are not baked in.
-usage: layers.py <App/Resources/AppIcon.icon>"""
+usage: layers.py <App/Resources/AppIconLayered.icon>"""
 import os
 from moon3 import *
 OUT=sys.argv[1]; os.makedirs(OUT+'/Assets',exist_ok=True)

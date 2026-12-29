@@ -31,7 +31,11 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.local.infuse
         PRODUCT_NAME: Infuse
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # 图标有两份，同一张画：自签版用苹果的分层图标 AppIconLayered.icon，巨魔版（NYX_EDITION=TrollStore）用平图 AppIcon。
+        # 巨魔最高只支持到 iOS 17.0，那些系统不认识分层图标，Xcode 自动配给它们的平图外框带一圈灰边（iPadOS 16.1 上看到的）
+        NYX_ICON_: AppIconLayered
+        NYX_ICON_TrollStore: AppIcon
+        ASSETCATALOG_COMPILER_APPICON_NAME: $(NYX_ICON_$(NYX_EDITION))
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         GENERATE_INFOPLIST_FILE: NO
         SUPPORTS_MACCATALYST: NO

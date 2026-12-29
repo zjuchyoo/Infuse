@@ -39,8 +39,8 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           for i in $(seq 1 140); do
-            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/52588638178/artifacts" -o a.json || true
-            URL=$(python3 -c "import json;print(next((a['archive_download_url'] for a in json.load(open('a.json'))['artifacts'] if a['name']=='nyx-sim'),''))" || true)
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts?name=nyx-sim-layered" -o a.json || true
+            URL=$(python3 -c "import json;print(next((a['archive_download_url'] for a in json.load(open('a.json'))['artifacts'] if a['name']=='nyx-sim-layered' and not a['expired']),''))" || true)
             [ -n "$URL" ] && break; sleep 20
           done
           curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -o n.zip "$URL" && unzip -qo n.zip && unzip -qo Nyx-sim.zip && ls -l Infuse.app

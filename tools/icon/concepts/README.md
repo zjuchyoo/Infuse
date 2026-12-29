@@ -5,7 +5,7 @@
 **用户 2026-12-29 选了「月亮的暗面」**（原话「可以做月亮的暗面」，配色用推荐的墨夜），`AppIcon.png` 已经换成 `moon-ink.png`（提交 3f6d7b9，只动这一个文件）。
 用户要 1.6 就用上：1.6 是另一个窗口（分支 `claude/serene-clarke-5cqz9f`）做的，它先打了旧图标的编译号 32；这边用同一份代码打了编译号 33（带新图标），由它发给用户，它的分支也带上了这个提交（19331c2）。
 对比页（可以在主屏样子里换着看）：https://claude.ai/artifact/MMiVgB9aULYbE9V2qJ3QRP （只有用户自己能打开）。
-**1.6 用的是平图；1.6 的下一版起换成苹果的分层图标**（用户 2026-12-29 看过 iOS 27 主屏对比图，说「换成分层版」），见下面第 2 条。
+**1.6 用的是平图；1.6 的下一版起，自签版换成苹果的分层图标**（用户 2026-12-29 看过 iOS 27 主屏对比图，说「换成分层版」），巨魔版还是平图，见下面第 2 条。
 
 | 文件 | 方案 | 想法 | 取舍 |
 | --- | --- | --- | --- |
@@ -27,8 +27,8 @@
 
 ## 接下来要做的
 
-1. ~~换 `App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png`~~ 1.6 换的。接上分层版以后，这张平图从工程里拿掉了，原图就是这里的 `moon-ink.png`。
-2. ~~苹果的分层图标（`.icon` 格式）~~ **已接进工程（2026-12-29）**：`App/Resources/AppIcon.icon`，由 `src/layers.py` 生成，跟 1.6 的下一版走。
+1. ~~换 `App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png`~~ 1.6 换的，就是这里的 `moon-ink.png`。以后巨魔版接着用它。
+2. ~~苹果的分层图标（`.icon` 格式）~~ **已接进工程（2026-12-29）**：`App/Resources/AppIconLayered.icon`，由 `src/layers.py` 生成，跟 1.6 的下一版走。
    - 做法：月牙（`crescent.png`）、暗面（`shade.png` 是画好的明暗，盖在玻璃材质的 `body.svg` 上）、夜空（`sky.png`）三组，叠起来就是选定的那张平图。
      只有暗面开系统高光，系统会给播放键上下两条边各勾一道亮线。透明和色调样式里暗面换成 30% 的灰，不然播放键会沉进底色。
      试过没用上的：投影、暗面半透明（看不出好处）；月牙也当玻璃（iOS 27 上外缘多一圈黑线，把光晕切断）；暗面 42% 灰（月牙就不跳了）。
@@ -36,9 +36,11 @@
    - iOS 27 和 26 画得不一样：26 的高光跟着手机歪动，27 去掉了，光固定从正上方照，边上的亮线更细更利落。Xcode 27 的 `ictool` 也没有 `--light-angle` 了，换成 `--design-generation 26|27`。
      苹果说老的 `.icon` 不用重新编译，在 iOS 27 上自动按新画法显示（WWDC26 的 8012），所以正式打包继续用 Xcode 26 就行。
    - 踩过的坑：明暗全交给系统的玻璃，默认样式下比平图单薄；暗面在月牙底下要顺着外缘垫到底，只垫一半的话高光会在月牙尖上拐弯，露出个小豁口；`icon.json` 里写在前面的一组在上层；`combined` 光照会让边上的高光断掉一截。
-   - 接法：整个文件夹放在 `App/Resources/AppIcon.icon`，`Assets.xcassets/AppIcon.appiconset` 删掉，`project.yml` 不用动。
-     iOS 26 以前的系统不认识分层图标，打包时 Xcode 自动从它配出一套平图，不用另外放一张。
-   - 1.6 的分支改过那张 `AppIcon.png`，这边把它删了，合并时 git 会说一边改、一边删：保持删掉。
+   - 接法：两份图标都在工程里，`project.yml` 按 `NYX_EDITION` 自动挑：自签版用 `AppIconLayered`（分层），巨魔版用 `AppIcon`（平图）。改图标时两份都要改。
+     为什么巨魔版不用分层的：巨魔最高只支持到 iOS 17.0，iOS 26 以前的系统都不认识分层图标，打包时 Xcode 会自动从它配一张平图，
+     但配出来的把 iOS 26 的外框反光画死在图上，圆角也对不上；在 iPadOS 16.1 的主屏上，左上角和右下角各有一圈发糊的灰边。
+     换掉那张自动配的平图没有别的办法（Xcode 26.6 上试过，run 52591659306）：工程里再放一张同名的平图、换前后顺序、网上流传的隐藏开关
+     `--enable-icon-stack-fallback-generation=disabled`，配出来的都和原来逐像素一样；只有打包时直接指名要平图才行。
    - 预览工具在 `tools/icon/preview`：几种做法 `variants.py`，苹果自己的画法 `render.sh`，模拟器主屏拍照 `make-apps.sh` + `UITests`。跑它们的临时 workflow 已经删了，要再用就从提交 2d4ef83 拷回 `.github/workflows/tmp-icon-*.yml`。
 3. ~~安卓的图标~~ 已换（2026-12-29）：`src/android.py` 在宽 1.5 倍的画布上重画同一个场景（安卓的桌面会切成圆形、方圆形，还会晃一下露出外圈），五种尺寸都换了，
    另加了安卓 13「主题图标」用的单色版 `drawable/ic_launcher_monochrome.xml`。资源用 aapt2 编译、链接过，切成圆形和方圆形也看过；**还没出过带新图标的安装包**，下次出安卓版时一起带上。
@@ -47,5 +49,5 @@
 ## 重画
 
 `src/make.sh`（全部）或 `src/make.sh ink`（单张）。月亮那三张和成品有肉眼看不出的差别（月面纹理后来调过一点），另外两款逐像素一致。
-下面两条都从仓库根目录跑。安卓图标：`python3 tools/icon/concepts/src/android.py android/app/src/main/res`；苹果分层图标的三层：`python3 tools/icon/concepts/src/layers.py App/Resources/AppIcon.icon`。
+下面两条都从仓库根目录跑。安卓图标：`python3 tools/icon/concepts/src/android.py android/app/src/main/res`；苹果分层图标的三层：`python3 tools/icon/concepts/src/layers.py App/Resources/AppIconLayered.icon`。
 布帘是 Blender 渲染的（`curtain.py`），再由 `curtain_post.py` 调光和颜色。
