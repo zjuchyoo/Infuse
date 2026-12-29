@@ -15,17 +15,24 @@ concurrency:
 
 jobs:
   app:
-    name: 新旧写法对比（真的 App）
+    name: 真的 App（${{ matrix.name }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: 老写法
+            ref: 15ab05a06ae1b9297d5bc5d35523f17a4874d77e
+          - name: 现在的写法
+            ref: ${{ github.sha }}
     runs-on: macos-26
     timeout-minutes: 110
     env:
       XCODEGEN_VERSION: "2.49.0"
       BUNDLE_ID: dev.local.infuse
     steps:
-      # 试验那个提交：新旧两种写法都在里面
       - uses: actions/checkout@v7
         with:
-          ref: 15ab05a06ae1b9297d5bc5d35523f17a4874d77e
+          ref: ${{ matrix.ref }}
 
       - name: 后台下载 iOS 27.2 模拟器
         run: |
@@ -53,6 +60,14 @@ jobs:
           # 直接打开时没有测试配置，要写明测哪个 App
           sed -i '' 's/let app = XCUIApplication()/let app = XCUIApplication(bundleIdentifier: "dev.local.infuse")/' UITests/PlayerUITests.swift
           grep -n 'let app = XCUIApplication' UITests/PlayerUITests.swift
+          # 老写法：App 用试验那个提交（带老写法的开关），测试用现在这一份，没过也接着往下量
+          if [ "${{ matrix.name }}" = "老写法" ]; then
+            git fetch -q --depth 1 origin "$GITHUB_SHA"
+            git show "$GITHUB_SHA:UITests/HomeScrollUITests.swift" > UITests/HomeScrollUITests.swift
+            sed -i '' -e 's/"-uiTestingQuickCount"\]/"-uiTestingQuickCount", "-uiTestingGridByItem"]/' \
+              -e 's/continueAfterFailure = false/continueAfterFailure = true/' UITests/HomeScrollUITests.swift
+            grep -n 'uiTestingGridByItem\|continueAfterFailure' UITests/HomeScrollUITests.swift
+          fi
 
       - name: 生成工程和测试视频
         run: |
@@ -150,7 +165,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: ui-test-results
+          name: ui-test-results-${{ matrix.name }}
           path: |
             ${{ runner.temp }}/results
             ${{ runner.temp }}/get-ios27.log

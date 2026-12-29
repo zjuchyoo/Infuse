@@ -47,6 +47,11 @@ final class ThumbnailLoader: @unchecked Sendable {
         return image
     }
 
+    /// 内存里现成的封面，不读磁盘；没有就是 nil。`isChosen`：这个视频的封面是不是用户自己选的。
+    func remembered(for item: VideoItem, isChosen: Bool) -> UIImage? {
+        cache.object(forKey: (isChosen ? item.choiceKey : cacheKey(item)) as NSString)
+    }
+
     /// 挑好之前先顶上的图：相册视频用系统小图；文件视频没有（显示占位图标）。
     func placeholder(for item: VideoItem) async -> UIImage? {
         guard case .photo(let localIdentifier) = item.source else { return nil }

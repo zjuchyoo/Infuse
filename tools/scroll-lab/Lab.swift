@@ -6,6 +6,28 @@ import UIKit
 struct Item: Identifiable {
     let id: Int
     var count = 0
+    /// 上次看是什么时候（越大越近）
+    var last = 0
+}
+
+/// 从哪儿点开一个没看过的视频
+struct Scene {
+    let name: String
+    /// 看过次数多的在前（默认）还是少的在前
+    let mostFirst: Bool
+    /// 先往下滚多少
+    let start: CGFloat
+    /// 点屏幕上从上往下第几排
+    let row: Int
+
+    static let all = [
+        Scene(name: "少的在前，最上面，点第 1 排", mostFirst: false, start: 0, row: 0),
+        Scene(name: "少的在前，最上面，点第 3 排", mostFirst: false, start: 0, row: 2),
+        Scene(name: "少的在前，滚下去一屏，点第 1 排", mostFirst: false, start: 900, row: 0),
+        Scene(name: "少的在前，滚下去一屏，点第 3 排", mostFirst: false, start: 900, row: 2),
+        Scene(name: "多的在前，滚到没看过的那段，点第 1 排", mostFirst: true, start: 4600, row: 0),
+        Scene(name: "多的在前，滚到没看过的那段，点第 3 排", mostFirst: true, start: 4600, row: 2),
+    ]
 }
 
 enum Style: String, CaseIterable {
@@ -29,21 +51,30 @@ final class Store: ObservableObject {
     private(set) var items: [Item] = []
     private(set) var style = Style.item
     private(set) var round = 0
+    private var mostFirst = false
 
+    /// 和 Nyx 的「看过次数」一样：次数一样时，多的在前就刚看过的靠前，少的在前就最久没看的靠前
     var sorted: [Item] {
-        items.sorted { $0.count != $1.count ? $0.count < $1.count : $0.id < $1.id }
+        items.sorted { a, b in
+            if a.count != b.count { return (a.count > b.count) == mostFirst }
+            if a.last != b.last { return (a.last > b.last) == mostFirst }
+            return a.id < b.id
+        }
     }
 
-    func reset(_ style: Style) {
+    /// 120 个视频，前 40 个看过 1 次
+    func reset(_ style: Style, mostFirst: Bool) {
         objectWillChange.send()
         self.style = style
-        items = (0..<120).map { Item(id: $0) }
+        self.mostFirst = mostFirst
+        items = (0..<120).map { Item(id: $0, count: $0 < 40 ? 1 : 0, last: $0 < 40 ? $0 + 1 : 0) }
         round += 1
     }
 
     func watch(_ id: Int) {
         objectWillChange.send()
         items[id].count += 1
+        items[id].last = 1_000
     }
 }
 
@@ -191,10 +222,8 @@ final class Driver {
                 ? [(.closing, false), (.closing, true), (.covered, false), (.after, false), (.bare, false)]
                 : [(.closing, false), (.closing, true), (.after, false)]
             for (moment, isLandscape) in moments {
-                for start in [0, 900] as [CGFloat] {
-                    for row in [0, 2] {
-                        await one(style, moment, isLandscape: isLandscape, start: start, row: row)
-                    }
+                for scene in Scene.all {
+                    await one(style, moment, isLandscape: isLandscape, scene: scene)
                 }
             }
         }
@@ -202,22 +231,23 @@ final class Driver {
         exit(0)
     }
 
-    private func one(_ style: Style, _ moment: Moment, isLandscape: Bool, start: CGFloat, row: Int) async {
-        store.reset(style)
+    private func one(_ style: Style, _ moment: Moment, isLandscape: Bool, scene: Scene) async {
+        store.reset(style, mostFirst: scene.mostFirst)
         await pause(0.5)
-        let name = "\(style.rawValue)｜\(moment.rawValue)\(isLandscape ? "（横屏视频）" : "")｜先滚 \(Int(start))｜看屏幕上第 \(row + 1) 排"
+        let name = "\(style.rawValue)｜\(moment.rawValue)\(isLandscape ? "（横屏视频）" : "")｜\(scene.name)"
         guard let scroll = scrollView(), let root = window?.rootViewController else {
             print("探针 \(name)：找不到列表")
             return
         }
-        if start > 0 {
-            scroll.setContentOffset(CGPoint(x: 0, y: start), animated: true)
-            await pause(0.6)
+        if scene.start > 0 {
+            scroll.setContentOffset(CGPoint(x: 0, y: scene.start), animated: true)
+            await pause(0.7)
         }
         let inset = scroll.adjustedContentInset.top
         let above = scroll.contentOffset.y + inset - Layout.header - Layout.top
         let firstRow = max(0, Int((above / (Layout.card + Layout.gap)).rounded(.up)))
-        let picked = (firstRow + row) * 2
+        let slot = (firstRow + scene.row) * 2
+        let picked = store.sorted[slot].id
         let before = scroll.contentOffset.y
         let heightBefore = scroll.contentSize.height
 
@@ -242,7 +272,7 @@ final class Driver {
         let now = scrollView()
         let after = now?.contentOffset.y ?? -1
         let bottom = (now?.contentSize.height ?? 0) - (now?.bounds.height ?? 0) + (now?.adjustedContentInset.bottom ?? 0)
-        print("探针 \(name)：动了 \(Int(after - before))（\(Int(before)) → \(Int(after))，最底下是 \(Int(bottom))，内容高 \(Int(heightBefore)) → \(Int(now?.contentSize.height ?? 0))，看的是第 \(picked) 个）")
+        print("探针 \(name)：动了 \(Int(after - before))（\(Int(before)) → \(Int(after))，最底下是 \(Int(bottom))，内容高 \(Int(heightBefore)) → \(Int(now?.contentSize.height ?? 0))，点的第 \(slot) 格，换到第 \(store.sorted.firstIndex { $0.id == picked } ?? -1) 格）")
     }
 }
 

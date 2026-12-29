@@ -54,11 +54,14 @@ struct HomeView: View {
                         if !library.isLoading { emptyState }
                     } else {
                         LazyVGrid(columns: columns, alignment: .leading, spacing: isWide ? 26 : 22) {
-                            // 1.6：按「第几格」认卡片，不按视频认。按视频认的话，看完一个视频，它的次数、上次播放变了，
-                            // 排到别处去了，列表会盯着它一路滚过去（用户 2026-12-29：按看过次数排，从没看过的视频里退出来，
-                            // 首页自己拉到了最下面）
+                            // 1.6：外面按「第几格」认，里面按视频认，两个都要。
+                            // 外面要是按视频认：看完一个视频，它的次数、上次播放变了，排到别处去，列表会盯着它一路滚过去
+                            // （用户 2026-12-29：按看过次数排，从没看过的视频里退出来，首页自己拉到了最下面）。
+                            // 里面要是不按视频认：换位置的那一刻，封面会闪一下别人的，开着的长按菜单说不定就变成管换过来的那个视频了
                             ForEach(Array(visible.enumerated()), id: \.offset) { slot in
-                                card(for: slot.element)
+                                ZStack {
+                                    card(for: slot.element).id(slot.element.id)
+                                }
                             }
                         }
                         .padding(.top, 18)
