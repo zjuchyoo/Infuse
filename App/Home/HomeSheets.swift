@@ -1,7 +1,7 @@
 import Photos
 import SwiftUI
 
-// 1.2 首页弹出的几个页面：详细信息、已隐藏的视频、添加的文件夹。
+// 1.2 首页弹出的几个页面：详细信息、已隐藏的视频、添加的文件夹；1.6 加了隐藏短视频。
 
 /// 长按菜单 →「详细信息」
 struct VideoDetailView: View {
@@ -19,8 +19,10 @@ struct VideoDetailView: View {
                         Image(uiImage: thumbnail)
                             .resizable()
                             .scaledToFit()
-                            .frame(maxWidth: .infinity)
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            // 1.6：竖着的图以前占大半屏，把「看过几次」挤到下面去了，要翻一页才看得到
+                            .frame(maxHeight: thumbnail.size.height > thumbnail.size.width ? 260 : nil)
+                            .frame(maxWidth: .infinity)
                             .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
                     }
                     row("名称", item.title)
@@ -29,6 +31,7 @@ struct VideoDetailView: View {
                         row("位置", path)
                     }
                 }
+                watchSection
                 Section {
                     row("时长", item.duration > 0 ? TimeFormat.clock(item.duration) : "读不出来")
                     row("画面", resolutionText, id: "detail.resolution")
@@ -55,10 +58,13 @@ struct VideoDetailView: View {
                     }
                 }
                 Section {
-                    row(item.isPhoto ? "拍摄 / 存入时间" : "放进文件夹的时间", dateText(item.addedDate))
-                    row("上次播放", playback.lastPlayed(for: item.id).map(dateText) ?? "还没看过")
-                    if let position = playback.resumePosition(for: item.id) {
-                        row("看到", "\(TimeFormat.clock(position)) / \(TimeFormat.clock(item.duration))")
+                    if !item.isPhoto {
+                        row("放进文件夹的时间", dateText(item.addedDate))
+                    } else if let taken = item.takenDate {
+                        row("存进相册的时间", dateText(item.addedDate))
+                        row("拍摄时间", dateText(taken))
+                    } else {
+                        row("拍摄 / 存入时间", dateText(item.addedDate))
                     }
                 }
             }
@@ -77,6 +83,43 @@ struct VideoDetailView: View {
         }
         .preferredColorScheme(.dark)
         .tint(Palette.orange)
+    }
+
+    /// 1.6：看过几次（数错了自己加减）、一共看了多久、上次什么时候看、看到哪
+    private var watchSection: some View {
+        let tally = playback.tally(for: item.id)
+        return Section {
+            HStack(spacing: 12) {
+                Text("看过")
+                    .foregroundStyle(Palette.muted)
+                Spacer(minLength: 8)
+                Text("\(tally.count) 次")
+                    .monospacedDigit()
+                    .foregroundStyle(Palette.text)
+                    .accessibilityIdentifier("detail.watchCount")
+                Stepper(
+                    "看过几次",
+                    // 按住加减号会连着跳：每次都读最新的数，不用画这一行时的旧数
+                    value: Binding(
+                        get: { playback.tally(for: item.id).count },
+                        set: { playback.setWatchCount($0, for: item) }
+                    ),
+                    in: 0...WatchTally.maxCount
+                )
+                .labelsHidden()
+                .accessibilityIdentifier("detail.watchStepper")
+            }
+            .font(.system(size: 14))
+            if tally.seconds >= 1 {
+                row("一共看了", TimeFormat.spoken(tally.seconds))
+            }
+            row("上次播放", playback.lastPlayed(for: item.id).map(dateText) ?? "还没放过")
+            if let position = playback.resumePosition(for: item.id) {
+                row("看到", "\(TimeFormat.clock(position)) / \(TimeFormat.clock(item.duration))")
+            }
+        } footer: {
+            Text("数错了可以自己加减，减到 0 就变回「未看」。看了多久从 1.6 开始记。")
+        }
     }
 
     private var resolutionText: String {
@@ -181,6 +224,96 @@ struct HiddenVideosView: View {
         }
         .preferredColorScheme(.dark)
         .tint(Palette.orange)
+    }
+}
+
+/// 「…」→「隐藏短视频」（1.6）：不到几分钟的不在首页显示，几分钟自己打字或者点加减号。
+struct ShortVideosView: View {
+    @EnvironmentObject private var library: VideoLibrary
+    @EnvironmentObject private var settings: LibrarySettings
+    @Environment(\.dismiss) private var dismiss
+    /// 输入框里的字。没在打字时就是现在的分钟数
+    @State private var text = ""
+    @FocusState private var isTyping: Bool
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Toggle("自动隐藏短视频", isOn: $settings.shortVideos.isOn)
+                        .accessibilityIdentifier("short.toggle")
+                    if settings.shortVideos.isOn {
+                        minutesRow
+                    }
+                } footer: {
+                    Text(footer)
+                        .accessibilityIdentifier("short.summary")
+                }
+            }
+            .navigationTitle("隐藏短视频")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .accessibilityIdentifier("short.done")
+                }
+            }
+            .onAppear { text = String(settings.shortVideos.minutes) }
+            .onDisappear { store() }
+            // 点进输入框先清空（原来的数变成灰字），直接打新的；打完离开才存，没打就还是原来的数
+            .onChange(of: isTyping) { if $0 { text = "" } else { store() } }
+            .onChange(of: text) { text = ShortVideoRule.digits(typed: $0) }
+        }
+        .presentationDetents([.medium, .large])
+        .preferredColorScheme(.dark)
+        .tint(Palette.orange)
+    }
+
+    private var minutesRow: some View {
+        HStack(spacing: 8) {
+            Text("短于")
+            Spacer(minLength: 8)
+            TextField(String(settings.shortVideos.minutes), text: $text)
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.center)
+                .monospacedDigit()
+                .focused($isTyping)
+                .frame(width: 58, height: 34)
+                .background(Palette.surfaceHigh, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .accessibilityIdentifier("short.minutes")
+            Text("分钟")
+            Stepper(
+                "几分钟",
+                value: Binding(
+                    get: { rule.minutes },
+                    set: { value in
+                        settings.shortVideos.setMinutes(value)
+                        text = String(settings.shortVideos.minutes)
+                    }
+                ),
+                in: ShortVideoRule.minuteRange
+            )
+            .labelsHidden()
+            .accessibilityIdentifier("short.stepper")
+        }
+    }
+
+    /// 正在打的数还没存，先按它算给用户看会藏几个
+    private var rule: ShortVideoRule {
+        var rule = settings.shortVideos
+        if isTyping, let minutes = ShortVideoRule.minutes(typed: text) { rule.setMinutes(minutes) }
+        return rule
+    }
+
+    private func store() {
+        if let minutes = ShortVideoRule.minutes(typed: text) { settings.shortVideos.setMinutes(minutes) }
+        text = String(settings.shortVideos.minutes)
+    }
+
+    private var footer: String {
+        let counts = library.counts(settings: settings, rule: rule)
+        guard rule.isOn else { return "关着，多短的视频都显示。现在首页有 \(counts.shown) 个。" }
+        return "不到 \(rule.minutes) 分钟的有 \(counts.short) 个，藏起来了；首页显示 \(counts.shown) 个。只是不在首页显示，视频都还在。"
     }
 }
 

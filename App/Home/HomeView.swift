@@ -9,7 +9,6 @@ struct HomeView: View {
     @EnvironmentObject private var settings: LibrarySettings
     @EnvironmentObject private var folders: AddedFolders
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State private var opening: VideoItem?
     @State private var openToken = UUID()
@@ -29,41 +28,50 @@ struct HomeView: View {
     @State private var showDeleteConfirm = false
     @State private var showHidden = false
     @State private var showFolders = false
+    // 1.6
+    @State private var showShortVideos = false
     @State private var showFolderPicker = false
     @State private var importingName: String?
     @State private var notice: Notice?
-
-    /// iPad 上卡片大一点、间距和两边留白也大一点
-    private var isWide: Bool { sizeClass == .regular }
-    private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: isWide ? 230 : 160), spacing: isWide ? 20 : 14, alignment: .top)]
-    }
 
     var body: some View {
         let visible = library.arranged(settings: settings, playback: playback)
         ZStack {
             NightBackground()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    header(visible: visible)
-                    accessNotice
-                    if visible.isEmpty {
-                        if !library.isLoading { emptyState }
-                    } else {
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: isWide ? 26 : 22) {
-                            ForEach(visible) { item in
-                                card(for: item)
+            // 1.6：卡片多大，看首页真的有多宽（见 HomeCardSize.fitting）
+            GeometryReader { proxy in
+                let size = HomeCardSize.fitting(width: proxy.size.width, isPad: UIDevice.current.userInterfaceIdiom == .pad)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        header(visible: visible)
+                        accessNotice
+                        if visible.isEmpty {
+                            if !library.isLoading { emptyState }
+                        } else {
+                            LazyVGrid(
+                                columns: [GridItem(.adaptive(minimum: size.minimum), spacing: size.spacing, alignment: .top)],
+                                alignment: .leading,
+                                spacing: size.rowSpacing
+                            ) {
+                                ForEach(visible) { item in
+                                    card(for: item)
+                                }
                             }
+                            .background(
+                                HomeScrollKeeper(size: size, count: visible.count)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            )
+                            .padding(.top, 18)
                         }
-                        .padding(.top, 18)
+                        footer
                     }
-                    footer
+                    .padding(.horizontal, size.margin)
+                    .padding(.bottom, 28)
                 }
-                .padding(.horizontal, isWide ? 28 : 16)
-                .padding(.bottom, 28)
+                .refreshable { await library.reload() }
             }
-            .refreshable { await library.reload() }
 
             if showOpening, let opening {
                 openingOverlay(for: opening)
@@ -132,6 +140,9 @@ struct HomeView: View {
         .sheet(isPresented: $showHidden) {
             HiddenVideosView()
         }
+        .sheet(isPresented: $showShortVideos) {
+            ShortVideosView()
+        }
         .sheet(isPresented: $showFolders) {
             AddedFoldersView(onAdd: {
                 showFolders = false
@@ -168,7 +179,7 @@ struct HomeView: View {
             VideoCard(
                 item: item,
                 progress: playback.progress(for: item.id),
-                unwatched: playback.isUnwatched(item.id),
+                watchCount: playback.tally(for: item.id).count,
                 selected: chosen
             )
             .onTapGesture { toggle(item) }
@@ -185,7 +196,7 @@ struct HomeView: View {
                 VideoCard(
                     item: item,
                     progress: playback.progress(for: item.id),
-                    unwatched: playback.isUnwatched(item.id)
+                    watchCount: playback.tally(for: item.id).count
                 )
             }
             .buttonStyle(PressableCardStyle())
@@ -293,9 +304,17 @@ struct HomeView: View {
 
     private var sortMenu: some View {
         Menu {
-            Picker("排序", selection: $settings.sortOrder) {
-                ForEach(LibrarySortOrder.allCases, id: \.self) { order in
-                    Text(order.title).tag(order)
+            // 1.6：选中的那行打勾、写着现在是哪个方向，再点一次就反过来。
+            // 用开关而不是选择器：选择器里点已经选中的那行，收不到
+            ForEach(LibrarySortKey.allCases, id: \.self) { key in
+                Toggle(isOn: Binding(
+                    get: { settings.sortOrder.key == key },
+                    set: { _ in settings.chooseSort(key) }
+                )) {
+                    Text(key.title)
+                    if settings.sortOrder.key == key {
+                        Text(settings.sortOrder.hint)
+                    }
                 }
             }
         } label: {
@@ -303,7 +322,7 @@ struct HomeView: View {
                 Image(systemName: "arrow.up.arrow.down")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(Palette.orange)
-                Text(Self.sortChipTitle(settings.sortOrder))
+                Text(settings.sortOrder.title)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(Palette.text)
                 Image(systemName: "chevron.down")
@@ -321,31 +340,14 @@ struct HomeView: View {
         .accessibilityIdentifier("home.sortMenu")
     }
 
-    /// 排序小按钮上的短名字（菜单里还是完整名字）
-    private static func sortChipTitle(_ order: LibrarySortOrder) -> String {
-        switch order {
-        case .newest: return "最新添加"
-        case .oldest: return "最早添加"
-        case .name: return "按名称"
-        case .longest: return "时长最长"
-        case .largest: return "文件最大"
-        case .recentlyPlayed: return "最近播放"
-        }
-    }
-
     private var moreMenu: some View {
         Menu {
             Button("多选", systemImage: "checkmark.circle") {
                 startSelecting(with: nil)
             }
-            Menu {
-                Picker("实况和短片", selection: $settings.shortClips) {
-                    ForEach(ShortClipFilter.allCases, id: \.self) { filter in
-                        Text(filter.title).tag(filter)
-                    }
-                }
-            } label: {
-                Label("实况和短片：\(settings.shortClips == .off ? "都显示" : "隐藏 \(shortLabel)")", systemImage: "livephoto")
+            // 1.6：代替 1.2 的「实况和短片」
+            Button("隐藏短视频：\(settings.shortVideos.isOn ? "\(settings.shortVideos.minutes) 分钟以内" : "关")", systemImage: "timer") {
+                showShortVideos = true
             }
             Divider()
             Button("添加文件夹", systemImage: "folder.badge.plus") {
@@ -378,11 +380,6 @@ struct HomeView: View {
         .accessibilityIdentifier("home.moreMenu")
     }
 
-    private var shortLabel: String {
-        let seconds = settings.shortClips.rawValue
-        return seconds >= 60 ? "\(seconds / 60) 分钟以内" : "\(seconds) 秒以内"
-    }
-
     /// 「不再显示」的视频里，现在还在的有几个
     private var hiddenCount: Int {
         library.items.filter { settings.hiddenIDs.contains($0.id) }.count
@@ -409,8 +406,8 @@ struct HomeView: View {
     /// 有没显示出来的视频时，说一声是哪些
     private var notShownLine: String? {
         var notShown: [String] = []
-        let shortCount = library.shortClipCount(settings: settings)
-        if shortCount > 0 { notShown.append("\(shortCount) 个短片") }
+        let shortCount = library.counts(settings: settings).short
+        if shortCount > 0 { notShown.append("\(shortCount) 个不到 \(settings.shortVideos.minutes) 分钟的") }
         if hiddenCount > 0 { notShown.append("\(hiddenCount) 个已隐藏") }
         return notShown.isEmpty ? nil : "没显示：" + notShown.joined(separator: "、")
     }
@@ -459,11 +456,20 @@ struct HomeView: View {
                 )
                 .padding(.top, 4)
             } else {
-                Text("点右上角「…」，可以找回「不再显示」的视频，\n或者改「实况和短片」的设置。")
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(Palette.muted)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(3)
+                if hiddenCount > 0 {
+                    Text("点右上角「…」，可以找回「不再显示」的视频。")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(Palette.muted)
+                        .multilineTextAlignment(.center)
+                }
+                if library.counts(settings: settings).short > 0 {
+                    Text("不到 \(settings.shortVideos.minutes) 分钟的自动藏起来了。")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(Palette.muted)
+                    Button("改分钟数") { showShortVideos = true }
+                        .buttonStyle(CapsuleButtonStyle())
+                        .accessibilityIdentifier("home.changeShortVideos")
+                }
             }
         }
         .frame(maxWidth: .infinity)

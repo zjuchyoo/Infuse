@@ -66,10 +66,16 @@ final class VideoLibrary: ObservableObject {
         photoCount = photos.count
         fileCount = files.count
         folderCount = folderItems.count
-        items = photos + files + folderItems
+        var all = photos + files + folderItems
+        #if DEBUG
+        all += TestingLibrary.extraVideos(from: files)
+        #endif
+        // 1.6：先认出改了名、挪了地方的，再给首页，免得闪一下「未看」
+        KnownVideos.shared.follow(all)
+        items = all
     }
 
-    /// 首页要显示的视频：去掉「不再显示」的和短片，按设置排序。
+    /// 首页要显示的视频：去掉「不再显示」的和太短的，按设置排序。
     func arranged(settings: LibrarySettings, playback: PlaybackStore) -> [VideoItem] {
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let entries = byID.values.map { item in
@@ -79,17 +85,27 @@ final class VideoLibrary: ObservableObject {
                 duration: item.duration,
                 size: item.fileSize,
                 added: item.addedDate,
-                lastPlayed: playback.lastPlayed(for: item.id)
+                lastPlayed: playback.lastPlayed(for: item.id),
+                watchCount: playback.tally(for: item.id).count
             )
         }
         return LibraryArrange
-            .arrange(entries, order: settings.sortOrder, shortClips: settings.shortClips, hidden: settings.hiddenIDs)
+            .arrange(
+                entries,
+                order: settings.sortOrder,
+                shortVideos: settings.shortVideos,
+                hidden: settings.hiddenIDs,
+                shuffleSeed: settings.shuffleSeed
+            )
             .compactMap { byID[$0.id] }
     }
 
-    /// 被「隐藏短片」藏起来的有几个（不算「不再显示」的）
-    func shortClipCount(settings: LibrarySettings) -> Int {
-        items.filter { !settings.hiddenIDs.contains($0.id) && settings.shortClips.hides(duration: $0.duration) }.count
+    /// 首页显示几个、因为太短藏起来几个（「不再显示」的两边都不算）。`rule`：换成这个规则会怎样
+    func counts(settings: LibrarySettings, rule: ShortVideoRule? = nil) -> (shown: Int, short: Int) {
+        let rule = rule ?? settings.shortVideos
+        let candidates = items.filter { !settings.hiddenIDs.contains($0.id) }
+        let short = candidates.filter { rule.hides(duration: $0.duration) }.count
+        return (candidates.count - short, short)
     }
 
     // MARK: - 删除
@@ -139,6 +155,7 @@ final class VideoLibrary: ObservableObject {
 
         if !removedIDs.isEmpty {
             PlaybackStore.shared.forget(removedIDs)
+            KnownVideos.shared.forget(removedIDs)
             LibrarySettings.shared.unhide(removedIDs)
             for item in targets where removedIDs.contains(item.id) {
                 ThumbnailLoader.shared.forget(item)
@@ -266,17 +283,23 @@ enum PhotoSource {
             let primary = resources.first(where: { $0.type == .video }) ?? resources.first
             let fileName = primary?.originalFilename ?? ""
             let stem = (fileName as NSString).deletingPathExtension
-            let added = asset.creationDate ?? .distantPast
+            let taken = asset.creationDate ?? .distantPast
+            // 1.6：「添加时间」按存进相册的时间排。以前按拍摄日期，自带老日期的片子刚存进来就沉底了
+            var added: Date?
+            if #available(iOS 26.0, *) {
+                added = asset.addedDate
+            }
             items.append(VideoItem(
                 id: "photo:" + asset.localIdentifier,
                 source: .photo(localIdentifier: asset.localIdentifier),
                 origin: .photos,
-                title: stem.isEmpty ? dateTitle(added) : stem,
+                title: stem.isEmpty ? dateTitle(taken) : stem,
                 duration: asset.duration,
                 pixelWidth: asset.pixelWidth,
                 pixelHeight: asset.pixelHeight,
                 fileSize: fileSize(of: primary),
-                addedDate: added
+                addedDate: added ?? taken,
+                takenDate: added == nil ? nil : asset.creationDate
             ))
         }
         return items

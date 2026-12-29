@@ -50,20 +50,27 @@ final class HomeUITests: XCTestCase {
         ui.waitForCount(AppDriver.landscapeVideo, before, "「全部恢复」之后卡片应该回来")
     }
 
+    /// 按时长排，长的在前；1.6 起在菜单里再点一次「时长」就反过来。
     @MainActor
-    func testSortByDurationPutsLongestFirst() throws {
+    func testSortByDurationAndReverse() throws {
         let ui = AppDriver(test: self)
         ui.waitForCard(AppDriver.portraitVideo)
-        ui.app.buttons["home.sortMenu"].tap()
-        let option = ui.app.buttons["时长（长的在前）"]
-        XCTAssertTrue(option.waitForExistence(timeout: 10), "排序菜单里应该有「时长」")
-        option.tap()
+        ui.chooseSort("时长")
+        waitForFirstCard(AppDriver.landscapeVideo, ui, "按时长排，长一点的横屏视频应该在最前面")
+        XCTAssertEqual(ui.app.buttons["home.sortMenu"].value as? String, "时长最长")
+        ui.chooseSort("时长", screenshot: "排序菜单（时长选中）")
+        waitForFirstCard(AppDriver.portraitVideo, ui, "再点一次「时长」应该反过来，短一点的竖屏视频在最前面")
+        XCTAssertEqual(ui.app.buttons["home.sortMenu"].value as? String, "时长最短")
+    }
+
+    @MainActor
+    private func waitForFirstCard(_ identifier: String, _ ui: AppDriver, _ message: String) {
         let first = ui.allCards().element(boundBy: 0)
-        let deadline = Date().addingTimeInterval(5)
-        while first.identifier != AppDriver.landscapeVideo && Date() < deadline {
+        let deadline = Date().addingTimeInterval(8)
+        while first.identifier != identifier && Date() < deadline {
             Thread.sleep(forTimeInterval: 0.2)
         }
-        XCTAssertEqual(first.identifier, AppDriver.landscapeVideo, "按时长排，长一点的横屏视频应该在最前面")
+        XCTAssertEqual(first.identifier, identifier, message)
     }
 
     @MainActor
@@ -91,15 +98,12 @@ final class HomeUITests: XCTestCase {
     func testShortClipFilterCanHideEverything() throws {
         let ui = AppDriver(test: self)
         ui.waitForCard(AppDriver.portraitVideo)
-        ui.app.buttons["home.moreMenu"].tap()
-        let submenu = ui.app.buttons.matching(NSPredicate(format: "label BEGINSWITH '实况和短片'")).firstMatch
-        XCTAssertTrue(submenu.waitForExistence(timeout: 10), "「…」菜单里应该有「实况和短片」")
-        submenu.tap()
-        let threeMinutes = ui.app.buttons["隐藏 3 分钟以内的"]
-        XCTAssertTrue(threeMinutes.waitForExistence(timeout: 10), "应该能选「隐藏 3 分钟以内的」")
-        threeMinutes.tap()
-        // 测试视频都不到 3 分钟：全部藏起来
-        XCTAssertTrue(ui.allCards().firstMatch.waitForNonExistence(timeout: 10), "不到 3 分钟的视频应该都不显示")
+        // 1.6：换成了「隐藏短视频」，几分钟自己定。测试里平时关着
+        ui.openShortVideoSettings(expecting: "隐藏短视频：关")
+        ui.switchShortVideos(on: true)
+        ui.app.buttons["short.done"].tap()
+        // 测试视频都不到 10 分钟：全部藏起来
+        XCTAssertTrue(ui.allCards().firstMatch.waitForNonExistence(timeout: 10), "不到 10 分钟的视频应该都不显示")
         XCTAssertTrue(ui.app.staticTexts["视频都被隐藏了"].waitForExistence(timeout: 3), "应该提示视频都被隐藏了")
     }
 }

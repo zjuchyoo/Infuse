@@ -39,27 +39,144 @@ final class LibraryTests: XCTestCase {
             LibraryEntry(id: "y", title: "x", duration: 10, size: 1, added: day(1), lastPlayed: nil),
             LibraryEntry(id: "x", title: "x", duration: 10, size: 1, added: day(1), lastPlayed: nil),
         ]
-        for order in LibrarySortOrder.allCases {
+        for order in LibrarySortOrder.allCases where order != .random {
             XCTAssertEqual(ids(LibraryArrange.sort(same, by: order)), ["x", "y"], "\(order)")
         }
     }
 
-    func testShortClipFilter() {
-        XCTAssertFalse(ShortClipFilter.off.hides(duration: 1))
-        XCTAssertTrue(ShortClipFilter.under5.hides(duration: 2.9))
-        XCTAssertFalse(ShortClipFilter.under5.hides(duration: 5))
-        XCTAssertTrue(ShortClipFilter.under60.hides(duration: 59))
+    // MARK: - 1.6：每种都能反过来，加了看过次数和随机
+
+    func testReversedOrders() {
+        XCTAssertEqual(ids(LibraryArrange.sort(sample, by: .name)), ids(LibraryArrange.sort(sample, by: .nameReversed)).reversed())
+        // 时长读不出来的（d），正着反着都在最后
+        XCTAssertEqual(ids(LibraryArrange.sort(sample, by: .shortest)), ["c", "a", "b", "d"])
+        XCTAssertEqual(ids(LibraryArrange.sort(sample, by: .smallest)), ["c", "b", "a", "d"])
+        var unknownSize = sample
+        unknownSize[2].size = 0
+        XCTAssertEqual(ids(LibraryArrange.sort(unknownSize, by: .smallest)), ["b", "a", "d", "c"])
+        XCTAssertEqual(ids(LibraryArrange.sort(unknownSize, by: .largest)), ["d", "a", "b", "c"])
+        // 「最久没看」：没播过的不算最久，还是排最后
+        XCTAssertEqual(ids(LibraryArrange.sort(sample, by: .leastRecentlyPlayed)), ["a", "c", "b", "d"])
+    }
+
+    func testWatchCountOrder() {
+        func entry(_ id: String, _ count: Int, added: Double, played: Double?) -> LibraryEntry {
+            LibraryEntry(id: id, title: id, duration: 60, size: 1, added: day(added), lastPlayed: played.map(day), watchCount: count)
+        }
+        let videos = [
+            entry("两次·很久前", 2, added: 1, played: 10),
+            entry("没看·旧", 0, added: 2, played: nil),
+            entry("五次", 5, added: 3, played: 11),
+            entry("两次·刚看", 2, added: 4, played: 20),
+            entry("没看·新", 0, added: 9, played: nil),
+            // 放了十几秒没算上的：也是「未看」，按添加时间，不按播放时间
+            entry("没看·放过一下", 0, added: 5, played: 30),
+            // 自己加的次数、没在 Nyx 里放过
+            entry("两次·自己加的", 2, added: 8, played: nil),
+        ]
+        XCTAssertEqual(ids(LibraryArrange.sort(videos, by: .mostWatched)), [
+            "五次", "两次·刚看", "两次·很久前", "两次·自己加的", "没看·新", "没看·放过一下", "没看·旧",
+        ])
+        XCTAssertEqual(ids(LibraryArrange.sort(videos, by: .leastWatched)), [
+            "没看·新", "没看·放过一下", "没看·旧", "两次·很久前", "两次·刚看", "两次·自己加的", "五次",
+        ])
+    }
+
+    func testShuffleIsStableUntilReshuffled() {
+        let videos = (1...60).map {
+            LibraryEntry(id: "file:第\($0)集.mp4", title: "第\($0)集", duration: 60, size: 1, added: day(Double($0)), lastPlayed: nil)
+        }
+        let first = ids(LibraryArrange.sort(videos, by: .random, shuffleSeed: 7))
+        XCTAssertEqual(Set(first).count, 60)
+        XCTAssertEqual(ids(LibraryArrange.sort(videos.reversed(), by: .random, shuffleSeed: 7)), first, "刷新以后顺序不变")
+        XCTAssertNotEqual(ids(LibraryArrange.sort(videos, by: .random, shuffleSeed: 8)), first, "再洗一次就变了")
+        // 删掉一个，别的顺序不动
+        let fewer = videos.filter { $0.id != first[10] }
+        XCTAssertEqual(ids(LibraryArrange.sort(fewer, by: .random, shuffleSeed: 7)), first.filter { $0 != first[10] })
+        // 真的打散了：本来挨着的两集，洗完平均隔得很远（完全随机是 20 左右）
+        for seed in 1...20 {
+            let order = ids(LibraryArrange.sort(videos, by: .random, shuffleSeed: seed))
+            let place = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
+            let gaps = (1..<60).map { abs(place["file:第\($0)集.mp4"]! - place["file:第\($0 + 1)集.mp4"]!) }
+            let average = Double(gaps.reduce(0, +)) / Double(gaps.count)
+            XCTAssertTrue((13...27).contains(average), "第 \(seed) 种洗法没打散：平均隔 \(average)")
+        }
+    }
+
+    func testTappingTheMenu() {
+        XCTAssertEqual(LibrarySortKey.allCases.count, 7)
+        // 每种排法都在菜单里，而且只在一行里
+        XCTAssertEqual(LibrarySortKey.allCases.flatMap(\.orders).map(\.rawValue).sorted(), LibrarySortOrder.allCases.map(\.rawValue).sorted())
+        for key in LibrarySortKey.allCases {
+            for order in key.orders { XCTAssertEqual(order.key, key) }
+        }
+        // 点别的换过去，点已经选中的反过来，再点回来
+        XCTAssertEqual(LibrarySortOrder.newest.choosing(.watchCount), .mostWatched)
+        XCTAssertEqual(LibrarySortOrder.mostWatched.choosing(.watchCount), .leastWatched)
+        XCTAssertEqual(LibrarySortOrder.leastWatched.choosing(.watchCount), .mostWatched)
+        XCTAssertEqual(LibrarySortOrder.oldest.choosing(.duration), .longest)
+        XCTAssertEqual(LibrarySortOrder.random.choosing(.random), .random)
+        XCTAssertEqual(Set(LibrarySortOrder.allCases.map(\.title)).count, LibrarySortOrder.allCases.count)
+    }
+
+    func testShortVideoRule() {
+        // 默认就开着，不到 10 分钟的不显示
+        let rule = ShortVideoRule()
+        XCTAssertTrue(rule.isOn)
+        XCTAssertEqual(rule.minutes, 10)
+        XCTAssertTrue(rule.hides(duration: 2.9))
+        XCTAssertTrue(rule.hides(duration: 599.9))
+        XCTAssertFalse(rule.hides(duration: 600))
+        XCTAssertFalse(rule.hides(duration: 7200))
+        // 卡片上写着 10:00 的一定显示，9:59 的一定不显示
+        XCTAssertEqual(TimeFormat.clock(600), "10:00")
+        XCTAssertEqual(TimeFormat.clock(599.9), "9:59")
         // 时长读不出来的不藏
-        XCTAssertFalse(ShortClipFilter.under180.hides(duration: 0))
-        XCTAssertFalse(ShortClipFilter.under180.hides(duration: .nan))
-        XCTAssertEqual(ShortClipFilter.default, .under5)
+        XCTAssertFalse(rule.hides(duration: 0))
+        XCTAssertFalse(rule.hides(duration: .nan))
+        XCTAssertFalse(rule.hides(duration: .infinity))
+
+        // 自己改分钟数
+        var mine = ShortVideoRule(minutes: 3)
+        XCTAssertTrue(mine.hides(duration: 179))
+        XCTAssertFalse(mine.hides(duration: 180))
+        mine.setMinutes(0)
+        XCTAssertEqual(mine.minutes, 1)
+        mine.setMinutes(100_000)
+        XCTAssertEqual(mine.minutes, 999)
+
+        // 关掉：都显示，分钟数留着
+        mine.setMinutes(15)
+        mine.isOn = false
+        XCTAssertFalse(mine.hides(duration: 1))
+        XCTAssertEqual(mine.minutes, 15)
+    }
+
+    func testTypingMinutes() {
+        XCTAssertEqual(ShortVideoRule.minutes(typed: "15"), 15)
+        XCTAssertEqual(ShortVideoRule.minutes(typed: "05"), 5)
+        XCTAssertEqual(ShortVideoRule.minutes(typed: "１２"), 12)
+        // 还没打完：先不改
+        XCTAssertNil(ShortVideoRule.minutes(typed: ""))
+        XCTAssertNil(ShortVideoRule.minutes(typed: "0"))
+        // 输入框里只留数字，最多三位
+        XCTAssertEqual(ShortVideoRule.digits(typed: "20 分钟"), "20")
+        XCTAssertEqual(ShortVideoRule.digits(typed: "-3.5"), "35")
+        XCTAssertEqual(ShortVideoRule.digits(typed: "12345"), "123")
+        XCTAssertEqual(ShortVideoRule.digits(typed: "十"), "")
+        XCTAssertEqual(ShortVideoRule.digits(typed: ""), "")
     }
 
     func testArrangeDropsHiddenAndShort() {
-        let result = LibraryArrange.arrange(sample, order: .newest, shortClips: .under5, hidden: ["b"])
-        XCTAssertEqual(ids(result), ["a", "d"])
-        let all = LibraryArrange.arrange(sample, order: .newest, shortClips: .off, hidden: [])
-        XCTAssertEqual(all.count, 4)
+        let clips = [("短", 599.0), ("正好", 600), ("长", 5400), ("不知道", 0), ("不再显示", 5400)].map { name, duration in
+            LibraryEntry(id: name, title: name, duration: duration, size: 1, added: Date(timeIntervalSince1970: 1))
+        }
+        func shown(_ rule: ShortVideoRule) -> Set<String> {
+            Set(ids(LibraryArrange.arrange(clips, order: .newest, shortVideos: rule, hidden: ["不再显示"])))
+        }
+        XCTAssertEqual(shown(ShortVideoRule()), ["正好", "长", "不知道"])
+        XCTAssertEqual(shown(ShortVideoRule(minutes: 11)), ["长", "不知道"])
+        XCTAssertEqual(shown(ShortVideoRule(isOn: false)), ["短", "正好", "长", "不知道"])
     }
 
     func testToggleAll() {
@@ -70,8 +187,10 @@ final class LibraryTests: XCTestCase {
 
     func testSettingsValuesStayStable() {
         // 存在设置里的值，改了会让用户的选择丢掉
-        XCTAssertEqual(LibrarySortOrder.recentlyPlayed.rawValue, "recentlyPlayed")
-        XCTAssertEqual(ShortClipFilter.under60.rawValue, 60)
+        // 1.2 起就有的六种一个字都不能变；后面是 1.6 加的
+        let saved = ["newest", "oldest", "name", "longest", "largest", "recentlyPlayed",
+                     "nameReversed", "shortest", "smallest", "leastRecentlyPlayed", "mostWatched", "leastWatched", "random"]
+        XCTAssertEqual(Set(LibrarySortOrder.allCases.map(\.rawValue)), Set(saved))
     }
 
     func testImportNaming() {
