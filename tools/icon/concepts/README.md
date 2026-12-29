@@ -1,12 +1,14 @@
-# Nyx 图标方案（2026-12-29，等用户选）
+# Nyx 图标方案（2026-12-29，用户选了「月亮的暗面」）
 
 用户 2026-12-29 说：「现在的图标还是好丑，跟顶级设计师设计的 icon 差好多。你有啥想法吗？或者有没有资料可以学习」。
-这里是三个方向的成品图（1024×1024，方角，圆角由系统切）和画图用的源文件。**App 里用的图标还没换**，等用户选定再换。
+这里是三个方向的成品图（1024×1024，方角，圆角由系统切）和画图用的源文件。
+**用户 2026-12-29 选了「月亮的暗面」**（原话「可以做月亮的暗面」，配色用推荐的墨夜），`AppIcon.png` 已经换成 `moon-ink.png`（提交 3f6d7b9，只动这一个文件）。
+用户要 1.6 就用上：那时 1.6 在另一个窗口（分支 `claude/serene-clarke-5cqz9f`）还没打包，已经发消息请它 cherry-pick 这个提交。
 对比页（可以在主屏样子里换着看）：https://claude.ai/artifact/MMiVgB9aULYbE9V2qJ3QRP （只有用户自己能打开）。
 
 | 文件 | 方案 | 想法 | 取舍 |
 | --- | --- | --- | --- |
-| `moon-ink.png` | 月亮的暗面 · 墨夜（**推荐**） | Nyx 是黑夜女神；一颗星球，亮的是月牙，暗的正好是播放键；和 App 空白页里那弯左边亮的橙色月亮（`HomeView.swift` 的 `MoonIllustration`）接得上 | 只有一个形状；深色壁纸上右边靠一道冷光托着 |
+| `moon-ink.png` | 月亮的暗面 · 墨夜（**选定**） | Nyx 是黑夜女神；一颗星球，亮的是月牙，暗的正好是播放键；和 App 空白页里那弯左边亮的橙色月亮（`HomeView.swift` 的 `MoonIllustration`）接得上 | 只有一个形状；深色壁纸上右边靠一道冷光托着 |
 | `moon-blue.png` / `moon-teal.png` | 同上 · 蓝调 / 电影色 | 同一个形状换天色 | |
 | `curtain.png` | 拉开夜幕 | 夜幕和银幕是同一个「幕」；夜蓝绸子拉开，漏出的光是播放键 | 最抢眼；但缩小后布褶糊掉，也很难拆成分层玻璃 |
 | `moonrise.png` | 月升 | 同一个月亮的四帧，像左右滑时闪过去的画面 | 最像 iOS 27 原生图标，最好拆层；但看不出是播放器 |
@@ -22,12 +24,14 @@
 一个主意、一个剪影；60 像素和 29pt 下都要认得出；不写字；不用紫色渐变配四角星那套；月牙两尖之间不放星星（会变成宗教 / 国旗符号）；
 不能像别人家的产品（避开 Netflix 那样的 N、Infuse 那样的橙色飘带三角）。
 
-## 用户选定以后要做的
+## 接下来要做的
 
-1. 换 `App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png`。
-2. 做 iOS 27 的分层图标（`.icon` 格式，云端 Mac 上的 Xcode 能编）：光晕、投影、高光尽量交给系统，层里只留干净的形状；六种外观（默认、深色、透明浅 / 深、色调浅 / 深）都要看一遍。
-3. 安卓：`android/app/src/main/res/mipmap-*/ic_launcher_foreground.png` 和 `values/colors.xml` 的 `icon_background`。
-4. 模拟器主屏截图给用户看，再出版本。
+1. ~~换 `App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png`~~ 已换。
+2. 苹果的分层图标（`.icon` 格式）：草稿在 `tools/icon/Nyx.icon`（夜空、暗面、月牙三层，`src/layers.py` 生成），**还没在 Mac 上看过，工程也没用它**。
+   高光、投影交给系统，层里只留干净的形状。要在 iOS 27 的模拟器主屏上和平图并排看，六种外观（默认、深色、透明浅 / 深、色调浅 / 深）都看一遍，好看了再接进工程。
+   `icon.json` 的写法是照一个第三方小工具推的，第一次在 Mac 上跑先看 `ictool` 认不认。
+3. 安卓：`android/app/src/main/res/mipmap-*/ic_launcher_foreground.png` 和 `values/colors.xml` 的 `icon_background` 还是旧的「Nyx」字。
+4. 新图标还没在真机上看过，等用户装上 1.6 说感觉。
 
 ## 重画
 
