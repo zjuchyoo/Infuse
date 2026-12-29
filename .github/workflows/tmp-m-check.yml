@@ -1,0 +1,43 @@
+# 临时：iOS 27 上，正式的 HomeScrollUITests 在现在的代码上该全过，在把毛病放回去的那份上新加的三项该不过。查清就删（整套在 tools/scroll-lab/）。
+name: 临时试验：新测试抓不抓得到
+
+on:
+  push:
+    branches: ["claude/serene-clarke-5cqz9f"]
+    paths: ["tools/scroll-lab/**", ".github/workflows/tmp-m-check.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: tmp-m-check
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: 新测试，iOS 27
+    runs-on: xcode-27
+    timeout-minutes: 70
+    env:
+      BUNDLE_ID: dev.local.infuse
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: 等编好的包
+        run: bash tools/scroll-lab/measure.sh get new old
+      - name: 模拟器开机
+        run: bash tools/scroll-lab/measure.sh boot
+      - name: 现在的代码，该全过
+        run: bash tools/scroll-lab/measure.sh tests fixed HomeScrollUITests
+      - name: 换成把毛病放回去的
+        run: bash tools/scroll-lab/measure.sh swap
+      - name: 新加的三项，该不过
+        run: bash tools/scroll-lab/measure.sh tests broken HomeScrollUITests/testStaysPutFurtherDownAfterALandscapeVideo HomeScrollUITests/testKeepsThePlaceWhenThePhoneIsHeldSideways HomeScrollUITests/testKeepsThePlaceWhenThePhoneIsTurned
+      - name: 上传结果
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: check-xcode-27
+          path: ${{ runner.temp }}/results
+          retention-days: 14

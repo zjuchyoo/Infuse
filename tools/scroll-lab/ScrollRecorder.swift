@@ -10,7 +10,7 @@ final class ScrollRecorder {
     static let shared = ScrollRecorder()
     private weak var scroll: UIScrollView?
     private var watching: [NSKeyValueObservation] = []
-    private var last = "", lastChange = ""
+    private var last = "", lastChange = "", lastShown = ""
     private var round = 0
     private let start = CACurrentMediaTime()
     private let handle: FileHandle?
@@ -29,6 +29,19 @@ final class ScrollRecorder {
             MainActor.assumeIsolated { self?.round += 1 }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        // 系统在每轮睡觉前把画面交上去（顺序 2000000）。紧跟在它后面看一眼：这时列表在哪，屏幕上就是哪
+        let shown = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 2_000_001) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.shown() }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), shown, .commonModes)
+    }
+
+    private func shown() {
+        guard let scroll, scroll.window != nil, !scroll.isTracking, !scroll.isDecelerating else { return }
+        let text = String(format: "y=%.0f 大小=%.0fx%.0f 内容高=%.0f", scroll.contentOffset.y, scroll.bounds.width, scroll.bounds.height, scroll.contentSize.height)
+        guard text != lastShown else { return }
+        lastShown = text
+        note("★上屏：\(text)")
     }
 
     func note(_ text: String) { write("-- " + text) }

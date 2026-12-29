@@ -103,6 +103,41 @@ final class HomeGridTests: XCTestCase {
         }
     }
 
+    /// 刚换宽度的一瞬间，系统报的总高度是估的。照着算会先滚到别处再跳回来（录屏里看得见闪一下）
+    func testWrongHeightsWhileTurningDoNotMatter() {
+        // 自己推的和量到的几乎一样
+        XCTAssertEqual(upright(y: 0).grid.height(arrangedAs: sideways(y: 0).grid), 8_793, accuracy: 10)
+        XCTAssertEqual(sideways(y: 0).grid.height(arrangedAs: upright(y: 0).grid), 11_063, accuracy: 10)
+
+        // 横过来时量到过的：21368、7487；竖回去时量到过的：16072、12998
+        for y in [600, 1_446, 6_030, 10_386.0] {
+            for wrong in [21_368, 7_487.0] {
+                var turning = sideways(y: 6_092)
+                turning.contentHeight += wrong - turning.grid.height
+                turning.grid.height = wrong
+                let settled = upright(y: y).y(whenArrangedAs: sideways(y: 0))
+                XCTAssertEqual(upright(y: y).y(whenArrangedAs: turning), settled, accuracy: 10, "滚到 \(y)，报的 \(wrong)")
+            }
+            for wrong in [16_072, 12_998, 5_000.0] {
+                var turning = upright(y: 4_816)
+                turning.contentHeight += wrong - turning.grid.height
+                turning.grid.height = wrong
+                XCTAssertEqual(upright(y: y).y(whenArrangedAs: turning), y, "滚到 \(y)，报的 \(wrong)")
+            }
+        }
+    }
+
+    /// 记下来的那次高度就不对：推不出字有多高，退回去听系统的，不能算出离谱的地方
+    func testWrongHeightWhenRemembered() {
+        for wrong in [100, 3_000, 40_000.0] {
+            var start = upright(y: 1_000)
+            start.grid.height = wrong
+            XCTAssertEqual(start.grid.height(arrangedAs: sideways(y: 0).grid), 8_793)
+            let target = start.y(whenArrangedAs: sideways(y: 0))
+            XCTAssertTrue((0...9_038 - 420).contains(target), "\(target)")
+        }
+    }
+
     func testTopStaysTop() {
         XCTAssertEqual(upright(y: -62).y(whenArrangedAs: sideways(y: 515)), 0)
         XCTAssertEqual(sideways(y: 0).y(whenArrangedAs: upright(y: 300)), -62)

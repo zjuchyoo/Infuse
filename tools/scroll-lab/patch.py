@@ -27,11 +27,13 @@ change("UITests/PlayerUITests.swift", "let app = XCUIApplication()", 'let app = 
 change("App/Support/TestingLibrary.swift", "return (1...40).map", 'let many = ProcessInfo.processInfo.arguments.contains("-uiTestingLabel")\n        return (1...(many ? 120 : 40)).map')
 change("App/Support/TestingLibrary.swift", '"第 %02d 个"', '(many ? "第 %03d 个" : "第 %02d 个")')
 change("App/Support/TestingLibrary.swift", "if number > 20 {", "if number > (many ? 100 : 20) {")
+# 写真的时长，封面才截得出来（写着 1 小时、文件只有 3 分钟的，封面一直是灰的）：顺便看转屏时封面闪不闪灰
+change("App/Support/TestingLibrary.swift", "duration: Double(number) * 60,", "duration: many ? source.duration : Double(number) * 60,")
 # 扶了一下也记一笔
 change(
     "App/Home/HomeScrollKeeper.swift",
     "                scroll.setContentOffset(",
-    '                ScrollRecorder.shared.note("扶：\\(Int(now.y)) → \\(Int(target))，第一排在 \\(Int(now.grid.top))，卡片一共高 \\(Int(now.grid.height))，还剩 \\(framesToHold) 帧")\n                scroll.setContentOffset(',
+    '                ScrollRecorder.shared.note("扶：\\(Int(now.y)) → \\(Int(target))，第一排在 \\(Int(now.grid.top))，卡片一共高 \\(Int(now.grid.height))，还剩 \\(framesToHold) 帧，这轮还能挪 \\(movesLeft) 次")\n                scroll.setContentOffset(',
 )
 if style == "old":
     change(

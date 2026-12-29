@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -8,6 +9,9 @@ import UIKit
 ///
 /// 做法：一直记着用户自己滚到了哪。宽度一变，就算出那个地方现在在哪（见 HomeScroll），滚过去；记着的不变，所以转回来一点不差。
 /// 用户再滚一下，才从新的地方重新记。找不到系统的滚动视图时什么也不做，和没有它一样。
+///
+/// 放回去要在系统排版的那一下里做完（`layoutSubviews`）。等排完再挪就晚了一拍，不对的地方已经画到屏幕上：
+/// 横着退出视频，播放界面往下滑，底下先露出别的视频，再跳到原来那几个。
 struct HomeScrollKeeper: UIViewRepresentable {
     let size: HomeCardSize
     let count: Int
@@ -26,7 +30,7 @@ final class HomeScrollKeeperView: UIView {
     var count = 0
 
     private weak var scroll: UIScrollView?
-    private var watching: NSKeyValueObservation?
+    private var watching: AnyCancellable?
 
     /// 用户自己滚到的地方，和当时是怎么摆的
     private var chosen: HomeScroll?
@@ -37,6 +41,9 @@ final class HomeScrollKeeperView: UIView {
     /// 刚换了宽度、刚从播放界面底下回来时，系统可能还会自己挪几下：接下来这么多帧里一直扶着
     private var framesToHold = 0
     private var link: CADisplayLink?
+    /// 一轮里最多还能挪几次。万一系统和我们互相推，不能在一次排版里推个没完，那样整个 App 会卡住
+    private var movesLeft = HomeScrollKeeperView.movesPerRound
+    private static let movesPerRound = 5
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -53,43 +60,64 @@ final class HomeScrollKeeperView: UIView {
         while let current = parent, !(current is UIScrollView) { parent = current.superview }
         if let found = parent as? UIScrollView, found !== scroll {
             scroll = found
-            watching = found.observe(\.contentOffset) { [weak self] _, _ in self?.lookSoon() }
+            watching = found.publisher(for: \.contentOffset).sink { [weak self] _ in self?.moved() }
         }
         if chosen != nil { hold() }
+        setNeedsLayout()
         lookSoon()
     }
 
+    /// 列表动了。正扶着的时候是系统自己挪的：叫这次排版顺带放回去，别等到下一轮
+    private func moved() {
+        if framesToHold > 0 { setNeedsLayout() }
+        lookSoon()
+    }
+
+    /// 外面几层都排好了才轮到这里：列表多宽、多高、留白多少，都已经是新的
     override func layoutSubviews() {
         super.layoutSubviews()
+        _ = putBack()
         lookSoon()
     }
 
-    /// 等这一轮排完版再看：排到一半时，列表的位置、宽度、高度有的变了，有的还没变。
-    nonisolated func lookSoon() {
+    /// 等这一轮忙完再看。记用户滚到哪，要用全都排好以后的数。
+    func lookSoon() {
         DispatchQueue.main.async { [weak self] in self?.look() }
     }
 
     private func look() {
+        movesLeft = Self.movesPerRound
         // 播放界面盖着时，首页不在屏幕上：这时候变的都不是用户滚的
-        guard window != nil, let scroll, bounds.width > 0 else { return }
-        let now = arrangement(in: scroll)
-        if widths != [bounds.width, scroll.bounds.width] {
-            widths = [bounds.width, scroll.bounds.width]
-            if chosen != nil { hold() }
-        }
-        if framesToHold > 0, !scroll.isTracking, let chosen {
-            let target = chosen.y(whenArrangedAs: now)
-            if abs(target - now.y) >= 0.5 {
-                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: target), animated: false)
-            }
-            placed = target
-            return
-        }
+        guard let scroll, isReady, !putBack() else { return }
         framesToHold = 0
+        let now = arrangement(in: scroll)
         // 还在替用户滚到的地方：接着记原来的
         if let placed, abs(now.y - placed) < 1, chosen != nil { return }
         placed = nil
         chosen = now
+    }
+
+    private var isReady: Bool { window != nil && bounds.width > 0 }
+
+    /// 该扶的时候，把列表放回该在的地方。返回是不是正扶着（那时列表在哪不是用户滚的，不能记）。
+    private func putBack() -> Bool {
+        guard let scroll, isReady else { return false }
+        if widths != [bounds.width, scroll.bounds.width] {
+            widths = [bounds.width, scroll.bounds.width]
+            if chosen != nil { hold() }
+        }
+        guard framesToHold > 0, !scroll.isTracking, let chosen else { return false }
+        let now = arrangement(in: scroll)
+        let target = chosen.y(whenArrangedAs: now)
+        placed = target
+        if abs(target - now.y) >= 0.5, movesLeft > 0 {
+            movesLeft -= 1
+            // 转屏时系统正在做动画：直接到，不跟着动画滑过去
+            UIView.performWithoutAnimation {
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: target), animated: false)
+            }
+        }
+        return true
     }
 
     private func arrangement(in scroll: UIScrollView) -> HomeScroll {

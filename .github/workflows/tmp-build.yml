@@ -1,0 +1,35 @@
+# 临时：编两份试验版给苹果芯片的机器用：现在的代码、把毛病放回去的。查清就删（整套在 tools/scroll-lab/）。
+name: 临时试验：编试验版
+
+on:
+  push:
+    branches: ["claude/serene-clarke-5cqz9f"]
+    paths: ["tools/scroll-lab/**", ".github/workflows/tmp-build.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: tmp-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.style == 'new' && '现在的代码' || '把毛病放回去的' }}
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        style: [new, old]
+    steps:
+      - uses: actions/checkout@v7
+      - name: 编译
+        run: bash tools/scroll-lab/measure.sh build ${{ matrix.style }} arm64
+      - name: 打包
+        run: bash tools/scroll-lab/measure.sh pack
+      - uses: actions/upload-artifact@v7
+        with:
+          name: work-${{ matrix.style }}
+          path: work.tgz
+          retention-days: 3

@@ -46,6 +46,22 @@ struct HomeGrid: Equatable {
     /// 一排连同它下面的空隙有多高
     private var step: Double { rows > 0 ? (height + size.rowSpacing) / Double(rows) : 0 }
 
+    /// 一张封面多高：一格有多宽，按 16:9 算
+    private var coverHeight: Double {
+        (width - Double(columns - 1) * size.spacing) / Double(columns) * 9 / 16
+    }
+
+    /// 这些卡片换成 `other` 那么宽，一共该有多高：封面跟着变大变小，下面的字还是那么高。
+    ///
+    /// 不能只听系统报的：刚换宽度的一瞬间它报的是估的，能差一倍多（量到过 21368，其实是 8798），
+    /// 照着算就会先滚到最底下，再跳回来，看着闪一下。
+    func height(arrangedAs other: HomeGrid) -> Double {
+        let text = step - size.rowSpacing - coverHeight
+        // 推不出来（没有卡片；自己当时的高度也是估的，字的高度就不像话）：只能听系统的
+        guard rows > 0, other.rows > 0, text > 0, text < 200 else { return other.height }
+        return Double(other.rows) * (other.coverHeight + text + other.size.rowSpacing) - other.size.rowSpacing
+    }
+
     /// 离列表最上面 `y` 的地方是第几张（从 0 数，取那一排中间的）。比第一排还高算第一排，比最后一排还低算最后一排。
     func card(at y: Double) -> Int? {
         guard count > 0, step > 0 else { return nil }
@@ -79,7 +95,8 @@ struct HomeScroll: Equatable {
 
     /// 现在变成 `now` 这样摆了，应该滚到哪才算没动过：
     /// 一样宽就是原来的 `y`，一点不差；换了宽度，原来在屏幕中间的那一排还在中间；本来在最上面的还在最上面。
-    func y(whenArrangedAs now: HomeScroll) -> Double {
+    func y(whenArrangedAs reported: HomeScroll) -> Double {
+        let now = corrected(reported)
         var target = y
         if abs(now.grid.width - grid.width) >= 1 {
             if y <= highest + 1 {
@@ -89,5 +106,15 @@ struct HomeScroll: Equatable {
             }
         }
         return min(max(target, now.highest), now.lowest)
+    }
+
+    /// 系统报的总高度和该有的差出 2%，就是还没量准，换成自己推的（见 HomeGrid.height）。
+    private func corrected(_ reported: HomeScroll) -> HomeScroll {
+        let height = grid.height(arrangedAs: reported.grid)
+        guard abs(height - reported.grid.height) > height * 0.02 else { return reported }
+        var now = reported
+        now.contentHeight += height - reported.grid.height
+        now.grid.height = height
+        return now
     }
 }
