@@ -19,8 +19,8 @@ import XCTest
         XCUIDevice.shared.press(.home); Thread.sleep(forTimeInterval: 1)
         XCUIDevice.shared.press(.home); Thread.sleep(forTimeInterval: 1)
         for _ in 0..<5 {
-            let icon = home.icons["分层版"]
-            if icon.exists && icon.isHittable { return true }
+            // 试验用的空壳叫「分层版」，真的 App 叫「Nyx」
+            for name in ["Nyx", "分层版"] where home.icons[name].exists && home.icons[name].isHittable { return true }
             home.swipeLeft(); Thread.sleep(forTimeInterval: 1)
         }
         return false

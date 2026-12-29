@@ -1,4 +1,4 @@
-<!-- Nyx 的图标（1.1.3 起）。字体：Google Fonts 的 Playfair Display Bold Italic（SIL OFL 许可，没放进仓库，用之前下载到这个文件夹，
+<!-- Nyx 的旧图标（1.1.3～1.5；1.6 起换成「月亮的暗面」，见 concepts/）。字体：Google Fonts 的 Playfair Display Bold Italic（SIL OFL 许可，没放进仓库，用之前下载到这个文件夹，
      命名为 PlayfairDisplay-BoldItalic.ttf）。做法：用浏览器（Playwright）把这个 SVG 截成 1024×1024 的 PNG，
      再给整张图加 ±1.5 个色阶的随机颗粒（防止深色渐变出现色阶），存成 App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png。
      字的位置是按实际笔画量过的：宽度占 62%，视觉中心在 (512, 506)。 -->

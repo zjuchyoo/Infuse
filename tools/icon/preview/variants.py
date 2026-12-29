@@ -1,7 +1,7 @@
-"""把 Nyx.icon 的三层拼成几种不同的玻璃效果，写到 icons/<名字>.icon，给模拟器和 ictool 比着看。
+"""把 App/Resources/AppIcon.icon 的三层拼成几种不同的玻璃效果，写到 icons/<名字>.icon，给模拟器和 ictool 比着看。
 用法：python3 variants.py（在哪跑都行，只用自带的库）"""
 import json,os,shutil
-HERE=os.path.dirname(os.path.abspath(__file__)); SRC=os.path.join(HERE,'..','Nyx.icon','Assets'); OUT=os.path.join(HERE,'icons')
+HERE=os.path.dirname(os.path.abspath(__file__)); SRC=os.path.join(HERE,*['..']*3,'App','Resources','AppIcon.icon','Assets'); OUT=os.path.join(HERE,'icons')
 gray=lambda v:{"solid":f"extended-gray:{v:.5f},1.00000"}
 def layer(name,img,glass,tint=None,**k):
     l={"name":name,"image-name":img,"glass":glass,**k}

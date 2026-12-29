@@ -17,8 +17,11 @@ one() { # one <名字> <图标文件> <图标名> <主屏上显示的名字>
 XML
   /usr/libexec/PlistBuddy -c "Merge $T/$1.plist" "$APP/Info.plist"; ls -l "$APP"; codesign -s - --force "$APP"; xcrun simctl install "$UDID" "$APP"; echo "装好：$1"
 }
+# 平图：1.6 用的就是这张，照老办法放进资源目录
+FLAT="$T/Flat.xcassets/AppIcon.appiconset"; mkdir -p "$FLAT"; cp "$ROOT/tools/icon/concepts/moon-ink.png" "$FLAT/AppIcon.png"
+echo '{"images":[{"filename":"AppIcon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > "$FLAT/Contents.json"
 # 按装的先后排位置：iOS 27 上第一个落在第二行末尾，后面三个在第三行挨着，好对比
 one Lens "$HERE/icons/NyxLens.icon" NyxLens 月牙玻璃
-one Flat "$ROOT/App/Resources/Assets.xcassets" AppIcon 平图
+one Flat "$T/Flat.xcassets" AppIcon 平图
 one Nyx "$HERE/icons/Nyx.icon" Nyx 分层版
 one Light "$HERE/icons/NyxLight.icon" NyxLight 亮一点
