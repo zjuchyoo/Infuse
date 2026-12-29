@@ -1,4 +1,4 @@
-"""临时试验（查清就删）：把一份代码改成试验用的。用法：patch.py <代码文件夹> <old|new>"""
+"""临时试验（查清就删）：把一份代码改成试验用的。用法：patch.py <代码文件夹> <old|new|toggle>"""
 import pathlib
 import shutil
 import sys
@@ -15,7 +15,8 @@ def change(path, old, new):
 
 
 shutil.copy(here / "ScrollRecorder.swift", root / "App/Support/ScrollRecorder.swift")
-shutil.copy(here / "DeepScrollLabUITests.swift", root / "UITests/DeepScrollLabUITests.swift")
+lab = "ToggleLabUITests.swift" if style == "toggle" else "DeepScrollLabUITests.swift"
+shutil.copy(here / lab, root / "UITests" / lab)
 # 每一帧顺便记一次；转屏、关闭这些事件也记进去
 change("App/Support/OrientationLog.swift", "    @objc private func tick() {\n", "    @objc private func tick() {\n        ScrollRecorder.shared.tick()\n")
 change("App/Support/OrientationLog.swift", "        text = text.isEmpty ? entry", "        ScrollRecorder.shared.note(item)\n        text = text.isEmpty ? entry")
@@ -25,6 +26,13 @@ change("App/Support/TestingLibrary.swift", "第 %02d 个", "第 %03d 个")
 change("App/Support/TestingLibrary.swift", "if number > 20 {", "if number > 100 {")
 # 写明测哪个 App：直接打开测试程序时没有测试配置
 change("UITests/PlayerUITests.swift", "let app = XCUIApplication()", 'let app = XCUIApplication(bundleIdentifier: "dev.local.infuse")')
+if style == "toggle":
+    change(
+        "App/Library/LibrarySettings.swift",
+        "            defaults.set(shortVideos.isOn, forKey: Keys.hidesShortVideos)\n",
+        "            defaults.set(shortVideos.isOn, forKey: Keys.hidesShortVideos)\n"
+        '            ScrollRecorder.shared.note("开关变成 \\(shortVideos.isOn)")\n',
+    )
 if style == "old":
     change(
         "App/Home/HomeView.swift",
@@ -37,4 +45,4 @@ if style == "old":
                                 card(for: item)
                             }""",
     )
-print(f"{root} 改成了{'老' if style == 'old' else '现在的'}写法的试验版")
+print(f"{root} 改成了试验版：{style}")
