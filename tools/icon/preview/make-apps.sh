@@ -17,5 +17,8 @@ one() { # one <名字> <图标文件> <图标名> <主屏上显示的名字>
 XML
   /usr/libexec/PlistBuddy -c "Merge $T/$1.plist" "$APP/Info.plist"; ls -l "$APP"; codesign -s - --force "$APP"; xcrun simctl install "$UDID" "$APP"; echo "装好：$1"
 }
+# 按装的先后排位置：iOS 27 上第一个落在第二行末尾，后面三个在第三行挨着，好对比
+one Lens "$HERE/icons/NyxLens.icon" NyxLens 月牙玻璃
 one Flat "$ROOT/App/Resources/Assets.xcassets" AppIcon 平图
 one Nyx "$HERE/icons/Nyx.icon" Nyx 分层版
+one Light "$HERE/icons/NyxLight.icon" NyxLight 亮一点
