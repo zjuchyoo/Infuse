@@ -27,10 +27,13 @@
 ## 接下来要做的
 
 1. ~~换 `App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png`~~ 已换。
-2. 苹果的分层图标（`.icon` 格式）：草稿在 `tools/icon/Nyx.icon`（夜空、暗面、月牙三层，`src/layers.py` 生成），**还没在 Mac 上看过，工程也没用它**。
-   高光、投影交给系统，层里只留干净的形状。要在 iOS 27 的模拟器主屏上和平图并排看，六种外观（默认、深色、透明浅 / 深、色调浅 / 深）都看一遍，好看了再接进工程。
-   `icon.json` 的写法是照一个第三方小工具推的，第一次在 Mac 上跑先看 `ictool` 认不认。
-   预览工具：`tools/icon/preview`（三种玻璃效果 `variants.py`，苹果自己的画法 `render.sh`，模拟器主屏拍照 `make-apps.sh` + `UITests`）。用临时的 `.github/workflows/tmp-icon-*.yml` 跑，结果在产物 `icon-render`、`icon-home` 里；挑好就删掉这个 workflow。
+2. 苹果的分层图标（`.icon` 格式）：`tools/icon/Nyx.icon`，由 `src/layers.py` 生成，**试好了（2026-12-29），等用户点头再接进工程**（1.6 用的还是平图）。
+   - 做法：月牙（`crescent.png`）、暗面（`shade.png` 是画好的明暗，盖在玻璃材质的 `body.svg` 上）、夜空（`sky.png`）三组，叠起来就是选定的那张平图。
+     只有暗面开系统高光：手机一歪，高光沿着播放键的边跑。透明和色调样式里暗面换成 30% 的灰，不然播放键会沉进底色。投影、暗面半透明、月牙也当玻璃都试过，看不出好处，没用。
+   - 结论：默认、深色样式里和平图几乎一样；透明、色调样式里平图的播放键看不全，分层版整个都在。对比图 `layered-vs-flat.jpg`，iOS 26.5 模拟器的真截图（run 52562577263）；iOS 27 的同一轮里还在排队。
+   - 踩过的坑：明暗全交给系统的玻璃，默认样式下比平图单薄；暗面在月牙底下要顺着外缘垫到底，只垫一半的话高光会在月牙尖上拐弯，露出个小豁口；`icon.json` 里写在前面的一组在上层；`combined` 光照会让边上的高光断掉一截。
+   - 怎么接：把整个文件夹搬到 `App/Resources/AppIcon.icon`，删掉 `Assets.xcassets/AppIcon.appiconset`，`project.yml` 不用动。用正式打包那套（Xcode 26.6、XcodeGen 2.49.0）试编过（run 52561307323「只用分层」）：分层图标进了包，给老系统的平图也自动配好了。
+   - 预览工具在 `tools/icon/preview`：几种做法 `variants.py`，苹果自己的画法 `render.sh`，模拟器主屏拍照 `make-apps.sh` + `UITests`。跑它们的临时 workflow 已经删了，要再用就从提交 2d4ef83 拷回 `.github/workflows/tmp-icon-*.yml`。
 3. ~~安卓的图标~~ 已换（2026-12-29）：`src/android.py` 在宽 1.5 倍的画布上重画同一个场景（安卓的桌面会切成圆形、方圆形，还会晃一下露出外圈），五种尺寸都换了，
    另加了安卓 13「主题图标」用的单色版 `drawable/ic_launcher_monochrome.xml`。资源用 aapt2 编译、链接过，切成圆形和方圆形也看过；**还没出过带新图标的安装包**，下次出安卓版时一起带上。
 4. 新图标还没在真机上看过，等用户装上 1.6 说感觉。
