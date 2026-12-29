@@ -9,7 +9,7 @@ mkdir -p "$RESULTS"
 build() {
   curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip" || exit 1
   unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
-  mkdir "$1" && git archive HEAD | tar x -C "$1"
+  mkdir "$1" && git archive HEAD | tar xf - -C "$1"
   python3 "$1/tools/scroll-lab/patch.py" "$1" "$1" || exit 1
   cd "$1"
   "$RUNNER_TEMP/xcodegen/xcodegen/bin/xcodegen" generate && python3 tools/no-screen-recording.py Infuse.xcodeproj || exit 1
@@ -42,7 +42,7 @@ get() {
       sleep 10
     done
     tar xzf "work-$style/work.tgz" || exit 1
-    echo "拿到 $style（运行 $run）"
+    echo "拿到 ${style}（运行 ${run}）"
   done
 }
 
