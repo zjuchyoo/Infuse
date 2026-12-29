@@ -9,7 +9,6 @@ struct HomeView: View {
     @EnvironmentObject private var settings: LibrarySettings
     @EnvironmentObject private var folders: AddedFolders
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State private var opening: VideoItem?
     @State private var openToken = UUID()
@@ -35,43 +34,44 @@ struct HomeView: View {
     @State private var importingName: String?
     @State private var notice: Notice?
 
-    /// iPad 上卡片大一点、间距和两边留白也大一点
-    private var isWide: Bool { sizeClass == .regular }
-    private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: isWide ? 230 : 160), spacing: isWide ? 20 : 14, alignment: .top)]
-    }
-
     var body: some View {
         let visible = library.arranged(settings: settings, playback: playback)
         ZStack {
             NightBackground()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    header(visible: visible)
-                    accessNotice
-                    if visible.isEmpty {
-                        if !library.isLoading { emptyState }
-                    } else {
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: isWide ? 26 : 22) {
-                            // 1.6：外面按「第几格」认，里面按视频认，两个都要。
-                            // 外面要是按视频认：看完一个视频，它的次数、上次播放变了，排到别处去，列表会盯着它一路滚过去
-                            // （用户 2026-12-29：按看过次数排，从没看过的视频里退出来，首页自己拉到了最下面）。
-                            // 里面要是不按视频认：换位置的那一刻，封面会闪一下别人的，开着的长按菜单说不定就变成管换过来的那个视频了
-                            ForEach(Array(visible.enumerated()), id: \.offset) { slot in
-                                ZStack {
-                                    card(for: slot.element).id(slot.element.id)
+            // 1.6：卡片多大，看首页真的有多宽（见 HomeCardSize.fitting）
+            GeometryReader { proxy in
+                let size = HomeCardSize.fitting(width: proxy.size.width, isPad: UIDevice.current.userInterfaceIdiom == .pad)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        header(visible: visible)
+                        accessNotice
+                        if visible.isEmpty {
+                            if !library.isLoading { emptyState }
+                        } else {
+                            LazyVGrid(
+                                columns: [GridItem(.adaptive(minimum: size.minimum), spacing: size.spacing, alignment: .top)],
+                                alignment: .leading,
+                                spacing: size.rowSpacing
+                            ) {
+                                ForEach(visible) { item in
+                                    card(for: item)
                                 }
                             }
+                            .background(
+                                HomeScrollKeeper(size: size, count: visible.count)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            )
+                            .padding(.top, 18)
                         }
-                        .padding(.top, 18)
+                        footer
                     }
-                    footer
+                    .padding(.horizontal, size.margin)
+                    .padding(.bottom, 28)
                 }
-                .padding(.horizontal, isWide ? 28 : 16)
-                .padding(.bottom, 28)
+                .refreshable { await library.reload() }
             }
-            .refreshable { await library.reload() }
 
             if showOpening, let opening {
                 openingOverlay(for: opening)

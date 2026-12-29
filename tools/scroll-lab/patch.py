@@ -1,4 +1,6 @@
-"""临时试验（查清就删）：把一份代码改成试验用的。用法：patch.py <代码文件夹> <old|new|toggle>"""
+"""临时试验（查清就删）：把一份代码改成试验用的。用法：patch.py <代码文件夹> <new|old>
+
+new：现在的代码，只加记录。old：把毛病放回去（听系统说的「宽」，不扶列表），看新写的测试抓不抓得到。"""
 import pathlib
 import shutil
 import sys
@@ -15,34 +17,32 @@ def change(path, old, new):
 
 
 shutil.copy(here / "ScrollRecorder.swift", root / "App/Support/ScrollRecorder.swift")
-lab = "ToggleLabUITests.swift" if style == "toggle" else "DeepScrollLabUITests.swift"
-shutil.copy(here / lab, root / "UITests" / lab)
+shutil.copy(here / "DeepScrollLabUITests.swift", root / "UITests/DeepScrollLabUITests.swift")
 # 每一帧顺便记一次；转屏、关闭这些事件也记进去
 change("App/Support/OrientationLog.swift", "    @objc private func tick() {\n", "    @objc private func tick() {\n        ScrollRecorder.shared.tick()\n")
 change("App/Support/OrientationLog.swift", "        text = text.isEmpty ? entry", "        ScrollRecorder.shared.note(item)\n        text = text.isEmpty ? entry")
-# 多放些视频：120 个，最后 20 个看过
-change("App/Support/TestingLibrary.swift", "(1...40).map", "(1...120).map")
-change("App/Support/TestingLibrary.swift", "第 %02d 个", "第 %03d 个")
-change("App/Support/TestingLibrary.swift", "if number > 20 {", "if number > 100 {")
 # 写明测哪个 App：直接打开测试程序时没有测试配置
 change("UITests/PlayerUITests.swift", "let app = XCUIApplication()", 'let app = XCUIApplication(bundleIdentifier: "dev.local.infuse")')
-if style == "toggle":
-    change(
-        "App/Library/LibrarySettings.swift",
-        "            defaults.set(shortVideos.isOn, forKey: Keys.hidesShortVideos)\n",
-        "            defaults.set(shortVideos.isOn, forKey: Keys.hidesShortVideos)\n"
-        '            ScrollRecorder.shared.note("开关变成 \\(shortVideos.isOn)")\n',
-    )
+# 多放些视频：加了 -uiTestingLabel（深滚试验）时 120 个，最后 20 个看过；没加时还是 40 个
+change("App/Support/TestingLibrary.swift", "return (1...40).map", 'let many = ProcessInfo.processInfo.arguments.contains("-uiTestingLabel")\n        return (1...(many ? 120 : 40)).map')
+change("App/Support/TestingLibrary.swift", '"第 %02d 个"', '(many ? "第 %03d 个" : "第 %02d 个")')
+change("App/Support/TestingLibrary.swift", "if number > 20 {", "if number > (many ? 100 : 20) {")
+# 扶了一下也记一笔
+change(
+    "App/Home/HomeScrollKeeper.swift",
+    "                scroll.setContentOffset(",
+    '                ScrollRecorder.shared.note("扶：\\(Int(now.y)) → \\(Int(target))，还剩 \\(framesToHold) 帧")\n                scroll.setContentOffset(',
+)
 if style == "old":
     change(
         "App/Home/HomeView.swift",
-        """ForEach(Array(visible.enumerated()), id: \\.offset) { slot in
-                                ZStack {
-                                    card(for: slot.element).id(slot.element.id)
-                                }
-                            }""",
-        """ForEach(visible) { item in
-                                card(for: item)
-                            }""",
+        "    @Environment(\\.scenePhase) private var scenePhase\n",
+        "    @Environment(\\.scenePhase) private var scenePhase\n    @Environment(\\.horizontalSizeClass) private var sizeClass\n",
     )
+    change(
+        "App/Home/HomeView.swift",
+        "HomeCardSize.fitting(width: proxy.size.width, isPad: UIDevice.current.userInterfaceIdiom == .pad)",
+        "sizeClass == .regular ? HomeCardSize.large : .small",
+    )
+    change("App/Home/HomeScrollKeeper.swift", "        framesToHold = 60\n", "        return\n")
 print(f"{root} 改成了试验版：{style}")

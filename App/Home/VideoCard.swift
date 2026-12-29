@@ -117,7 +117,7 @@ struct ThumbnailView: View {
             )
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .overlay {
-                // 卡片换位置时会重新建（见首页的 ForEach），先用内存里现成的，封面不会闪一下（1.6）
+                // 卡片刚建出来（往下滚、转屏）就用内存里现成的，不会先闪一下占位图标（1.6）
                 if let image = image ?? ThumbnailLoader.shared.remembered(for: item, isChosen: choices.chosenSeconds(for: item) != nil) {
                     Image(uiImage: image)
                         .resizable()
