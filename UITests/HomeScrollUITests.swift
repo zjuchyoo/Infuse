@@ -3,9 +3,11 @@ import XCTest
 /// 1.6：看完一个视频回到首页，列表停在原来的地方。
 ///
 /// 用户 2026-12-29 报的：按看过次数排，从一个没看过的视频里退出来，首页自己拉到了最下面。
-/// 查下来和怎么排没关系：大屏 iPhone 上，往下滚几屏，再点一个横屏视频就会这样（见 HomeCardSize.fitting）。
-/// 所以这里两种都测：看完会变顺序的四种排法（看过次数、上次播放，正着反着）；滚得靠下、横屏视频、手机横着拿。
-/// -uiTestingManyVideos 让首页多出 40 个视频，21～40 看过 1 次，别的没看过；单数是竖屏视频，双数是横屏（只在 Debug 编译里生效）。
+/// 查下来和怎么排没关系：大屏 iPhone 上，往下滚得靠下，再点一个横屏视频就会这样（见 HomeCardSize.fitting）。
+/// 所以这里两种都测：滚得靠下、横屏视频、手机横着拿；看完会变顺序的四种排法（看过次数、上次播放，正着反着）。
+///
+/// 首页多出来的视频（见 TestingLibrary）：最后 20 个看过 1 次，别的没看过；单数是竖屏视频，双数是横屏。
+/// 滚得靠下的几项要 120 个、滚过七千：只有 40 个、滚两千时，把毛病放回去，iOS 27 上也一动不动，测了等于没测。
 final class HomeScrollUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -18,10 +20,20 @@ final class HomeScrollUITests: XCTestCase {
 
     // MARK: - 滚得靠下，横屏视频
 
-    /// 用户碰到的那次：手机竖着拿，看一个横屏视频。画面转成横的，首页在底下不该跟着变。
+    /// 用户碰到的那次：按看过次数排，没看过的在下面，滑到那一段，点一个横屏视频，手机一直竖着拿。
+    @MainActor
+    func testStaysPutAmongUnwatchedVideosFurtherDown() throws {
+        let ui = openHome(sortedBy: "看过次数", reversed: false, huge: true)
+        scrollFar(ui)
+        XCTAssertFalse(ui.cardsOnScreen().contains(where: \.isWatched), "没滑到没看过的那一段")
+        guard let card = landscapeVideo(ui) else { return }
+        watch(card, "滑到没看过的那段，点横屏视频", sort: "看过次数", ui)
+    }
+
+    /// 换成看完不会变顺序的排法也一样：画面转成横的，首页在底下不该跟着变。
     @MainActor
     func testStaysPutFurtherDownAfterALandscapeVideo() throws {
-        let ui = openHome(sortedBy: "名称", reversed: false)
+        let ui = openHome(sortedBy: "名称", reversed: false, huge: true)
         scrollFar(ui)
         guard let card = landscapeVideo(ui) else { return }
         watch(card, "滚下去几屏，点横屏视频", sort: "名称", ui)
@@ -30,7 +42,7 @@ final class HomeScrollUITests: XCTestCase {
     /// 看横屏视频多半会把手机横过来：横着退出来，首页也是横着的，再竖回去。
     @MainActor
     func testKeepsThePlaceWhenThePhoneIsHeldSideways() throws {
-        let ui = openHome(sortedBy: "名称", reversed: false)
+        let ui = openHome(sortedBy: "名称", reversed: false, huge: true)
         scrollFar(ui)
         let before = ui.homeTop(), shown = ui.cardsOnScreen()
         guard let card = landscapeVideo(ui) else { return }
@@ -47,7 +59,7 @@ final class HomeScrollUITests: XCTestCase {
     /// 不看视频，只把手机横过来再竖回去。
     @MainActor
     func testKeepsThePlaceWhenThePhoneIsTurned() throws {
-        let ui = openHome(sortedBy: "名称", reversed: false)
+        let ui = openHome(sortedBy: "名称", reversed: false, huge: true)
         scrollFar(ui)
         let before = ui.homeTop(), shown = ui.cardsOnScreen()
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -63,19 +75,6 @@ final class HomeScrollUITests: XCTestCase {
     @MainActor func testStaysPutWhenSortedByRecentlyPlayed() throws { check("上次播放", reversed: false) }
     @MainActor func testStaysPutWhenSortedByLeastRecentlyPlayed() throws { check("上次播放", reversed: true) }
 
-    /// 「看过次数」多的在前时，没看过的在下面：滑到那一段去点。
-    @MainActor
-    func testStaysPutAmongUnwatchedVideosFurtherDown() throws {
-        let ui = openHome(sortedBy: "看过次数", reversed: false)
-        // 看过的 20 个在前面，滑过它们
-        for _ in 0..<8 where ui.cardsOnScreen().contains(where: \.isWatched) {
-            ui.app.swipeUp(velocity: .slow)
-            Thread.sleep(forTimeInterval: 1.5)
-        }
-        XCTAssertFalse(ui.cardsOnScreen().contains(where: \.isWatched), "没滑到没看过的那一段")
-        watch(cardAt: 2, "滑到没看过的那段，点中间一张", sort: "看过次数", ui)
-    }
-
     // MARK: - 小工具
 
     @MainActor
@@ -89,8 +88,8 @@ final class HomeScrollUITests: XCTestCase {
     }
 
     @MainActor
-    private func openHome(sortedBy sort: String, reversed: Bool) -> AppDriver {
-        let ui = AppDriver(test: self, extraArguments: ["-uiTestingManyVideos", "-uiTestingQuickCount"])
+    private func openHome(sortedBy sort: String, reversed: Bool, huge: Bool = false) -> AppDriver {
+        let ui = AppDriver(test: self, extraArguments: [huge ? "-uiTestingHugeLibrary" : "-uiTestingManyVideos", "-uiTestingQuickCount"])
         XCTAssertTrue(ui.allCards().firstMatch.waitForExistence(timeout: 60), "首页没有视频")
         ui.chooseSort(sort)
         if reversed { ui.chooseSort(sort) }
@@ -98,13 +97,20 @@ final class HomeScrollUITests: XCTestCase {
         return ui
     }
 
-    /// 往下滚到一半左右：离最上面、最下面都远。
+    /// 往下滚过七千（一共一万一），等它停稳。
     @MainActor
     private func scrollFar(_ ui: AppDriver) {
-        for _ in 0..<8 where ui.homeTop() > -1500 {
-            ui.app.swipeUp(velocity: .slow)
-            Thread.sleep(forTimeInterval: 1.5)
+        for _ in 0..<14 where ui.homeTop() > -7000 {
+            ui.app.swipeUp(velocity: 4000)
+            var last = ui.homeTop()
+            for _ in 0..<20 {
+                Thread.sleep(forTimeInterval: 0.7)
+                let now = ui.homeTop()
+                if now == last { break }
+                last = now
+            }
         }
+        XCTAssertLessThan(ui.homeTop(), -7000, "没滚下去")
     }
 
     @MainActor
