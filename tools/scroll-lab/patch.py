@@ -31,7 +31,7 @@ change("App/Support/TestingLibrary.swift", "if number > 20 {", "if number > (man
 change(
     "App/Home/HomeScrollKeeper.swift",
     "                scroll.setContentOffset(",
-    '                ScrollRecorder.shared.note("扶：\\(Int(now.y)) → \\(Int(target))，还剩 \\(framesToHold) 帧")\n                scroll.setContentOffset(',
+    '                ScrollRecorder.shared.note("扶：\\(Int(now.y)) → \\(Int(target))，第一排在 \\(Int(now.grid.top))，卡片一共高 \\(Int(now.grid.height))，还剩 \\(framesToHold) 帧")\n                scroll.setContentOffset(',
 )
 if style == "old":
     change(

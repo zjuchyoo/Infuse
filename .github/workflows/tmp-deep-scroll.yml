@@ -17,47 +17,51 @@ concurrency:
 
 jobs:
   build:
-    name: 用 Xcode 26.6 编
-    runs-on: macos-26
-    timeout-minutes: 30
+    name: 用 Xcode 26.6 编，${{ matrix.style == 'new' && '修好的' || '把毛病放回去的' }}
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        style: [new, old]
     env:
       XCODEGEN_VERSION: "2.49.0"
+      STYLE: ${{ matrix.style }}
     steps:
       - uses: actions/checkout@v7
         with:
-          path: source
+          path: ${{ matrix.style }}
       - name: 准备
         run: |
           set -euo pipefail
           curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
             "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
-          rm -rf source/.git
-          for which in new old; do
-            cp -R source $which
-            python3 source/tools/scroll-lab/patch.py $which $which
-            (cd $which && "$RUNNER_TEMP/xcodegen/xcodegen/bin/xcodegen" generate && python3 tools/no-screen-recording.py Infuse.xcodeproj)
-          done
-          swift source/tools/make-test-videos.swift "$PWD/media" > /dev/null
-      - name: 编译
+          rm -rf $STYLE/.git
+          python3 $STYLE/tools/scroll-lab/patch.py $STYLE $STYLE
+          (cd $STYLE && "$RUNNER_TEMP/xcodegen/xcodegen/bin/xcodegen" generate && python3 tools/no-screen-recording.py Infuse.xcodeproj)
+          if [ $STYLE = new ]; then swift new/tools/make-test-videos.swift "$PWD/media" > /dev/null; fi
+      - name: 编译（苹果芯片用的）
         run: |
           set -o pipefail
-          for which in new old; do
-            (cd $which && xcodebuild build-for-testing \
-              -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
-              -destination "generic/platform=iOS Simulator" -derivedDataPath build ARCHS=arm64 \
-              2>&1 | tee "$RUNNER_TEMP/build-$which.log" | grep -E "error:|warning: .*(HomeGrid|HomeScroll|HomeView)|HomeScrollKeeper.swift.*warning|HomeView.swift.*warning|TEST BUILD" | sort -u | head -40)
-          done
+          cd $STYLE
+          xcodebuild build-for-testing \
+            -project Infuse.xcodeproj -scheme Infuse -configuration Debug \
+            -destination "generic/platform=iOS Simulator" -derivedDataPath build ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E "error:|TEST BUILD" | sort -u | head -40
       - name: 打包
         run: |
-          mkdir old-app
-          cp -R old/build/Build/Products/Debug-iphonesimulator/Infuse.app old-app/
-          rm -rf new/build/Build/Intermediates.noindex new/build/Index.noindex
-          tar czf work.tgz new old-app media
+          if [ $STYLE = new ]; then
+            rm -rf new/build/Build/Intermediates.noindex new/build/Index.noindex
+            tar czf work.tgz new media
+          else
+            mkdir old-app
+            cp -R old/build/Build/Products/Debug-iphonesimulator/Infuse.app old-app/
+            tar czf work.tgz old-app
+          fi
           ls -lh work.tgz
       - uses: actions/upload-artifact@v7
         with:
-          name: work
+          name: work-${{ matrix.style }}
           path: work.tgz
           retention-days: 3
 
@@ -77,10 +81,10 @@ jobs:
     steps:
       - uses: actions/download-artifact@v7
         with:
-          name: work
+          pattern: work-*
       - name: 选一台模拟器，开机
         run: |
-          tar xzf work.tgz
+          for file in work-*/work.tgz; do tar xzf $file; done
           UDID=$(xcrun simctl list devices available -j | python3 new/tools/pick-simulator.py iphone)
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/results"
