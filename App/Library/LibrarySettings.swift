@@ -1,6 +1,6 @@
 import Foundation
 
-/// 首页的设置（1.2）：排序方式、隐藏短片的门槛、「不再显示」的视频、播放时要不要显示滑动数据（1.4）。存在 UserDefaults 里。
+/// 首页的设置（1.2）：排序方式、自动隐藏多短的视频（1.6）、「不再显示」的视频、播放时要不要显示滑动数据（1.4）。存在 UserDefaults 里。
 @MainActor
 final class LibrarySettings: ObservableObject {
     static let shared = LibrarySettings()
@@ -14,8 +14,12 @@ final class LibrarySettings: ObservableObject {
         didSet { defaults.set(shuffleSeed, forKey: Keys.shuffle) }
     }
 
-    @Published var shortClips: ShortClipFilter {
-        didSet { defaults.set(shortClips.rawValue, forKey: Keys.shortClips) }
+    /// 1.6：不到几分钟的不在首页显示。代替 1.2 的「实况和短片」（存在 home.shortClips，留着没动，退回旧版还认得）。
+    @Published var shortVideos: ShortVideoRule {
+        didSet {
+            defaults.set(shortVideos.isOn, forKey: Keys.hidesShortVideos)
+            defaults.set(shortVideos.minutes, forKey: Keys.shortVideoMinutes)
+        }
     }
 
     /// 「不再显示」的视频编号
@@ -32,7 +36,8 @@ final class LibrarySettings: ObservableObject {
 
     private enum Keys {
         static let sort = "home.sortOrder"
-        static let shortClips = "home.shortClips"
+        static let hidesShortVideos = "home.hidesShortVideos"
+        static let shortVideoMinutes = "home.shortVideoMinutes"
         static let hidden = "home.hiddenIDs"
         static let scrubStats = "player.showsScrubStats"
         static let shuffle = "home.shuffleSeed"
@@ -42,17 +47,21 @@ final class LibrarySettings: ObservableObject {
         #if DEBUG
         // 界面自动测试：每个测试都从默认设置开始（正式安装包里没有这段）
         if ProcessInfo.processInfo.arguments.contains("-uiTestingResetPlayback") {
-            for key in [Keys.sort, Keys.shortClips, Keys.hidden, Keys.scrubStats, Keys.shuffle] {
+            for key in [Keys.sort, Keys.hidesShortVideos, Keys.shortVideoMinutes, Keys.hidden, Keys.scrubStats, Keys.shuffle] {
                 UserDefaults.standard.removeObject(forKey: key)
+            }
+            // 测试视频都不到 3 分钟：平时先关掉自动隐藏，不然首页是空的。专门测它时带上后面这个开关
+            if !ProcessInfo.processInfo.arguments.contains("-uiTestingHideShortVideos") {
+                UserDefaults.standard.set(false, forKey: Keys.hidesShortVideos)
             }
         }
         #endif
         sortOrder = defaults.string(forKey: Keys.sort).flatMap(LibrarySortOrder.init(rawValue:)) ?? .newest
-        if defaults.object(forKey: Keys.shortClips) != nil {
-            shortClips = ShortClipFilter(rawValue: defaults.integer(forKey: Keys.shortClips)) ?? .default
-        } else {
-            shortClips = .default
-        }
+        // 没设过的（包括从旧版升上来的）：开着，10 分钟
+        shortVideos = ShortVideoRule(
+            isOn: defaults.object(forKey: Keys.hidesShortVideos) as? Bool ?? true,
+            minutes: defaults.object(forKey: Keys.shortVideoMinutes) as? Int ?? ShortVideoRule.defaultMinutes
+        )
         hiddenIDs = Set(defaults.stringArray(forKey: Keys.hidden) ?? [])
         showsScrubStats = defaults.bool(forKey: Keys.scrubStats)
         shuffleSeed = defaults.integer(forKey: Keys.shuffle)

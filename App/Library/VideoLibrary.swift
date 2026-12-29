@@ -75,7 +75,7 @@ final class VideoLibrary: ObservableObject {
         items = all
     }
 
-    /// 首页要显示的视频：去掉「不再显示」的和短片，按设置排序。
+    /// 首页要显示的视频：去掉「不再显示」的和太短的，按设置排序。
     func arranged(settings: LibrarySettings, playback: PlaybackStore) -> [VideoItem] {
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let entries = byID.values.map { item in
@@ -93,16 +93,19 @@ final class VideoLibrary: ObservableObject {
             .arrange(
                 entries,
                 order: settings.sortOrder,
-                shortClips: settings.shortClips,
+                shortVideos: settings.shortVideos,
                 hidden: settings.hiddenIDs,
                 shuffleSeed: settings.shuffleSeed
             )
             .compactMap { byID[$0.id] }
     }
 
-    /// 被「隐藏短片」藏起来的有几个（不算「不再显示」的）
-    func shortClipCount(settings: LibrarySettings) -> Int {
-        items.filter { !settings.hiddenIDs.contains($0.id) && settings.shortClips.hides(duration: $0.duration) }.count
+    /// 首页显示几个、因为太短藏起来几个（「不再显示」的两边都不算）。`rule`：换成这个规则会怎样
+    func counts(settings: LibrarySettings, rule: ShortVideoRule? = nil) -> (shown: Int, short: Int) {
+        let rule = rule ?? settings.shortVideos
+        let candidates = items.filter { !settings.hiddenIDs.contains($0.id) }
+        let short = candidates.filter { rule.hides(duration: $0.duration) }.count
+        return (candidates.count - short, short)
     }
 
     // MARK: - 删除

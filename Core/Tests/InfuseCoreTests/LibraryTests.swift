@@ -119,22 +119,64 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(Set(LibrarySortOrder.allCases.map(\.title)).count, LibrarySortOrder.allCases.count)
     }
 
-    func testShortClipFilter() {
-        XCTAssertFalse(ShortClipFilter.off.hides(duration: 1))
-        XCTAssertTrue(ShortClipFilter.under5.hides(duration: 2.9))
-        XCTAssertFalse(ShortClipFilter.under5.hides(duration: 5))
-        XCTAssertTrue(ShortClipFilter.under60.hides(duration: 59))
+    func testShortVideoRule() {
+        // 默认就开着，不到 10 分钟的不显示
+        let rule = ShortVideoRule()
+        XCTAssertTrue(rule.isOn)
+        XCTAssertEqual(rule.minutes, 10)
+        XCTAssertTrue(rule.hides(duration: 2.9))
+        XCTAssertTrue(rule.hides(duration: 599.9))
+        XCTAssertFalse(rule.hides(duration: 600))
+        XCTAssertFalse(rule.hides(duration: 7200))
+        // 卡片上写着 10:00 的一定显示，9:59 的一定不显示
+        XCTAssertEqual(TimeFormat.clock(600), "10:00")
+        XCTAssertEqual(TimeFormat.clock(599.9), "9:59")
         // 时长读不出来的不藏
-        XCTAssertFalse(ShortClipFilter.under180.hides(duration: 0))
-        XCTAssertFalse(ShortClipFilter.under180.hides(duration: .nan))
-        XCTAssertEqual(ShortClipFilter.default, .under5)
+        XCTAssertFalse(rule.hides(duration: 0))
+        XCTAssertFalse(rule.hides(duration: .nan))
+        XCTAssertFalse(rule.hides(duration: .infinity))
+
+        // 自己改分钟数
+        var mine = ShortVideoRule(minutes: 3)
+        XCTAssertTrue(mine.hides(duration: 179))
+        XCTAssertFalse(mine.hides(duration: 180))
+        mine.setMinutes(0)
+        XCTAssertEqual(mine.minutes, 1)
+        mine.setMinutes(100_000)
+        XCTAssertEqual(mine.minutes, 999)
+
+        // 关掉：都显示，分钟数留着
+        mine.setMinutes(15)
+        mine.isOn = false
+        XCTAssertFalse(mine.hides(duration: 1))
+        XCTAssertEqual(mine.minutes, 15)
+    }
+
+    func testTypingMinutes() {
+        XCTAssertEqual(ShortVideoRule.minutes(typed: "15"), 15)
+        XCTAssertEqual(ShortVideoRule.minutes(typed: "05"), 5)
+        XCTAssertEqual(ShortVideoRule.minutes(typed: "１２"), 12)
+        // 还没打完：先不改
+        XCTAssertNil(ShortVideoRule.minutes(typed: ""))
+        XCTAssertNil(ShortVideoRule.minutes(typed: "0"))
+        // 输入框里只留数字，最多三位
+        XCTAssertEqual(ShortVideoRule.digits(typed: "20 分钟"), "20")
+        XCTAssertEqual(ShortVideoRule.digits(typed: "-3.5"), "35")
+        XCTAssertEqual(ShortVideoRule.digits(typed: "12345"), "123")
+        XCTAssertEqual(ShortVideoRule.digits(typed: "十"), "")
+        XCTAssertEqual(ShortVideoRule.digits(typed: ""), "")
     }
 
     func testArrangeDropsHiddenAndShort() {
-        let result = LibraryArrange.arrange(sample, order: .newest, shortClips: .under5, hidden: ["b"])
-        XCTAssertEqual(ids(result), ["a", "d"])
-        let all = LibraryArrange.arrange(sample, order: .newest, shortClips: .off, hidden: [])
-        XCTAssertEqual(all.count, 4)
+        let clips = [("短", 599.0), ("正好", 600), ("长", 5400), ("不知道", 0), ("不再显示", 5400)].map { name, duration in
+            LibraryEntry(id: name, title: name, duration: duration, size: 1, added: Date(timeIntervalSince1970: 1))
+        }
+        func shown(_ rule: ShortVideoRule) -> Set<String> {
+            Set(ids(LibraryArrange.arrange(clips, order: .newest, shortVideos: rule, hidden: ["不再显示"])))
+        }
+        XCTAssertEqual(shown(ShortVideoRule()), ["正好", "长", "不知道"])
+        XCTAssertEqual(shown(ShortVideoRule(minutes: 11)), ["长", "不知道"])
+        XCTAssertEqual(shown(ShortVideoRule(isOn: false)), ["短", "正好", "长", "不知道"])
     }
 
     func testToggleAll() {
@@ -149,7 +191,6 @@ final class LibraryTests: XCTestCase {
         let saved = ["newest", "oldest", "name", "longest", "largest", "recentlyPlayed",
                      "nameReversed", "shortest", "smallest", "leastRecentlyPlayed", "mostWatched", "leastWatched", "random"]
         XCTAssertEqual(Set(LibrarySortOrder.allCases.map(\.rawValue)), Set(saved))
-        XCTAssertEqual(ShortClipFilter.under60.rawValue, 60)
     }
 
     func testImportNaming() {

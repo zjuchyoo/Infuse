@@ -98,15 +98,12 @@ final class HomeUITests: XCTestCase {
     func testShortClipFilterCanHideEverything() throws {
         let ui = AppDriver(test: self)
         ui.waitForCard(AppDriver.portraitVideo)
-        ui.app.buttons["home.moreMenu"].tap()
-        let submenu = ui.app.buttons.matching(NSPredicate(format: "label BEGINSWITH '实况和短片'")).firstMatch
-        XCTAssertTrue(submenu.waitForExistence(timeout: 10), "「…」菜单里应该有「实况和短片」")
-        submenu.tap()
-        let threeMinutes = ui.app.buttons["隐藏 3 分钟以内的"]
-        XCTAssertTrue(threeMinutes.waitForExistence(timeout: 10), "应该能选「隐藏 3 分钟以内的」")
-        threeMinutes.tap()
-        // 测试视频都不到 3 分钟：全部藏起来
-        XCTAssertTrue(ui.allCards().firstMatch.waitForNonExistence(timeout: 10), "不到 3 分钟的视频应该都不显示")
+        // 1.6：换成了「隐藏短视频」，几分钟自己定。测试里平时关着
+        ui.openShortVideoSettings(expecting: "隐藏短视频：关")
+        ui.switchShortVideos(on: true)
+        ui.app.buttons["short.done"].tap()
+        // 测试视频都不到 10 分钟：全部藏起来
+        XCTAssertTrue(ui.allCards().firstMatch.waitForNonExistence(timeout: 10), "不到 10 分钟的视频应该都不显示")
         XCTAssertTrue(ui.app.staticTexts["视频都被隐藏了"].waitForExistence(timeout: 3), "应该提示视频都被隐藏了")
     }
 }

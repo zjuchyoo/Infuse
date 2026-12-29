@@ -1,7 +1,7 @@
 import Photos
 import SwiftUI
 
-// 1.2 首页弹出的几个页面：详细信息、已隐藏的视频、添加的文件夹。
+// 1.2 首页弹出的几个页面：详细信息、已隐藏的视频、添加的文件夹；1.6 加了隐藏短视频。
 
 /// 长按菜单 →「详细信息」
 struct VideoDetailView: View {
@@ -224,6 +224,96 @@ struct HiddenVideosView: View {
         }
         .preferredColorScheme(.dark)
         .tint(Palette.orange)
+    }
+}
+
+/// 「…」→「隐藏短视频」（1.6）：不到几分钟的不在首页显示，几分钟自己打字或者点加减号。
+struct ShortVideosView: View {
+    @EnvironmentObject private var library: VideoLibrary
+    @EnvironmentObject private var settings: LibrarySettings
+    @Environment(\.dismiss) private var dismiss
+    /// 输入框里的字。没在打字时就是现在的分钟数
+    @State private var text = ""
+    @FocusState private var isTyping: Bool
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Toggle("自动隐藏短视频", isOn: $settings.shortVideos.isOn)
+                        .accessibilityIdentifier("short.toggle")
+                    if settings.shortVideos.isOn {
+                        minutesRow
+                    }
+                } footer: {
+                    Text(footer)
+                        .accessibilityIdentifier("short.summary")
+                }
+            }
+            .navigationTitle("隐藏短视频")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .accessibilityIdentifier("short.done")
+                }
+            }
+            .onAppear { text = String(settings.shortVideos.minutes) }
+            .onDisappear { store() }
+            // 点进输入框先清空（原来的数变成灰字），直接打新的；打完离开才存，没打就还是原来的数
+            .onChange(of: isTyping) { if $0 { text = "" } else { store() } }
+            .onChange(of: text) { text = ShortVideoRule.digits(typed: $0) }
+        }
+        .presentationDetents([.medium, .large])
+        .preferredColorScheme(.dark)
+        .tint(Palette.orange)
+    }
+
+    private var minutesRow: some View {
+        HStack(spacing: 8) {
+            Text("短于")
+            Spacer(minLength: 8)
+            TextField(String(settings.shortVideos.minutes), text: $text)
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.center)
+                .monospacedDigit()
+                .focused($isTyping)
+                .frame(width: 58, height: 34)
+                .background(Palette.surfaceHigh, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .accessibilityIdentifier("short.minutes")
+            Text("分钟")
+            Stepper(
+                "几分钟",
+                value: Binding(
+                    get: { rule.minutes },
+                    set: { value in
+                        settings.shortVideos.setMinutes(value)
+                        text = String(settings.shortVideos.minutes)
+                    }
+                ),
+                in: ShortVideoRule.minuteRange
+            )
+            .labelsHidden()
+            .accessibilityIdentifier("short.stepper")
+        }
+    }
+
+    /// 正在打的数还没存，先按它算给用户看会藏几个
+    private var rule: ShortVideoRule {
+        var rule = settings.shortVideos
+        if isTyping, let minutes = ShortVideoRule.minutes(typed: text) { rule.setMinutes(minutes) }
+        return rule
+    }
+
+    private func store() {
+        if let minutes = ShortVideoRule.minutes(typed: text) { settings.shortVideos.setMinutes(minutes) }
+        text = String(settings.shortVideos.minutes)
+    }
+
+    private var footer: String {
+        let counts = library.counts(settings: settings, rule: rule)
+        guard rule.isOn else { return "关着，多短的视频都显示。现在首页有 \(counts.shown) 个。" }
+        return "不到 \(rule.minutes) 分钟的有 \(counts.short) 个，藏起来了；首页显示 \(counts.shown) 个。只是不在首页显示，视频都还在。"
     }
 }
 

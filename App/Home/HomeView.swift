@@ -29,6 +29,8 @@ struct HomeView: View {
     @State private var showDeleteConfirm = false
     @State private var showHidden = false
     @State private var showFolders = false
+    // 1.6
+    @State private var showShortVideos = false
     @State private var showFolderPicker = false
     @State private var importingName: String?
     @State private var notice: Notice?
@@ -137,6 +139,9 @@ struct HomeView: View {
         }
         .sheet(isPresented: $showHidden) {
             HiddenVideosView()
+        }
+        .sheet(isPresented: $showShortVideos) {
+            ShortVideosView()
         }
         .sheet(isPresented: $showFolders) {
             AddedFoldersView(onAdd: {
@@ -355,14 +360,9 @@ struct HomeView: View {
             Button("多选", systemImage: "checkmark.circle") {
                 startSelecting(with: nil)
             }
-            Menu {
-                Picker("实况和短片", selection: $settings.shortClips) {
-                    ForEach(ShortClipFilter.allCases, id: \.self) { filter in
-                        Text(filter.title).tag(filter)
-                    }
-                }
-            } label: {
-                Label("实况和短片：\(settings.shortClips == .off ? "都显示" : "隐藏 \(shortLabel)")", systemImage: "livephoto")
+            // 1.6：代替 1.2 的「实况和短片」
+            Button("隐藏短视频：\(settings.shortVideos.isOn ? "\(settings.shortVideos.minutes) 分钟以内" : "关")", systemImage: "timer") {
+                showShortVideos = true
             }
             Divider()
             Button("添加文件夹", systemImage: "folder.badge.plus") {
@@ -395,11 +395,6 @@ struct HomeView: View {
         .accessibilityIdentifier("home.moreMenu")
     }
 
-    private var shortLabel: String {
-        let seconds = settings.shortClips.rawValue
-        return seconds >= 60 ? "\(seconds / 60) 分钟以内" : "\(seconds) 秒以内"
-    }
-
     /// 「不再显示」的视频里，现在还在的有几个
     private var hiddenCount: Int {
         library.items.filter { settings.hiddenIDs.contains($0.id) }.count
@@ -426,8 +421,8 @@ struct HomeView: View {
     /// 有没显示出来的视频时，说一声是哪些
     private var notShownLine: String? {
         var notShown: [String] = []
-        let shortCount = library.shortClipCount(settings: settings)
-        if shortCount > 0 { notShown.append("\(shortCount) 个短片") }
+        let shortCount = library.counts(settings: settings).short
+        if shortCount > 0 { notShown.append("\(shortCount) 个不到 \(settings.shortVideos.minutes) 分钟的") }
         if hiddenCount > 0 { notShown.append("\(hiddenCount) 个已隐藏") }
         return notShown.isEmpty ? nil : "没显示：" + notShown.joined(separator: "、")
     }
@@ -476,11 +471,20 @@ struct HomeView: View {
                 )
                 .padding(.top, 4)
             } else {
-                Text("点右上角「…」，可以找回「不再显示」的视频，\n或者改「实况和短片」的设置。")
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(Palette.muted)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(3)
+                if hiddenCount > 0 {
+                    Text("点右上角「…」，可以找回「不再显示」的视频。")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(Palette.muted)
+                        .multilineTextAlignment(.center)
+                }
+                if library.counts(settings: settings).short > 0 {
+                    Text("不到 \(settings.shortVideos.minutes) 分钟的自动藏起来了。")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(Palette.muted)
+                    Button("改分钟数") { showShortVideos = true }
+                        .buttonStyle(CapsuleButtonStyle())
+                        .accessibilityIdentifier("home.changeShortVideos")
+                }
             }
         }
         .frame(maxWidth: .infinity)

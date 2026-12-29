@@ -103,36 +103,43 @@ enum LibrarySortKey: CaseIterable {
     }
 }
 
-/// 「隐藏实况和短片」的门槛（1.2）。实况照片存成的视频一般只有 2～3 秒。
-enum ShortClipFilter: Int, CaseIterable, Codable {
-    case off = 0
-    case under5 = 5
-    case under10 = 10
-    case under30 = 30
-    case under60 = 60
-    case under180 = 180
+/// 自动隐藏短视频（1.6，代替 1.2 的「隐藏实况和短片」）：不到几分钟的不在首页显示，几分钟用户自己定。
+struct ShortVideoRule: Equatable {
+    static let defaultMinutes = 10
+    static let minuteRange = 1...999
 
-    /// 短于这个秒数的视频不显示；0 表示都显示。
-    var seconds: Double { Double(rawValue) }
+    /// 关掉以后多短的都显示；分钟数留着，再打开还是原来的
+    var isOn: Bool
+    private(set) var minutes: Int
 
-    var title: String {
-        switch self {
-        case .off: return "都显示"
-        case .under5: return "隐藏 5 秒以内的"
-        case .under10: return "隐藏 10 秒以内的"
-        case .under30: return "隐藏 30 秒以内的"
-        case .under60: return "隐藏 1 分钟以内的"
-        case .under180: return "隐藏 3 分钟以内的"
-        }
+    init(isOn: Bool = true, minutes: Int = defaultMinutes) {
+        self.isOn = isOn
+        self.minutes = Self.clamp(minutes)
     }
 
-    /// 默认藏掉 5 秒以内的：实况照片存成的视频、误触录下的几秒钟。
-    static let `default` = ShortClipFilter.under5
+    mutating func setMinutes(_ value: Int) {
+        minutes = Self.clamp(value)
+    }
 
-    /// 时长读不出来（0）的不算短片，照常显示。
+    /// 时长读不出来（0）的照常显示；正好 10 分钟的也显示。
     func hides(duration: Double) -> Bool {
-        guard self != .off, duration.isFinite, duration > 0 else { return false }
-        return duration < seconds
+        guard isOn, duration.isFinite, duration > 0 else { return false }
+        return duration < Double(minutes) * 60
+    }
+
+    /// 用户手打的分钟数：只认数字，最多三位。空的、0 是 nil（还没打完，先不改）。
+    static func minutes(typed text: String) -> Int? {
+        guard let value = Int(digits(typed: text)), minuteRange.contains(value) else { return nil }
+        return value
+    }
+
+    /// 输入框里留下的字：全角数字换成普通数字，别的去掉。
+    static func digits(typed text: String) -> String {
+        String(text.compactMap(\.wholeNumberValue).filter { (0...9).contains($0) }.map(String.init).joined().prefix(3))
+    }
+
+    private static func clamp(_ value: Int) -> Int {
+        min(max(value, minuteRange.lowerBound), minuteRange.upperBound)
     }
 }
 
@@ -150,15 +157,15 @@ struct LibraryEntry: Equatable {
 }
 
 enum LibraryArrange {
-    /// 首页要显示的视频（按顺序）：去掉「不再显示」的和短片，再排序。
+    /// 首页要显示的视频（按顺序）：去掉「不再显示」的和太短的，再排序。
     static func arrange(
         _ entries: [LibraryEntry],
         order: LibrarySortOrder,
-        shortClips: ShortClipFilter,
+        shortVideos: ShortVideoRule,
         hidden: Set<String>,
         shuffleSeed: Int = 0
     ) -> [LibraryEntry] {
-        let visible = entries.filter { !hidden.contains($0.id) && !shortClips.hides(duration: $0.duration) }
+        let visible = entries.filter { !hidden.contains($0.id) && !shortVideos.hides(duration: $0.duration) }
         return sort(visible, by: order, shuffleSeed: shuffleSeed)
     }
 
