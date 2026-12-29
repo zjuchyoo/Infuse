@@ -1,5 +1,5 @@
 #if DEBUG
-import SwiftUI
+import Foundation
 
 /// 只在界面自动测试（Debug 编译）里用：启动参数 -uiTestingManyVideos 让首页多出 40 个视频，列表才滚得起来。
 ///
@@ -31,35 +31,6 @@ enum TestingLibrary {
             }
             return item
         }
-    }
-}
-
-/// 界面自动测试用：首页滚到哪里了（顶上那块离屏幕顶多远），变化大的都记下来，看得出是什么时候跳的。
-@MainActor
-final class HomeScrollLog: ObservableObject {
-    static let shared = HomeScrollLog()
-
-    @Published private(set) var text = "-"
-    private var last: CGFloat?
-    private let start = Date()
-
-    func report(_ offset: CGFloat) {
-        if let last, abs(offset - last) < 30 { return }
-        last = offset
-        text += String(format: " %.0f@%.2f", offset, Date().timeIntervalSince(start))
-    }
-}
-
-/// 首页上看不见的探针：把滚动记录给界面测试读。
-struct HomeScrollProbe: View {
-    @ObservedObject private var log = HomeScrollLog.shared
-
-    var body: some View {
-        Color.clear
-            .frame(width: 2, height: 2)
-            .accessibilityElement()
-            .accessibilityLabel(log.text)
-            .accessibilityIdentifier("home.scrollLog")
     }
 }
 #endif

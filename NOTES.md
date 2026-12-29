@@ -53,8 +53,8 @@ gh workflow run ui-tests.yml --ref <分支>
 |---|---|
 | `project.yml` | XcodeGen 配置；Info.plist 的内容也在这里（`App/Info.plist` 是生成的，不提交） |
 | `App/InfuseApp.swift` | 入口；音频会话设为 `.playback`（静音模式下也有声音） |
-| `App/Home/` | 首页（`HomeView`：排序、「…」菜单、长按菜单、多选、添加文件夹、分享进来）、视频卡片（`VideoCard`、`ThumbnailView`）、`HomeSheets`（详细信息、1.6 起能加减「看过几次」、已隐藏的视频、添加的文件夹） |
-| `App/Library/` | 视频来源：相册（`PhotoSource`）、Nyx 文件夹和添加的文件夹（`FolderSource`，书签存在 `AddedFolders`，Application Support/folders.json）、智能缩略图（`ThumbnailLoader`，缓存在 Caches/Thumbnails）、首页设置（`LibrarySettings`：排序、短片过滤、已隐藏）、改名和挪文件夹以后认亲（1.6 `KnownVideos`，存在 Application Support/known-videos.json）、详细信息（`VideoDetails`）、删除和分享进来（`VideoLibrary`） |
+| `App/Home/` | 首页（`HomeView`：排序、「…」菜单、长按菜单、多选、添加文件夹、分享进来）、视频卡片（`VideoCard`、`ThumbnailView`）、`HomeSheets`（详细信息、1.6 起能加减「看过几次」、已隐藏的视频、添加的文件夹、1.6 隐藏短视频） |
+| `App/Library/` | 视频来源：相册（`PhotoSource`）、Nyx 文件夹和添加的文件夹（`FolderSource`，书签存在 `AddedFolders`，Application Support/folders.json）、智能缩略图（`ThumbnailLoader`，缓存在 Caches/Thumbnails）、首页设置（`LibrarySettings`：排序、自动隐藏短视频、已隐藏）、改名和挪文件夹以后认亲（1.6 `KnownVideos`，存在 Application Support/known-videos.json）、详细信息（`VideoDetails`）、删除和分享进来（`VideoLibrary`） |
 | `App/Playback/` | 打开视频（`PlayerItemLoader`）、弹出播放界面、关掉后核对首页方向（`PlayerLauncher`、`HomeLayout`）、观看进度和看过几次（`PlaybackStore`，进度存在 Application Support/playback.json，**格式不能改**；次数单独存在 watch-counts.json，原因见 1.6） |
 | `App/Player/PlayerViewController.swift` | 播放界面（纯 UIKit）：手势、控制栏、续播、自动暂停、横竖屏、转圈、画中画（1.3，`PictureInPictureKeeper` 也在这个文件里） |
 | `App/Player/ScrubDriver.swift` | 拖动跳转：CADisplayLink（最高 120Hz）每帧问 Core 的 `ScrubCore` 要不要跳；跳转没完成时只追最新目标（QA1820） |
