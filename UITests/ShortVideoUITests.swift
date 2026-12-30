@@ -55,9 +55,13 @@ final class ShortVideoUITests: XCTestCase {
         ui.switchShortVideos(on: false)
         waitForSummary("多短的视频都显示", ui)
         ui.app.buttons["short.done"].tap()
-        // 40 个加上测试视频：相册里的可能没有
-        let everything = ui.app.staticTexts.matching(NSPredicate(format: "label IN {'44 个视频', '42 个视频'}")).firstMatch
-        XCTAssertTrue(everything.waitForExistence(timeout: 10), "关掉以后应该全部显示")
+        // 40 个，再加上那 4 个不到 3 分钟的测试视频：相册里的可能没有，Nyx 文件夹里的可能被「删除」那几项测试删过
+        let everything = ui.app.staticTexts.matching(NSPredicate(format: "label MATCHES '4[0-4] 个视频'")).firstMatch
+        if !everything.waitForExistence(timeout: 10) {
+            ui.screenshot("失败：关掉以后没有全部显示", intoLog: true)
+            XCTFail("关掉以后应该全部显示")
+        }
+        XCTAssertFalse(note.exists, "全部显示了，就不该再写「没显示几个」")
     }
 
     @MainActor
