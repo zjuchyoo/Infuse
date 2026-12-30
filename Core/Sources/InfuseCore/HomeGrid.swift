@@ -88,6 +88,7 @@ struct HomeScroll: Equatable {
     var grid: HomeGrid
 
     /// 滚到最上面、最下面时的 `y`
+    nonisolated(unsafe) static var labOld = false
     private var highest: Double { -topInset }
     private var lowest: Double { max(highest, contentHeight - visibleHeight + bottomInset) }
     /// 没被占着的那块的正中间，比 `y` 低多少
@@ -98,7 +99,7 @@ struct HomeScroll: Equatable {
     func y(whenArrangedAs reported: HomeScroll) -> Double {
         let now = corrected(reported)
         var target = y
-        if y <= highest + 1 {
+        if y <= highest + 1, !Self.labOld || abs(now.grid.width - grid.width) >= 1 {
             // 宽度没变也要看：状态栏一藏一露，「最上面」是多少也跟着变（iPadOS 16 上是 0 和 -24）
             target = now.highest
         } else if abs(now.grid.width - grid.width) >= 1, let card = grid.card(at: y + middle), now.grid.count > 0 {

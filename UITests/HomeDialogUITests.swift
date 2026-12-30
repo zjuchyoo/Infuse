@@ -310,7 +310,7 @@ private extension AppDriver {
 }
 
 /// 模拟器里的程序能直接读写别的 App 的文件（真机上不行）。测试靠这个往「我的 iPad」里放一个文件夹。
-private enum SimulatorFiles {
+enum SimulatorFiles {
     struct NotFound: Error, CustomStringConvertible {
         let description: String
     }

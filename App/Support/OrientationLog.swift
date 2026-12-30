@@ -32,6 +32,7 @@ final class OrientationLog: NSObject, ObservableObject {
     }
 
     @objc private func tick() {
+        ScrollRecorder.shared.tick()
         let device = UIDevice.current.orientation
         if device != lastDevice {
             lastDevice = device
@@ -55,6 +56,7 @@ final class OrientationLog: NSObject, ObservableObject {
 
     private func append(_ item: String) {
         let entry = item + String(format: "@%.2f", CACurrentMediaTime() - start)
+        ScrollRecorder.shared.note(item)
         text = text.isEmpty ? entry : text + " " + entry
         NSLog("Nyx 方向记录：%@", entry)
     }

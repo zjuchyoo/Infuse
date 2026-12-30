@@ -54,8 +54,18 @@ final class HomeScrollKeeperView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("不从文件里建") }
 
+    static let lab = UserDefaults.standard.string(forKey: "labKeeper") ?? "new"
+    private func note(_ text: String) {
+        #if DEBUG
+        ScrollRecorder.shared.note("扶手：" + text)
+        #endif
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        HomeScroll.labOld = Self.lab == "old"
+        note(window == nil ? "离开屏幕" : "回到屏幕，窗口顶上 \(Int(window!.safeAreaInsets.top))，记着 \(chosen.map { "\(Int($0.y))/\(Int($0.topInset))" } ?? "没有")")
+        if Self.lab == "off" { return }
         guard window != nil else { return }
         var parent = superview
         while let current = parent, !(current is UIScrollView) { parent = current.superview }
@@ -95,6 +105,7 @@ final class HomeScrollKeeperView: UIView {
         // 还在替用户滚到的地方：接着记原来的
         if let placed, abs(now.y - placed) < 1, chosen != nil { return }
         placed = nil
+        if chosen?.y != now.y || chosen?.topInset != now.topInset { note("记下 \(Int(now.y))/\(Int(now.topInset))") }
         chosen = now
     }
 
@@ -103,8 +114,9 @@ final class HomeScrollKeeperView: UIView {
     /// 该扶的时候，把列表放回该在的地方。返回是不是正扶着（那时列表在哪不是用户滚的，不能记）。
     private func putBack() -> Bool {
         guard let scroll, isReady else { return false }
-        let shape = [bounds.width, scroll.bounds.width, window?.safeAreaInsets.top ?? 0]
+        let shape = [bounds.width, scroll.bounds.width, Self.lab == "old" ? 0 : window?.safeAreaInsets.top ?? 0]
         if self.shape != shape {
+            note("摆法变了 \(self.shape.map { Int($0) }) → \(shape.map { Int($0) })")
             self.shape = shape
             if chosen != nil { hold() }
         }
@@ -114,6 +126,7 @@ final class HomeScrollKeeperView: UIView {
         placed = target
         if abs(target - now.y) >= 0.5, movesLeft > 0 {
             movesLeft -= 1
+            note("放回去 \(Int(now.y)) → \(Int(target))，留白 \(Int(now.topInset))，还扶 \(framesToHold) 帧")
             // 转屏时系统正在做动画：直接到，不跟着动画滑过去
             UIView.performWithoutAnimation {
                 scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: target), animated: false)
@@ -148,6 +161,7 @@ final class HomeScrollKeeperView: UIView {
         look()
         framesToHold -= 1
         guard framesToHold <= 0 else { return }
+        note("松手，列表在 \(Int(scroll?.contentOffset.y ?? -1))")
         framesToHold = 0
         link?.invalidate()
         link = nil
