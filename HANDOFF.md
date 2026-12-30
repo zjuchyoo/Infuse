@@ -31,7 +31,7 @@ Nyx 是用户个人自用的 iOS / iPadOS 本地视频播放器（不上架）�
   安卓的图标也换好了，还没出过安装包。
   **1.6 的下一版起，自签版换成苹果的分层图标**（用户看过 iOS 27 主屏对比图，说「换成分层版」）。已经接进工程：自签版用 `App/Resources/AppIconLayered.icon`，
   巨魔版还用平图（老系统不认识分层的），`project.yml` 按 `NYX_EDITION` 自动挑，打包命令不用改。iOS 27.2 和 iPadOS 16.1 的模拟器主屏上都看过，真机没试。
-  在分支 `claude/elegant-hawking-6g963g` 上，已经合了 `main`（1.6），等用户点头再合进 `main`。下一版的更新说明里记得写一句。细节在 `tools/icon/concepts/README.md`。
+  用户 2026-12-30 说「可以合并」，已合并到 `main`（分支 `claude/elegant-hawking-6g963g`）。1.6 的自签版已经发布，用的是平图，别拿现在的 `main` 重打。下一版的更新说明里记得写一句。细节在 `tools/icon/concepts/README.md`。
 - **1.6（看过几次、排序、改名不丢记录、自动隐藏短视频、新图标）2026-12-30 已发布，合并到 `main`**：用户说「想做一个计数功能和排序优化。计数功能来反映我对每一个视频的熟悉程度，列入排序之一」，看过方案和示意图没提修改。
   发布页 https://github.com/zjuchyoo/Infuse/releases/tag/v1.6 （run 52702560713，编译号 34，提交 d640840）。从发布页下载回来，和用户试过的编译号 33 逐个文件比过，只有编译号不一样；包名、版本、显示名 Nyx、后台音频、没混进测试开关也都核对过。
   做法是先把安装包直接发给用户试，用户说行了再发布、合并。用户 12-30 说「**可以。再用这版最新的Nyx做巨魔版，交付给我tipa**」，巨魔版就在这条分支 `claude/serene-clarke-5cqz9f` 上接着做（把 `claude/blissful-gauss-t3xd0z` 合进来）。
