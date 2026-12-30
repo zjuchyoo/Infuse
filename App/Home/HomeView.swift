@@ -86,7 +86,7 @@ struct HomeView: View {
             }
         }
         .task { await library.reload() }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase) { phase in
             guard phase == .active else { return }
             // 1.3.2：播放界面开着时（比如下拉控制中心再回来）先不刷新清单：刷新会让首页把全部视频重排一遍，
             // 视频多了会卡住正在拖的进度条。等播放界面关掉再刷。
@@ -121,16 +121,10 @@ struct HomeView: View {
         } message: {
             Text(notice?.message ?? "")
         }
-        .confirmationDialog(deleteTitle, isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                let targets = deleteTargets
-                Task { await delete(targets) }
-            }
-            .accessibilityIdentifier("home.confirmDelete")
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text(deleteMessage)
-        }
+        .modifier(DeleteQuestion(title: deleteTitle, message: deleteMessage, isPresented: $showDeleteConfirm) {
+            let targets = deleteTargets
+            Task { await delete(targets) }
+        })
         .sheet(item: $detailItem) { item in
             VideoDetailView(item: item)
         }
@@ -159,9 +153,10 @@ struct HomeView: View {
         // 1.4：告诉播放界面首页现在是横着排还是竖着排，退出播放后核对用
         .background(
             GeometryReader { proxy in
-                Color.clear.onChange(of: proxy.size.width > proxy.size.height, initial: true) { _, isLandscape in
-                    HomeLayout.isLandscape = isLandscape
-                }
+                let isLandscape = proxy.size.width > proxy.size.height
+                Color.clear
+                    .onAppear { HomeLayout.isLandscape = isLandscape }
+                    .onChange(of: isLandscape) { HomeLayout.isLandscape = $0 }
             }
         )
         .homeTestProbe()
@@ -417,14 +412,14 @@ struct HomeView: View {
         switch library.photoStatus {
         case .denied, .restricted:
             NoticeCard(
-                message: "没有相册权限，所以看不到相册里的视频。",
+                message: "没有相册权限，所以看不到相册里的视频。" + photoSwitchPlace,
                 actionTitle: "去设置里打开",
                 action: { openSettings() }
             )
             .padding(.top, 14)
         case .limited:
             NoticeCard(
-                message: "现在只能看到你挑选过的部分相册视频。想看全部，请在设置里把「照片」改成「完全访问」。",
+                message: "现在只能看到你挑选过的部分相册视频。想看全部，请在设置里把「照片」改成「\(fullAccessName)」。" + photoSwitchPlace,
                 actionTitle: "去设置",
                 action: { openSettings() }
             )
@@ -432,6 +427,17 @@ struct HomeView: View {
         default:
             EmptyView()
         }
+    }
+
+    /// 「照片」权限里看全部的那一项：iOS 17 起叫「完全访问」，以前叫「所有照片」
+    private var fullAccessName: String {
+        if #available(iOS 17.0, *) { return "完全访问" }
+        return "所有照片"
+    }
+
+    /// 巨魔装的 App 在「设置」里没有自己的那一页（巨魔的规矩），只能从照片权限那边找
+    private var photoSwitchPlace: String {
+        AppInfo.isTrollStore ? "位置：「设置」→「隐私与安全性」→「照片」→「Nyx」。" : ""
     }
 
     private var emptyState: some View {
@@ -444,7 +450,7 @@ struct HomeView: View {
             if library.items.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     EmptyHint(icon: "photo.on.rectangle", text: "相册里的视频会自动出现在这里。")
-                    EmptyHint(icon: "folder", text: "把视频放进「文件」App →「我的 iPhone」→「Nyx」，再回来往下拉刷新。")
+                    EmptyHint(icon: "folder", text: "把视频放进「文件」App →「\(deviceFolderName)」→「Nyx」，再回来往下拉刷新。")
                     EmptyHint(icon: "folder.badge.plus", text: "或者点右上角「…」→「添加文件夹」。")
                 }
                 .padding(16)
@@ -476,11 +482,16 @@ struct HomeView: View {
         .padding(.top, 56)
     }
 
+    /// 「文件」App 里本机那一栏的名字
+    private var deviceFolderName: String {
+        UIDevice.current.userInterfaceIdiom == .pad ? "我的 iPad" : "我的 iPhone"
+    }
+
     private var footer: some View {
         HStack(spacing: 5) {
             Image(systemName: "moon.stars.fill")
                 .font(.system(size: 10))
-            Text("Nyx \(AppInfo.version)（编译号 \(AppInfo.build)）")
+            Text("Nyx \(AppInfo.version)\(AppInfo.isTrollStore ? " 巨魔版" : "")（编译号 \(AppInfo.build)）")
                 .font(.system(size: 11))
         }
         .foregroundStyle(Palette.muted.opacity(0.6))
@@ -737,6 +748,32 @@ struct HomeView: View {
     }
 }
 
+/// 删除前问一句。iPhone 上从屏幕底下弹出来，iPad 上用屏幕中间的提示框。
+///
+/// iPad 上「从底下弹出来」会变成一个气泡，要挂在某个东西旁边；挂在整个首页上时，iPadOS 16 找不到地方画：
+/// 什么都看不见，还蒙着一层透明的东西，把下一次点击吃掉，看着像点了「删除」没反应。
+private struct DeleteQuestion: ViewModifier {
+    let title: String
+    let message: String
+    @Binding var isPresented: Bool
+    let delete: () -> Void
+
+    func body(content: Content) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            content.alert(title, isPresented: $isPresented) { buttons } message: { Text(message) }
+        } else {
+            content.confirmationDialog(title, isPresented: $isPresented, titleVisibility: .visible) { buttons } message: { Text(message) }
+        }
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        Button("删除", role: .destructive, action: delete)
+            .accessibilityIdentifier("home.confirmDelete")
+        Button("取消", role: .cancel) {}
+    }
+}
+
 /// 一条提示（弹框）
 private struct Notice {
     var title: String
@@ -748,9 +785,15 @@ private struct NoticeCard: View {
     let actionTitle: String
     let action: () -> Void
 
+    /// 「照片带感叹号」iOS 18 才有，旧系统用感叹号
+    private var icon: String {
+        if #available(iOS 18.0, *) { return "photo.badge.exclamationmark" }
+        return "exclamationmark.triangle"
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "photo.badge.exclamationmark")
+            Image(systemName: icon)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Palette.orange)
                 .frame(width: 32, height: 32)

@@ -216,7 +216,11 @@ final class PlayerUITests: XCTestCase {
         ui.waitForCard(AppDriver.portraitVideo)
         ui.app.buttons["home.moreMenu"].tap()
         let toggle = ui.app.descendants(matching: .any).matching(NSPredicate(format: "label == '显示滑动数据'")).firstMatch
-        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "「…」菜单里应该有「显示滑动数据」")
+        if !toggle.waitForExistence(timeout: 10) {
+            ui.screenshot("点了「…」之后", intoLog: true, longSide: 900)
+            print("首页界面结构（菜单里没有「显示滑动数据」）：\n\(ui.app.debugDescription)")
+            XCTFail("「…」菜单里应该有「显示滑动数据」")
+        }
         ui.screenshot("菜单里的显示滑动数据", intoLog: true)
         toggle.tap()
         ui.openVideo(AppDriver.portraitVideo)
@@ -482,7 +486,13 @@ final class AppDriver {
     /// 竖屏测试视频多长（秒，见 tools/make-test-videos.swift）。
     static let portraitSeconds = 170.0
 
-    let app = XCUIApplication()
+    /// 平时由 Xcode 打开测试程序，会告诉它测哪个 App、替它收截图。旧系统的模拟器上是直接打开的
+    /// （tools/ui-tests-directly.sh），没有测试配置：测谁要写明，截图自己存到 NYX_SHOTS 指的文件夹里。
+    private static let startedByXcode = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    private static let shotsFolder = ProcessInfo.processInfo.environment["NYX_SHOTS"]
+    private static var shotsTaken = 0
+
+    let app = AppDriver.startedByXcode ? XCUIApplication() : XCUIApplication(bundleIdentifier: "dev.local.infuse")
     private let test: XCTestCase
     private let startPaused: Bool
 
@@ -499,8 +509,30 @@ final class AppDriver {
             app.launchArguments += ["-uiTestingStartPaused"]
         }
         app.launchArguments += extraArguments
+        if Self.shotsFolder != nil {
+            test.addTeardownBlock { MainActor.assumeIsolated { self.keepEvidenceIfFailed() } }
+        }
+        // 机器慢的时候，相册权限的弹窗会来得很晚，下面那几秒里等不到。它挡住操作时，测试工具自己会点「不允许」，
+        // 后面的测试就都看不到相册里的视频了（2026-12-28 碰到过），所以告诉它要点允许
+        test.addUIInterruptionMonitor(withDescription: "相册权限") { alert in
+            MainActor.assumeIsolated {
+                for title in Self.allowPhotoTitles where alert.buttons[title].exists {
+                    alert.buttons[title].tap()
+                    return true
+                }
+                return false
+            }
+        }
         app.launch()
         allowPhotoAccessIfAsked()
+    }
+
+    /// 直接打开测试程序时没有结果包：没过的话，自己留一张截图、一份当时的界面结构。
+    private func keepEvidenceIfFailed() {
+        guard let folder = Self.shotsFolder, (test.testRun?.totalFailureCount ?? 0) > 0 else { return }
+        screenshot("没过的时候")
+        let file = URL(fileURLWithPath: folder).appendingPathComponent("没过的时候的界面.txt")
+        try? app.debugDescription.write(to: file, atomically: true, encoding: .utf8)
     }
 
     // MARK: 打开视频
@@ -527,16 +559,17 @@ final class AppDriver {
         }
     }
 
+    private static let allowPhotoTitles = ["Allow Full Access", "允许完全访问", "Allow Access to All Photos", "允许访问所有照片"]
+
     /// 相册权限：云端流程已经预先授权；万一还是弹窗了，就点「允许完全访问」。
     private func allowPhotoAccessIfAsked() {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let titles = ["Allow Full Access", "允许完全访问", "Allow Access to All Photos", "允许访问所有照片"]
         let anyCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'video:'")).firstMatch
         // 答完相册权限首页才有视频，所以看到卡片就不用等了。刚装好第一次打开时，云端模拟器可能十几秒后才弹出来：
         // 没等到就往下走的话，测试框架会替我们点「不允许」，后面整轮都看不到相册（2026-12-29，以前只等 8 秒）
         let deadline = Date().addingTimeInterval(60)
         while Date() < deadline {
-            for title in titles where springboard.buttons[title].exists {
+            for title in Self.allowPhotoTitles where springboard.buttons[title].exists {
                 springboard.buttons[title].tap()
                 return
             }
@@ -687,6 +720,11 @@ final class AppDriver {
         attachment.name = name
         attachment.lifetime = .keepAlways
         test.add(attachment)
+        if let folder = Self.shotsFolder {
+            Self.shotsTaken += 1
+            let file = String(format: "%02ld %@.png", Self.shotsTaken, name.replacingOccurrences(of: "/", with: "-"))
+            try? shot.pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent(file))
+        }
         guard intoLog else { return }
         let size = shot.image.size
         let scale = longSide / max(size.width, size.height)

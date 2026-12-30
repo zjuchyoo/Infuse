@@ -97,6 +97,56 @@ final class HomeUITests: XCTestCase {
         XCTAssertTrue(ui.app.staticTexts["home.selectionCount"].waitForNonExistence(timeout: 10), "点「完成」应该退出多选")
     }
 
+    /// 竖拍视频的封面铺满 16:9 的格子，上下各超出一大截（裁掉了，看不见）。看不见的部分不能挡点击。
+    ///
+    /// iPadOS 16.1 上挡过（2026-12-28，新系统没事）：封面一出来，上面的「最新添加」和「…」就点不开。
+    /// 1.3.6 修过「重选缩略图」里同一类的毛病，那次是点哪张都会错，所以这里连卡片一起测。
+    @MainActor
+    func testTallCoversDoNotBlockTaps() throws {
+        let ui = AppDriver(test: self)
+        ui.waitForCard(AppDriver.landscapeVideo)
+        ui.waitForCard(AppDriver.portraitVideo)
+        ui.waitForCovers()
+        ui.screenshot("封面都出来了")
+
+        // 封面出来以后，排序菜单应该还能点开
+        ui.chooseSort("时长")
+        XCTAssertEqual(ui.app.buttons["home.sortMenu"].value as? String, "时长最长")
+
+        // 按时长排：横拍的在前，竖拍的在它们右边或者正下方。长按横拍那张的最下面，出来的应该是它自己的菜单
+        ui.openLongPressMenu(on: AppDriver.landscapeVideo, at: CGVector(dx: 0.5, dy: 0.9), expecting: "详细信息")
+        ui.app.buttons["详细信息"].tap()
+        let resolution = ui.app.descendants(matching: .any)["detail.resolution"]
+        XCTAssertTrue(resolution.waitForExistence(timeout: 15), "详细信息没有打开")
+        XCTAssertTrue(resolution.label.contains("640 × 360"), "长按的是横拍的那张，出来的是别的：\(resolution.label)")
+        ui.app.buttons["detail.done"].tap()
+        XCTAssertTrue(resolution.waitForNonExistence(timeout: 10), "点「完成」应该关掉详细信息")
+
+        ui.app.buttons["home.moreMenu"].tap()
+        let select = ui.app.buttons["多选"]
+        XCTAssertTrue(select.waitForExistence(timeout: 10), "封面出来以后，「…」应该还能点开")
+        select.tap()
+        ui.waitForSelectionCount(0)
+        ui.waitForCovers()
+
+        // 多选时每张横拍的卡片，点最上面、最下面都应该是它自己
+        let cards = ui.app.buttons.matching(identifier: AppDriver.landscapeVideo)
+        for n in 0..<cards.count {
+            for y in [0.08, 0.92] {
+                let card = cards.element(boundBy: n)
+                card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)).tap()
+                ui.waitForSelectionCount(1)
+                XCTAssertTrue(card.isSelected, "点第 \(n + 1) 张横拍的（从上往下 \(y) 处），选中的是别的")
+                card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)).tap()
+                ui.waitForSelectionCount(0)
+            }
+        }
+        ui.app.buttons["home.selectAll"].tap()
+        ui.waitForSelectionCount(ui.allCards().count)
+        ui.app.buttons["home.selectDone"].tap()
+        XCTAssertTrue(ui.app.staticTexts["home.selectionCount"].waitForNonExistence(timeout: 10), "点「完成」应该退出多选")
+    }
+
     @MainActor
     func testShortClipFilterCanHideEverything() throws {
         let ui = AppDriver(test: self)
@@ -138,16 +188,42 @@ extension AppDriver {
         return card
     }
 
+    /// 等屏幕上每张卡片的封面都出来。测试视频的底色很鲜艳，还没有封面时卡片是深灰的，看卡片中间的颜色就知道。
+    func waitForCovers(timeout: TimeInterval = 60) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            let screen = app.frame
+            let frames = allCards().allElementsBoundByIndex.map(\.frame)
+                .filter { screen.contains(CGPoint(x: $0.midX, y: $0.midY)) }
+            let shown = colors(at: frames.map {
+                CGPoint(x: ($0.midX - screen.minX) / screen.width, y: ($0.midY - screen.minY) / screen.height)
+            }).filter { max($0.0, $0.1, $0.2) - min($0.0, $0.1, $0.2) > 0.3 }.count
+            if !frames.isEmpty && shown == frames.count { return }
+            if Date() > deadline {
+                screenshot("失败：等封面")
+                XCTFail("封面一直没出齐：屏幕上 \(frames.count) 张卡片，\(shown) 张有封面")
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+    }
+
     func longPressMenu(on identifier: String, choose title: String) {
         openLongPressMenu(on: identifier, expecting: title)
         app.buttons[title].tap()
     }
 
     /// 长按卡片直到菜单出来。云端模拟器有时很慢，一次长按没出菜单就再按一次。
-    func openLongPressMenu(on identifier: String, expecting title: String) {
+    /// `point`：按卡片的哪里（0～1 的相对位置），不写就是正中间。
+    func openLongPressMenu(on identifier: String, at point: CGVector? = nil, expecting title: String) {
         let item = app.buttons[title]
         for attempt in 1...2 {
-            waitForCard(identifier).press(forDuration: 1.5)
+            let card = waitForCard(identifier)
+            if let point {
+                card.coordinate(withNormalizedOffset: point).press(forDuration: 1.5)
+            } else {
+                card.press(forDuration: 1.5)
+            }
             if item.waitForExistence(timeout: 12) { return }
             screenshot("长按之后（第 \(attempt) 次）")
             // 刚装好第一次打开时模拟器会卡一下，长按被当成点了一下、把视频点开了（2026-12-22）：关掉再按一次

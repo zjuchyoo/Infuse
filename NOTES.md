@@ -10,7 +10,8 @@
 不做磁力下载、不做 AI 字幕。需求以《Infuse-iOS-需求说明.md》为准（用户手里有），安卓源码只作参考。
 
 - 包名：`dev.local.infuse`（**固定不变**，否则覆盖安装会丢观看进度）
-- 最低系统：iOS / iPadOS 17；用户设备：iPad Pro 11 英寸（2022，M2，iPadOS 27.2）、iPhone 18 Pro Max
+- 最低系统：iOS / iPadOS 16.0（2026-12-28 起，以前是 17）；用户设备：iPad Pro 11 英寸（2022，M2，用户 2026-12-28 说是 **iPadOS 16.1.1，装了巨魔**；这里以前记的是 27.2）、iPhone 18 Pro Max
+- 两种安装包：自签版 `Nyx-<版本>.ipa`、巨魔版 `Nyx-<版本>-TrollStore.tipa`，代码是同一份，见「两种安装包」
 - 播放内核：只用系统 AVPlayer（用户的片子以 MP4 为主；以后需要再加 FFmpeg 内核）
 - 不联网、不收集数据；只申请「照片」权限
 - 用户不懂编程：沟通用中文、少用术语；每个能用的版本都要 commit + push，并把 IPA 发给用户
@@ -20,10 +21,10 @@
 | 工作流 | 机器 | 什么时候跑 | 做什么 |
 |---|---|---|---|
 | `逻辑测试`（`.github/workflows/core-tests.yml`） | ubuntu-24.04（自带 Swift 6.x） | 推送 `Core/` 下的改动时自动跑 | `swift test --package-path Core` |
-| `iOS 安装包`（`.github/workflows/ios.yml`） | `runner` 输入：macos-26（苹果芯片，默认）或 macos-26-intel；都是 Xcode 26.6 / iOS 26.5 SDK | 只手动触发 | XcodeGen 生成工程 → 编译不签名的 IPA → 上传；`publish=true` 时发 Release |
+| `iOS 安装包`（`.github/workflows/ios.yml`） | `runner` 输入：macos-26（苹果芯片，默认）或 macos-26-intel；都是 Xcode 26.6 / iOS 26.5 SDK | 只手动触发 | XcodeGen 生成工程 → 编译不签名的 IPA → 上传；`publish=true` 时发 Release。`edition=trollstore` 时出巨魔版（`.tipa`），另外把主程序和 iOS 16.1 的系统库逐个对照（`tools/check-imports.py`） |
 | `编译检查`（`.github/workflows/app-compile.yml`，1.4 起） | macos-26-intel | 推到 `claude/**`、改了 `App/`、`Core/Sources/`、`UITests/` 时自动跑 | 直接用编译器编 App 和界面测试（模拟器、Debug），两三分钟出结果，出错原因原样印在日志里 |
 | `底层试验`（`.github/workflows/scrub-lab.yml`，1.4 起） | macos-26-intel | 推到 `claude/**`、改了备画面的底层文件时自动跑（约 7 分钟，新的一次会顶掉旧的） | 把 `tools/scrub-lab/main.swift` 和 App 里备画面的几个文件编成命令行小程序，在真的系统解码器上测对不对、快不快、抢不抢播放。每一步有时限（`with-limit.sh`）：卡住了先记下卡在哪一行，再停掉 |
-| `界面自动测试`（`.github/workflows/ui-tests.yml`） | macos-26-intel（默认） | 只手动触发；改了手势、横竖屏、控制栏后、出版本前跑 | 生成两段测试视频放进模拟器相册 → 在 iPhone（或 `device=ipad` 时 iPad）模拟器上跑 `UITests/`；截图和日志在产物 `ui-test-results` 里；`demo=true` 时首页截图另推到 `screens-<device>` 分支；`compare=main`（或某个提交）时两个版本在同一台机器上轮流各跑两遍，机器快慢差很多，比快慢只能这样比；测着测着一分钟没动静，`tools/watch-hang.sh` 会记下 App 和模拟器桌面的主线程各停在哪（日志里搜 ◆），分清是谁卡住；不录屏（`tools/no-screen-recording.py`：Xcode 默认给每个测试从头录到尾，云端 Mac 没有编码芯片，录屏一项就占近两个核），放好视频后等电脑闲下来再开始测 |
+| `界面自动测试`（`.github/workflows/ui-tests.yml`） | macos-26-intel（默认） | 只手动触发；改了手势、横竖屏、控制栏后、出版本前跑 | 生成两段测试视频放进模拟器相册 → 在 iPhone（或 `device=ipad` 时 iPad）模拟器上跑 `UITests/`；截图和日志在产物 `ui-test-results` 里；`demo=true` 时首页截图另推到 `screens-<device>` 分支；`compare=main`（或某个提交）时两个版本在同一台机器上轮流各跑两遍，机器快慢差很多，比快慢只能这样比；测着测着一分钟没动静，`tools/watch-hang.sh` 会记下 App 和模拟器桌面的主线程各停在哪（日志里搜 ◆），分清是谁卡住；不录屏（`tools/no-screen-recording.py`：Xcode 默认给每个测试从头录到尾，云端 Mac 没有编码芯片，录屏一项就占近两个核），放好视频后等电脑闲下来再开始测；`os=16.1` 时现下载那个旧系统的模拟器来测（下载加建系统缓存，多花 5～10 分钟，`tools/old-simulator.py`），同时编成巨魔版；旧系统上 xcodebuild 连不上测试程序，改成直接打开它、一项一项测（`tools/ui-tests-directly.sh`），截图在产物的 `shots/<测试名>/` 里，`compare` 用不了 |
 
 **在 iOS 27 上测**（1.6 起）：`ui-tests.yml` 填 `runner=xcode-27`，里面有 iPhone 18 Pro Max + iOS 27.2 的模拟器，和用户的手机一模一样；Xcode 26.6 的机器装不了 iOS 27 的模拟器。同一个毛病在 26 和 27 上样子可能不一样（列表跳走那次，26.5 往上跑，27.2 才停在最底下），跟界面、转屏有关的改动两边都要跑。
 这种机器和 `macos-26` 都是苹果芯片，编译不到 1 分钟（Intel 要 12 分钟），但要排队，多半 5～25 分钟；排满 15 分钟没分到机器会被 GitHub 撤掉（"The job was not acquired by Runner"），重跑就行。交给用户的 IPA 还是用 Xcode 26.6 编。
@@ -47,8 +48,26 @@ gh workflow run ui-tests.yml --ref <分支>
 - 版本号来自输入的 `version`，编译号（CFBundleVersion）= 该工作流的运行序号，保证每次递增。
 - `publish=true` 会创建 tag `v<版本号>` 的 Release，说明取自 `release-notes/v<版本号>.md`（要先写好并推上去）。
 - IPA 结构：`Payload/Infuse.app` 打成 zip 改名 `.ipa`，`CODE_SIGNING_ALLOWED=NO`，签名由用户自己处理。
+- 巨魔版：触发 `ios.yml` 时填 `edition=trollstore`，发到 tag `v<版本号>-trollstore`（不抢「最新版本」的位置），说明取自 `release-notes/v<版本号>-trollstore.md`。
+- 产物现在能直接下载（2026-12-28 在云端会话里试过）：`gh api repos/zjuchyoo/Infuse/actions/artifacts/<编号>/zip > x.zip`，不用再绕 `screens-*` 分支。
 - **额度**：私有仓库的 Mac 分钟按 10 倍计费，每月大约 200 分钟 Mac 时间。一次出包约 5~10 分钟。
   能在 Linux 上测的都放到 `Core/` 里测，攒齐改动再编 Mac。
+
+## 两种安装包
+
+| | 自签版 | 巨魔版 |
+|---|---|---|
+| 文件 | `Nyx-<版本>.ipa` | `Nyx-<版本>-TrollStore.tipa` |
+| 装法 | 用户自己签名 | 用巨魔（TrollStore）打开就装，不用签名、不过期 |
+| 签名 | 没有 | 假签（`tools/make-tipa.sh`），带权限清单 |
+| 编译时 | `NYX_EDITION` 空 | `NYX_EDITION=TrollStore` → Info.plist 的 `NyxEdition` → `AppInfo.isTrollStore` |
+| App 里的差别 | — | 首页最下面写着「巨魔版」；相册权限的提示里写明去「隐私与安全性」→「照片」改 |
+
+- 代码只有一份，最低 16.0。iOS 17 以上才有的写法一律用 `#available` 分开，**新系统走的还是原来那条路**。
+- 巨魔的几条规矩（看它的源码和说明确认的）：装的时候会重新签名，但保留包里的权限清单；清单要是空的，它会自己补一份带 `get-task-allow` 的，iOS 16 起带这一项就要先打开开发者模式，所以包里自己带一份、不含这一项。
+- 用巨魔装的 App 在「设置」里没有自己的页面、连电脑时「访达」/ iTunes 不能往里拷文件、只能在巨魔里删。这些是巨魔把 App 登记成系统 App 带来的，改不了。
+- 装的时候可能弹的提示（也是看源码确认的）：`Install Error 173` 是巨魔里没有 ldid（我们的包要它现签一次）。从桌面打开巨魔时它会自己下载，或者在它的 Settings 里点「Install ldid」；
+  `Install Error 171` 是已经装着一个包名一样、不是巨魔装的 App（比如自签的 Nyx），要点「Force Installation」才会盖上去。1.5 以前的自签版最低 iOS 17，16.1.1 的 iPad 上碰不到，以后的版本可能会。盖上去以后观看进度还在不在没试过。
 
 ## 目录结构
 
@@ -74,7 +93,7 @@ gh workflow run ui-tests.yml --ref <分支>
 | `App/Resources/Assets.xcassets` | 图标（1.1.3 起是「Nyx」斜体字标，源文件 `tools/icon/nyx-icon.svg`，做法写在文件开头；用户签名时会换成自己的图）、强调色、启动背景色 |
 | `Core/` | 纯逻辑代码（只能 `import Foundation`），既编进 App，也是一个 Swift 包供 Linux 测试：`Scrubbing`（快进策略、滑动/精调换算）、`FrameCache`（前后 60 秒那套画面的目录、播放时的节奏、跟不跟得上、每张压多大）、`ScrubPlanner`（1.5：先备哪里、用多大力气、内存满了扔哪些）、`ScrubOverview`（1.5：整部片子那套）、`ScrubStats`（「显示滑动数据」）、`Brightness`（亮度拆分、增亮曲线、颜色表）、`Playback`（续播规则、双击累加、视频方向）、`Gestures`（左右滑还是上下滑、播放界面横竖屏）、`Formatting`、`Library`（排序、短片过滤、重名、缩略图缓存名）、`Thumbnails`（挑封面：候选时间点和打分）、`WatchCount`（1.6：怎么算看过一次）、`WatchHistory`（1.6：全部观看记录怎么改）、`VideoIdentity`（1.6：靠大小和时长认出改了名的）、`HomeGrid`（1.6：首页卡片多大、一行几张、转屏以后该滚到哪） |
 | `UITests/` | 界面自动测试（XCUITest）：手势、横竖屏、进度条（`PlayerUITests`）；画中画（`PipUITests`，只能在 iPad 模拟器上跑，iPhone 上跳过）；首页长按菜单、隐藏/恢复、排序、多选、短片过滤（`HomeUITests`）。读 Debug 编译里的「探针」`player.probe` / `home.probe`（正式包里没有） |
-| `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；`scrub-lab/`（1.4 底层试验：小程序 `main.swift`、16 段各种毛病的短片、给命令加时限的 `with-limit.sh`）；`screens-from-log.py`（把界面测试日志里的截图还原出来）；`watch-hang.sh`（测试卡住时记下停在哪）、`no-screen-recording.py`（关掉测试录屏）；1.1.2 的拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上；`scrub-sim/`（左右滑的模拟：按真机量到的快慢在电脑上比几种改法，`tools/scrub-sim/run.sh`） |
+| `tools/` | `make-test-videos.swift`（生成测试视频）、`pick-simulator.py`（挑模拟器）、`icon/nyx-icon.svg`（图标源文件）、`remote-ci.sh`（云端会话遥控的执行脚本）；`scrub-lab/`（1.4 底层试验：小程序 `main.swift`、16 段各种毛病的短片、给命令加时限的 `with-limit.sh`）；`screens-from-log.py`（把界面测试日志里的截图还原出来）；`watch-hang.sh`（测试卡住时记下停在哪）、`no-screen-recording.py`（关掉测试录屏）；`make-tipa.sh`（把编好的 App 打成巨魔版）、`old-simulator.py`（下载旧系统的模拟器、建好系统缓存）、`ui-tests-directly.sh`（在旧系统上直接打开测试程序来测）、`check-symbols.py`（首页用的系统图标在最低系统上有没有）、`check-imports.py`（主程序用到的系统函数在旧系统上有没有）、`check-package.py`（核对做好的安装包，在哪都能跑：`python3 tools/check-package.py <文件>`）；1.1.2 的拖动实验 `scrub-lab.swift` 在 `lab/scrub` 分支上；`scrub-sim/`（左右滑的模拟：按真机量到的快慢在电脑上比几种改法，`tools/scrub-sim/run.sh`） |
 | `release-notes/` | 每个版本的中文更新说明（发布 Release 时用） |
 
 ## 版本记录
@@ -429,6 +448,50 @@ gh workflow run ui-tests.yml --ref <分支>
   14. **发布** run 51798200493（编译号 26，提交 ff0366f；App 代码和测过的 a829396 一样），从发布页下载回来核对过：包名 `dev.local.infuse`、版本 1.5、显示名 Nyx、iPhone 和 iPad 通用、iOS 17 起、后台音频、没签名、没混进测试开关、没有网址。
      用户 2026-12-28 装了说「挺好的，卡顿少多了」，没发「显示滑动数据」的截图，所以真机上的数字还没有；没提平时播放变卡、发热、小窗自己关掉。
      同一天用户说「1.4和1.5都上传」，两版各用一个 `--no-ff` 合并提交并进 `main`。
+- 1.5 巨魔版（给用户的 iPad，2026-12-28）：用户要「用nyx1.5出一版给我的iPad用的版本」，iPad Pro 11 英寸 2022、iPadOS 16.1.1，「用tipa交付最好」，要能和自签版分得开。
+  功能和 1.5 一样，只做了「在 iOS 16 上能装、能跑」和巨魔的打包。分支 `claude/blissful-gauss-t3xd0z`。
+  1. 最低系统 17.0 → 16.0，代码还是一份，新系统走的还是原来那条路。要改的只有几处：
+     - `ScrubOverlayView`：`sampleBufferRenderer` 是 iOS 17 才有的，16 上直接用 `AVSampleBufferDisplayLayer` 自己的 `enqueue` / `flush`；
+     - `onChange` 改用两边都有的单参数写法，`initial: true` 换成 `onAppear` 加 `onChange`；
+     - 「照片带感叹号」的图标 iOS 18 才有，旧系统用感叹号。图标名字太新，编译器不报错、只是空白一块，所以编译检查里加了 `tools/check-symbols.py 16.0`；
+     - 相册权限看全部的那一项，16 上叫「所有照片」，17 起叫「完全访问」。
+  2. 打包 `tools/make-tipa.sh`：用系统自带的 `codesign` 假签，权限清单自己带（不含 `get-task-allow`，见「两种安装包」）。本来想用 `ldid`，Homebrew 没有 Intel 的现成包，要现编很久。
+  3. 旧系统上缺不缺东西：`tools/check-imports.py` 把主程序用到的系统符号（1382 个）逐个到 16.1 的系统文件里找，一个不缺（22 个找不到的都是可有可无的，编译器自己带了替代）。编巨魔版时自动跑。
+  4. **旧系统的模拟器上，测试工具连不上**：等十分钟后报 `The test runner hung before establishing connection`，看着像 App 或测试有毛病，其实不是。
+     只有一个按钮的小程序也连不上，16.4 也连不上，换 Xcode 16.4 / 26.3、关掉两种线程检查都没用。记下卡住时停在哪一行才看清，是两件事叠在一起：
+     - 现下载的旧系统没有系统缓存（dyld shared cache），每个程序启动都要从安装盘里一个个打开几百个库，云端 Mac 的硬盘又慢，连系统自带的 `testmanagerd` 都十分钟还没起来。
+       最新的系统是镜像自带的，缓存早建好了，所以从来没碰到过。开机之前先 `xcrun simctl runtime dyld_shared_cache update --all`（苹果芯片 50 秒、Intel 4 分钟），`tools/old-simulator.py` 自动做；开机从 5～9 分钟降到 1～3 分钟；
+     - 缓存建好了，由 xcodebuild 打开的测试程序还是起不来（一分半钟只用了 0.04 秒处理器，停在第一条指令上），而同一台模拟器上用 `simctl launch` 直接打开只要几秒。为什么差这么多没再查。
+     所以填了 `os` 的界面测试不经过 xcodebuild，用 `tools/ui-tests-directly.sh` 一项一项直接打开来测。写法上三点：
+     用 `SIMCTL_CHILD_DYLD_FRAMEWORK_PATH` / `SIMCTL_CHILD_DYLD_LIBRARY_PATH` 指到 Xcode 里 `iPhoneSimulator.platform/Developer/` 的 `Library/Frameworks` 和 `usr/lib`（不然找不到 `lib_TestingInterop.dylib`）；
+     没有测试配置，它不知道测谁，要写 `XCUIApplication(bundleIdentifier:)`；没有结果包，截图由测试自己写到 Mac 的文件夹里（模拟器里的程序能直接写）。
+  5. **在 16.1 的 iPad 上查出两个毛病，都是首页的，都修了**（iPhone 和新系统上没有）：
+     - **竖拍视频的封面挡住菜单按钮**：封面一出来，上面的「最新添加」和「…」就点不开。封面铺满 16:9 的格子时上下各超出一大截，`clipShape` 只裁画面不裁点击。
+       iOS 16 上菜单按钮要系统先找得到它，先找到的却是盖在上面、看不见的那截图片。点卡片、长按卡片没事（按卡片的 `contentShape` 认）。
+       和 1.3.6 修过的「重选缩略图点错位」是同一类，修法也一样：图片 `.allowsHitTesting(false)`。以后凡是铺满（`scaledToFill`）的图片都要写上。
+       一开始看着像时好时坏（封面没出来时点得开，隐藏掉那个竖拍视频也点得开），以为是云端机器慢。用小程序照样摆一遍，两台机器结果一样（run 52367448450）：铺上竖拍封面 8 次一次都没打开，图片不接点击以后 8 次都开；
+       没有竖拍封面时按 0.02～0.35 秒 48 次都开（run 52366386088），和快慢无关。测试 `testTallCoversDoNotBlockTaps`。
+       小程序用完删了，要再用就从提交 85bb748 里取：`tools/old-sim-lab/`、`.github/workflows/old-sim-lab.yml`（记下手指落在谁身上、谁弹出谁收起，比猜快得多）。
+     - **点「删除」什么都不出来**：`.confirmationDialog` 在 iPad 上是个小气泡，要指着某个按钮；挂在整个首页上，iPadOS 16 不知道指哪，弹了个看不见的，还把下一次点击吃掉。iPad 上改用屏幕中间的 `.alert`（`DeleteQuestion`），iPhone 不变。
+       测试 `testDeleteAsksFirst`、`testDeleteSelectedAsksFirst`。
+     - 顺带查过、没毛病的：选文件夹的页面点取消、横屏时点旁边关掉以后，都还能再打开。iPad 上这一页往下划不动（新旧系统都一样）。
+  6. **「添加文件夹」整条路单独写了测试**（`testAddedFolderShowsItsVideos`，只在 iPad 上跑，结果见第 7 条）：选文件夹 → 视频出现 → 能打开 → 重开还在 → 移除，文件不动。
+     文件夹由测试放进「我的 iPad」（`SimulatorFiles.makeFolderOnMyPad`）。在选文件夹的页面里要点图标，点名字是改名（会弹键盘）。巨魔装的 App 在「文件」里不一定看得到自己的文件夹（查不到准话，也没条件试），这条路是主要的退路，所以单独测。
+  7. **测试**（iPad Pro 11 英寸的模拟器，iPadOS 16.1，编成巨魔版）：
+     - 首页和确认框 11 项全过（run 52372563074）：长按菜单、隐藏和恢复、排序、多选、短片过滤、竖拍封面不挡点击、两处删除前的确认、选文件夹、「添加文件夹」整条路、「显示滑动数据」开关；
+     - 播放器 8 项过、2 项跳过（只在 iPhone 上测的）（run 52353532626），左右滑 9 项过（run 52353510034），选封面 4 项和画中画 3 项过（run 52353496554）。这几轮之后 App 只改了首页；
+     - 新系统上没有变坏：iPhone 播放器 21 项（run 52353840563），首页、确认框、选封面、回首页（runs 52353854307、52370657462、52377245140）；iPad 首页（run 52370628207），「添加文件夹」整条路、两处删除确认、从「文件」分享（run 52396036805），选文件夹能再打开（run 52402165091）。iPad 新系统上播放器没单独测。
+       最新系统上没过的几次都是测试自己的毛病，App 没改：
+       - 点旁边取消时点在灵动岛上，App 收不到；
+       - 相册权限的弹窗来得晚，测试工具自己点了「不允许」；
+       - 最新的 iPad 上点不到选文件夹那一页的关闭按钮（runs 52382430550、52396036805）：那一页是别的程序画的，它在 Nyx 这边另外放了一条叫「Cancel」的（1 宽，看不见，不是按钮）。
+         测试工具在 Nyx 这边找到了它，就不去那一页里找真的了。改成只找按钮，最新的 iPad 和 16.1 都过了（runs 52402165091、52402176771）。
+         中间试过用 `app.snapshot()` 把整个界面一次记下来再找：16.1 上行（run 52389244104），新系统上记下来的只有 Nyx 自己，整页都没有（run 52389232330），所以改回来了。
+     - 从「文件」分享视频给 Nyx（`testVideoSharedFromFilesOpens`）是发布以后补测的，也过了（run 52379173286）：切到 Nyx 直接打开，存进 Nyx 文件夹。分享那一排 App 叫什么，系统对测试程序保密（全是 `XCElementSnapshotPrivilegedValuePlaceholder`），所以测试按图标的颜色认 Nyx。
+     - 没测到的：真机；巨魔装的 App 在「文件」里有没有自己的文件夹。
+  8. **发布** run 52377912617（编译号 31，提交 390d76d），tag `v1.5-trollstore`，不占「最新版本」的位置（还是 v1.5）。出包时对照过 1395 个系统函数，16.1 上都有。
+     从发布页下载回来核对过（`tools/check-package.py`）：包名 `dev.local.infuse`、版本 1.5、显示名 Nyx、标着巨魔版、最低 iOS 16.0、iPhone 和 iPad 通用、后台音频、权限清单里没有 `get-task-allow`。
+
 - 1.4 装上以后的真机反馈（2026-12-25），下一版要改的：用户说「体感来看播放时要比暂停时略卡一些。而且波动比较大，两者都有这种现象，基本流畅偶有卡顿」，发来 iPhone 18 Pro Max 上「显示滑动数据」的两张截图：
 
   | | 每秒换 | 最长卡 | 松手后停好 | 备好前 / 后 | 占 | 压一张 | 解一张 |

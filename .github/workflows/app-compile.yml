@@ -10,6 +10,7 @@ on:
       - "App/**"
       - "Core/Sources/**"
       - "UITests/**"
+      - "tools/check-symbols.py"
       - ".github/workflows/app-compile.yml"
   workflow_dispatch:
 
@@ -28,12 +29,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # 最低系统是 iOS 16（用户的 iPad 是 16.1.1）：图标名字太新编译器不会报错，只会显示成空白
+      - name: 图标在 iOS 16 上有没有
+        run: python3 tools/check-symbols.py 16.0
+
       - name: 编译
+        if: always()
         run: |
           xcrun swiftc --version
           SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
           PLATFORM=$(xcrun --sdk iphonesimulator --show-sdk-platform-path)
-          FLAGS=(-sdk "$SDK" -target x86_64-apple-ios17.0-simulator -swift-version 5 -strict-concurrency=minimal -suppress-warnings)
+          FLAGS=(-sdk "$SDK" -target x86_64-apple-ios16.0-simulator -swift-version 5 -strict-concurrency=minimal -suppress-warnings)
           mkdir -p "$RUNNER_TEMP/app" "$RUNNER_TEMP/tests"
           find "$GITHUB_WORKSPACE/App" "$GITHUB_WORKSPACE/Core/Sources/InfuseCore" -name '*.swift' > "$RUNNER_TEMP/app.txt"
           find "$GITHUB_WORKSPACE/UITests" -name '*.swift' > "$RUNNER_TEMP/tests.txt"
