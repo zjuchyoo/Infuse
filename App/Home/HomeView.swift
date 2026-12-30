@@ -59,7 +59,7 @@ struct HomeView: View {
                                 }
                             }
                             .background(
-                                HomeScrollKeeper(size: size, count: visible.count)
+                                HomeScrollKeeper(size: size, count: visible.count, statusBar: proxy.safeAreaInsets.top)
                                     .allowsHitTesting(false)
                                     .accessibilityHidden(true)
                             )

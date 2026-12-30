@@ -11,6 +11,8 @@ final class TmpTopUITests: XCTestCase {
     @MainActor func testOff() throws { try all("off") }
     @MainActor func testOld() throws { try all("old") }
     @MainActor func testNew() throws { try all("new") }
+    /// 只扶 3 帧：照着「状态栏回来得比扶着的时间晚」（iPad Pro 一秒 120 帧，60 帧只有半秒）
+    @MainActor func testShort() throws { try all("short") }
 
     @MainActor private func all(_ mode: String) throws {
         try go(mode, "最上面")

@@ -15,12 +15,15 @@ import UIKit
 struct HomeScrollKeeper: UIViewRepresentable {
     let size: HomeCardSize
     let count: Int
+    /// 顶上状态栏占多高。它藏了、露了，列表不一定会动，得靠这个数变了来叫醒下面的 HomeScrollKeeperView
+    let statusBar: CGFloat
 
     func makeUIView(context: Context) -> HomeScrollKeeperView { HomeScrollKeeperView() }
 
     func updateUIView(_ view: HomeScrollKeeperView, context: Context) {
         view.size = size
         view.count = count
+        view.statusBar = statusBar
         view.lookSoon()
     }
 }
@@ -28,6 +31,7 @@ struct HomeScrollKeeper: UIViewRepresentable {
 final class HomeScrollKeeperView: UIView {
     var size = HomeCardSize.small
     var count = 0
+    var statusBar: CGFloat = 0 { didSet { if statusBar != oldValue { note("首页说状态栏 \(Int(oldValue)) → \(Int(statusBar))") } } }
 
     private weak var scroll: UIScrollView?
     private var watching: AnyCancellable?
@@ -114,7 +118,7 @@ final class HomeScrollKeeperView: UIView {
     /// 该扶的时候，把列表放回该在的地方。返回是不是正扶着（那时列表在哪不是用户滚的，不能记）。
     private func putBack() -> Bool {
         guard let scroll, isReady else { return false }
-        let shape = [bounds.width, scroll.bounds.width, Self.lab == "old" ? 0 : window?.safeAreaInsets.top ?? 0]
+        let shape = [bounds.width, scroll.bounds.width] + (Self.lab == "old" ? [] : [statusBar, window?.safeAreaInsets.top ?? 0])
         if self.shape != shape {
             note("摆法变了 \(self.shape.map { Int($0) }) → \(shape.map { Int($0) })")
             self.shape = shape
@@ -150,7 +154,7 @@ final class HomeScrollKeeperView: UIView {
 
     /// 数帧、不数秒：手机忙的时候一帧能拖很久，按秒数一醒来就过了。
     private func hold() {
-        framesToHold = 60
+        framesToHold = Self.lab == "short" ? 3 : 60
         guard link == nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(tick))
         link.add(to: .main, forMode: .common)
