@@ -143,6 +143,23 @@ final class HomeGridTests: XCTestCase {
         XCTAssertEqual(sideways(y: 0).y(whenArrangedAs: upright(y: 300)), -62)
     }
 
+    /// iPadOS 16：看视频时状态栏藏起来，「最上面」从 -24 变成 0，回来又变回 -24。宽度一直没变
+    func testTopStaysTopWhenTheStatusBarHides() {
+        func pad(y: Double, statusBar: Double) -> HomeScroll {
+            HomeScroll(
+                y: y, visibleHeight: 1_194, topInset: statusBar, bottomInset: 20, contentHeight: 3_586,
+                grid: HomeGrid(size: .large, count: 44, top: 137, width: 778, height: 3_349)
+            )
+        }
+        XCTAssertEqual(pad(y: -24, statusBar: 24).y(whenArrangedAs: pad(y: 0, statusBar: 0)), 0)
+        XCTAssertEqual(pad(y: 0, statusBar: 0).y(whenArrangedAs: pad(y: 0, statusBar: 24)), -24)
+        // 只滚下去一点点：藏起来时最多只能到 0，露出来还在原来的地方
+        XCTAssertEqual(pad(y: -10, statusBar: 24).y(whenArrangedAs: pad(y: 0, statusBar: 0)), 0)
+        XCTAssertEqual(pad(y: -10, statusBar: 24).y(whenArrangedAs: pad(y: 0, statusBar: 24)), -10)
+        // 滚下去了的，状态栏藏不藏都不动
+        XCTAssertEqual(pad(y: 500, statusBar: 24).y(whenArrangedAs: pad(y: 500, statusBar: 0)), 500)
+    }
+
     func testNeverScrollsPastTheEnds() {
         // 竖着滚到最下面，横过来不会滚过头
         let bottom = upright(y: 10_386).y(whenArrangedAs: sideways(y: 0))

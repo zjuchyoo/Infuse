@@ -7,7 +7,7 @@ import UIKit
 /// 系统自己保不住：竖着一行 2 张，横着一行 3 张，一共多高差得很远，它却还停在原来那么远的地方，那里已经是别的视频了。
 /// 最常碰到的是横着拿手机看完一个视频，退出来，再竖回去。
 ///
-/// 做法：一直记着用户自己滚到了哪。宽度一变，就算出那个地方现在在哪（见 HomeScroll），滚过去；记着的不变，所以转回来一点不差。
+/// 做法：一直记着用户自己滚到了哪。宽度一变（或者状态栏藏了、露了），就算出那个地方现在在哪（见 HomeScroll），滚过去；记着的不变，所以转回来一点不差。
 /// 用户再滚一下，才从新的地方重新记。找不到系统的滚动视图时什么也不做，和没有它一样。
 ///
 /// 放回去要在系统排版的那一下里做完（`layoutSubviews`）。等排完再挪就晚了一拍，不对的地方已经画到屏幕上：
@@ -34,11 +34,12 @@ final class HomeScrollKeeperView: UIView {
 
     /// 用户自己滚到的地方，和当时是怎么摆的
     private var chosen: HomeScroll?
-    /// 上次看的时候，卡片一共占多宽、列表有多宽
-    private var widths: [CGFloat] = []
+    /// 上次看的时候，卡片一共占多宽、列表有多宽、顶上状态栏占多高。
+    /// 看视频时状态栏是藏着的，旧 iPad（iPadOS 16.1 上看到的）会把这一条还给首页，列表跟着挪 24：那是系统挪的，不是用户滚的
+    private var shape: [CGFloat] = []
     /// 替用户滚到了哪。用户后来自己滚过，就是 nil
     private var placed: Double?
-    /// 刚换了宽度、刚从播放界面底下回来时，系统可能还会自己挪几下：接下来这么多帧里一直扶着
+    /// 刚换了宽度、状态栏刚藏刚露、刚从播放界面底下回来时，系统可能还会自己挪几下：接下来这么多帧里一直扶着
     private var framesToHold = 0
     private var link: CADisplayLink?
     /// 一轮里最多还能挪几次。万一系统和我们互相推，不能在一次排版里推个没完，那样整个 App 会卡住
@@ -102,8 +103,9 @@ final class HomeScrollKeeperView: UIView {
     /// 该扶的时候，把列表放回该在的地方。返回是不是正扶着（那时列表在哪不是用户滚的，不能记）。
     private func putBack() -> Bool {
         guard let scroll, isReady else { return false }
-        if widths != [bounds.width, scroll.bounds.width] {
-            widths = [bounds.width, scroll.bounds.width]
+        let shape = [bounds.width, scroll.bounds.width, window?.safeAreaInsets.top ?? 0]
+        if self.shape != shape {
+            self.shape = shape
             if chosen != nil { hold() }
         }
         guard framesToHold > 0, !scroll.isTracking, let chosen else { return false }

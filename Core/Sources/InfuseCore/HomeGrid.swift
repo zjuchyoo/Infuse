@@ -98,12 +98,11 @@ struct HomeScroll: Equatable {
     func y(whenArrangedAs reported: HomeScroll) -> Double {
         let now = corrected(reported)
         var target = y
-        if abs(now.grid.width - grid.width) >= 1 {
-            if y <= highest + 1 {
-                target = now.highest
-            } else if let card = grid.card(at: y + middle), now.grid.count > 0 {
-                target = now.grid.middle(ofCard: min(card, now.grid.count - 1)) - now.middle
-            }
+        if y <= highest + 1 {
+            // 宽度没变也要看：状态栏一藏一露，「最上面」是多少也跟着变（iPadOS 16 上是 0 和 -24）
+            target = now.highest
+        } else if abs(now.grid.width - grid.width) >= 1, let card = grid.card(at: y + middle), now.grid.count > 0 {
+            target = now.grid.middle(ofCard: min(card, now.grid.count - 1)) - now.middle
         }
         return min(max(target, now.highest), now.lowest)
     }
