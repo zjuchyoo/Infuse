@@ -51,6 +51,15 @@ final class ThumbnailChoices: ObservableObject {
         save()
     }
 
+    /// 视频改了名、挪了地方：把旧的那张抄过来（1.6）。已经重新选过的不动。
+    func copyChoice(from oldKey: String, to item: VideoItem) {
+        guard let time = seconds[oldKey], seconds[item.choiceKey] == nil,
+              ThumbnailLoader.shared.copyChoice(from: oldKey, to: item)
+        else { return }
+        seconds[item.choiceKey] = time
+        save()
+    }
+
     /// 视频删掉了（图由 `ThumbnailLoader.forget` 删）
     func forget(_ items: [VideoItem]) {
         var changed = false

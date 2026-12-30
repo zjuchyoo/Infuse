@@ -33,15 +33,23 @@ struct VideoItem: Identifiable, Hashable, Sendable {
     let pixelWidth: Int
     let pixelHeight: Int
     let fileSize: Int64
+    /// 什么时候来的：文件放进文件夹、视频存进相册的时间
     let addedDate: Date
     /// 文件视频：相对它所在文件夹的路径（例如「电影/片子.mp4」）；相册视频是 nil
     var relativePath: String? = nil
+    /// 1.6：相册视频的拍摄时间。系统不告诉存进相册的时间时（iOS 26 以前）是 nil，`addedDate` 就是拍摄时间
+    var takenDate: Date? = nil
 
     /// 卡片第二行的小字，例如「1080p · 1.2 GB」
     var metaLine: String {
         [ResolutionLabel.label(width: pixelWidth, height: pixelHeight), SizeFormat.string(bytes: fileSize)]
             .compactMap { $0 }
             .joined(separator: " · ")
+    }
+
+    /// 改了名、挪了地方也认得出来的凭据（1.6）
+    var identity: VideoIdentity {
+        VideoIdentity(size: fileSize, duration: duration)
     }
 
     var fileURL: URL? {

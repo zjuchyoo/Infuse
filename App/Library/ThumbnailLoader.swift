@@ -47,6 +47,11 @@ final class ThumbnailLoader: @unchecked Sendable {
         return image
     }
 
+    /// 内存里现成的封面，不读磁盘；没有就是 nil。`isChosen`：这个视频的封面是不是用户自己选的。
+    func remembered(for item: VideoItem, isChosen: Bool) -> UIImage? {
+        cache.object(forKey: (isChosen ? item.choiceKey : cacheKey(item)) as NSString)
+    }
+
     /// 挑好之前先顶上的图：相册视频用系统小图；文件视频没有（显示占位图标）。
     func placeholder(for item: VideoItem) async -> UIImage? {
         guard case .photo(let localIdentifier) = item.source else { return nil }
@@ -104,6 +109,13 @@ final class ThumbnailLoader: @unchecked Sendable {
         }
         cache.setObject(image, forKey: key as NSString)
         return true
+    }
+
+    /// 视频改了名、挪了地方：把旧编号存的那张抄一份（1.6）
+    func copyChoice(from oldKey: String, to item: VideoItem) -> Bool {
+        let source = choiceFolder.appendingPathComponent(oldKey)
+        let target = choiceFolder.appendingPathComponent(item.choiceKey)
+        return (try? FileManager.default.copyItem(at: source, to: target)) != nil
     }
 
     /// 不要自己选的了，回到自动挑的

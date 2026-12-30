@@ -10,7 +10,8 @@ final class HomeLookUITests: XCTestCase {
 
     @MainActor
     func testHomeScreenshots() throws {
-        let ui = AppDriver(test: self)
+        // 1.6：拖几秒就算看过一次，截图里才有「看过 1 次」和进度条（正式版要看满 1 分钟）
+        let ui = AppDriver(test: self, extraArguments: ["-uiTestingQuickCount"])
         // 演示视频多的时候，测试视频排在很下面，点它会卡住：一律用最上面几张卡片
         // 云端模拟器第一次读一堆视频可能很慢：等久一点，中间下拉刷新一次
         if !ui.allCards().firstMatch.waitForExistence(timeout: 45) {
@@ -29,9 +30,9 @@ final class HomeLookUITests: XCTestCase {
 
         // 先看一段，首页卡片上就有进度条
         ui.openVideo(second)
-        ui.swipe(fromX: 0.2, toX: 0.8)
+        ui.swipe(fromX: 0.2, toX: 0.8, velocity: 80)
         Thread.sleep(forTimeInterval: 1)
-        ui.swipe(fromX: 0.2, toX: 0.8)
+        ui.swipe(fromX: 0.2, toX: 0.8, velocity: 80)
         Thread.sleep(forTimeInterval: 1)
         ui.setControls(visible: true)
         ui.app.buttons["player.close"].tap()

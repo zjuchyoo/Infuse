@@ -85,6 +85,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         didSet { frameCache.setSpedUp(isSpeeding) }
     }
     private var lastSaveTime: CFTimeInterval = 0
+    /// 1.6：这次打开看了多少，存进度时用它算「看过几次」。准备好了、知道时长以后才有
+    private var watch: WatchSession?
     /// 1.3.5：「设为封面」正在截画面（防连点）
     private var isSavingCover = false
 
@@ -588,6 +590,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             }
         }
 
+        watch = WatchSession(tally: store.tally(for: video.id), duration: duration, rule: Self.watchRule)
+
         // 拖动用的画面：在后台备好当前位置前后各 60 秒的（左右滑用），和整部片子疏疏的一套（拖进度条用）
         frameCache.prepare(duration: duration)
         if let resume = store.resumePosition(for: video.id), resume > 0, resume < duration - 1 {
@@ -608,6 +612,17 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         updateSpinner()
     }
 
+    /// 看满多少算看过一次、不到多少算误点。
+    private static var watchRule: WatchRule {
+        #if DEBUG
+        // 界面自动测试等不了 1 分钟，缩短成几秒（正式安装包里没有这段）
+        if ProcessInfo.processInfo.arguments.contains("-uiTestingQuickCount") {
+            return WatchRule(full: 4, ignored: 1)
+        }
+        #endif
+        return .standard
+    }
+
     private func showPlaybackError() {
         guard !isClosing, presentedViewController == nil else { return }
         let message = playerItem.error?.localizedDescription ?? "这个视频没法播放。"
@@ -622,6 +637,10 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
     private func tick() {
         guard isReady, !isClosing else { return }
         frameCache.playbackMoved(to: scrubber.currentTime)
+        // 1.6：手指在拖的时候播放器是停着的，那段时间另外算（见 dragged）
+        if !scrubber.isScrubbing {
+            watch?.tick(position: scrubber.currentTime, time: CACurrentMediaTime(), rate: Double(player.rate))
+        }
         if controlsVisible, !scrubber.isScrubbing, !controls.seekBar.isDragging {
             refreshTimeDisplay()
         }
@@ -637,10 +656,12 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         controls.setTime(current: now, duration: duration)
     }
 
-    private func saveProgress() {
-        guard isReady, duration > 0 else { return }
+    /// 存进度和「看过几次」。`position`：不是现在的位置时才传（放完了存片尾）。
+    private func saveProgress(at position: Double? = nil) {
+        guard isReady, duration > 0, var session = watch else { return }
         lastSaveTime = CACurrentMediaTime()
-        store.save(id: video.id, position: scrubber.currentTime, duration: duration)
+        store.save(id: video.id, position: position ?? scrubber.currentTime, duration: duration, watch: &session)
+        watch = session
     }
 
     // MARK: - 播放 / 暂停
@@ -822,10 +843,9 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         guard !isClosing else { return }
         wantsToPlay = false
         controls.setPlaying(false)
-        if duration > 0 {
-            // 看完了：下次从头播
-            store.save(id: video.id, position: duration, duration: duration)
-        }
+        // 看完了：下次从头播
+        watch?.playedToEnd()
+        saveProgress(at: duration)
         setControls(visible: true)
     }
 
@@ -1088,6 +1108,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             source: .swipe,
             secondsPerPoint: SwipeSeek.fullWidthSeconds / max(Double(view.bounds.width), 1)
         )
+        watch?.dragBegan(position: swipeStart, time: CACurrentMediaTime())
         updateSpinner()
         showSwipeHUD()
     }
@@ -1100,6 +1121,7 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             duration: duration
         )
         scrubber.scrub(to: swipeTarget)
+        watch?.dragged(to: swipeTarget, time: CACurrentMediaTime())
         showSwipeHUD()
         if controlsVisible {
             controls.seekBar.setValue(swipeTarget)
@@ -1130,12 +1152,14 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
         guard isReady else { return }
         hideControlsTask?.cancel()
         scrubber.beginScrubbing(source: .seekBar, secondsPerPoint: controls.seekBar.secondsPerPoint)
+        watch?.dragBegan(position: scrubber.currentTime, time: CACurrentMediaTime())
         updateSpinner()
     }
 
     private func seekBarChanged(_ value: Double) {
         guard isReady else { return }
         scrubber.scrub(to: value)
+        watch?.dragged(to: value, time: CACurrentMediaTime())
         controls.setTime(current: value, duration: duration)
     }
 
@@ -1571,6 +1595,8 @@ final class PlayerViewController: UIViewController, UIGestureRecognizerDelegate 
             "pipPossible=" + (pipController?.isPictureInPicturePossible == true ? "1" : "0"),
             "pipStarts=\(pipStartCount)",
             "pipResumes=\(pipResumeCount)",
+            // 1.6：这次打开看了几秒（放的 + 手指拖的）
+            "watched=" + String(format: "%.1f", watch?.watched ?? 0),
         ]
         // 1.5：回桌面、开关小窗时发生的事，见 notePip
         let smallWindow = "pipLog=" + (pipLog.isEmpty ? "-" : pipLog.joined(separator: " "))

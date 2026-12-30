@@ -17,8 +17,28 @@ enum FolderSource {
 
     static func scanDocuments() async -> [VideoItem] {
         ensureWelcomeNote()
+        #if DEBUG
+        renameVideosIfTesting()
+        #endif
         return await scan(folder: documentsURL, origin: .nyxFolder) { itemID(for: $0) }
     }
+
+    #if DEBUG
+    private static var didRenameForTesting = false
+
+    /// 界面自动测试：像用户在「文件」App 里那样，给 Nyx 文件夹里的视频改名（开头加「改过名 」，已经加过的去掉）。
+    /// 每次打开 App 只改一次。正式安装包里没有这段。
+    private static func renameVideosIfTesting() {
+        guard !didRenameForTesting, ProcessInfo.processInfo.arguments.contains("-uiTestingRenameVideos") else { return }
+        didRenameForTesting = true
+        let mark = "改过名 "
+        for entry in listVideoFiles(in: documentsURL) {
+            let name = entry.url.lastPathComponent
+            let newName = name.hasPrefix(mark) ? String(name.dropFirst(mark.count)) : mark + name
+            try? FileManager.default.moveItem(at: entry.url, to: entry.url.deletingLastPathComponent().appendingPathComponent(newName))
+        }
+    }
+    #endif
 
     /// 1.2：扫描用户添加的文件夹。编号是「folder:文件夹编号/相对路径」，文件夹改了名、挪了位置也不变。
     static func scanAddedFolder(id: UUID, name: String, url: URL) async -> [VideoItem] {

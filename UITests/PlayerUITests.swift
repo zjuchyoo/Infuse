@@ -505,9 +505,10 @@ final class AppDriver {
 
     // MARK: 打开视频
 
-    func openVideo(_ identifier: String) {
-        // 测试视频同时放在相册和 Infuse 文件夹里，首页可能有两张一样的卡片：点第一张
-        let card = app.buttons.matching(identifier: identifier).firstMatch
+    /// 测试视频同时放在相册和 Infuse 文件夹里，首页可能有两张一样的卡片：不说就点第一张。
+    func openVideo(_ identifier: String, index: Int = 0) {
+        let cards = app.buttons.matching(identifier: identifier)
+        let card = index == 0 ? cards.firstMatch : cards.element(boundBy: index)
         if !card.waitForExistence(timeout: 15) {
             app.swipeDown() // 下拉刷新
             if !card.waitForExistence(timeout: 15) {
@@ -531,7 +532,9 @@ final class AppDriver {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let titles = ["Allow Full Access", "允许完全访问", "Allow Access to All Photos", "允许访问所有照片"]
         let anyCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'video:'")).firstMatch
-        let deadline = Date().addingTimeInterval(8)
+        // 答完相册权限首页才有视频，所以看到卡片就不用等了。刚装好第一次打开时，云端模拟器可能十几秒后才弹出来：
+        // 没等到就往下走的话，测试框架会替我们点「不允许」，后面整轮都看不到相册（2026-12-29，以前只等 8 秒）
+        let deadline = Date().addingTimeInterval(60)
         while Date() < deadline {
             for title in titles where springboard.buttons[title].exists {
                 springboard.buttons[title].tap()
