@@ -184,7 +184,7 @@ final class WatchCountUITests: XCTestCase {
 }
 
 extension AppDriver {
-    /// 在排序菜单里点一行。已经选中的那行还带着「长的在前，再点一次反过来」的小字。
+    /// 在排序菜单里点一行。已经选中的那行还带着「长的在前，再点一次反过来」的小字（iOS 16 上写在菜单最上面）。
     func chooseSort(_ title: String, screenshot name: String? = nil) {
         app.buttons["home.sortMenu"].tap()
         // 菜单里的开关，在界面结构里不一定算按钮
@@ -199,6 +199,8 @@ extension AppDriver {
         if let name {
             Thread.sleep(forTimeInterval: 0.6)
             screenshot(name, intoLog: true)
+            let hint = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '再点一次'")).firstMatch
+            XCTAssertTrue(hint.exists, "菜单里应该写着再点一次会怎样")
         }
         option.tap()
         _ = option.waitForNonExistence(timeout: 5)

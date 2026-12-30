@@ -299,17 +299,12 @@ struct HomeView: View {
 
     private var sortMenu: some View {
         Menu {
-            // 1.6：选中的那行打勾、写着现在是哪个方向，再点一次就反过来。
-            // 用开关而不是选择器：选择器里点已经选中的那行，收不到
-            ForEach(LibrarySortKey.allCases, id: \.self) { key in
-                Toggle(isOn: Binding(
-                    get: { settings.sortOrder.key == key },
-                    set: { _ in settings.chooseSort(key) }
-                )) {
-                    Text(key.title)
-                    if settings.sortOrder.key == key {
-                        Text(settings.sortOrder.hint)
-                    }
+            if #available(iOS 17.0, *) {
+                sortRows
+            } else {
+                // iOS 16 的菜单不显示行里的第二行小字，改写在菜单最上面
+                Section(settings.sortOrder == .random ? settings.sortOrder.hint : "现在是\(settings.sortOrder.hint)") {
+                    sortRows
                 }
             }
         } label: {
@@ -333,6 +328,22 @@ struct HomeView: View {
         .accessibilityLabel("排序")
         .accessibilityValue(settings.sortOrder.title)
         .accessibilityIdentifier("home.sortMenu")
+    }
+
+    /// 1.6：选中的那行打勾、写着现在是哪个方向，再点一次就反过来。
+    /// 用开关而不是选择器：选择器里点已经选中的那行，收不到
+    private var sortRows: some View {
+        ForEach(LibrarySortKey.allCases, id: \.self) { key in
+            Toggle(isOn: Binding(
+                get: { settings.sortOrder.key == key },
+                set: { _ in settings.chooseSort(key) }
+            )) {
+                Text(key.title)
+                if settings.sortOrder.key == key {
+                    Text(settings.sortOrder.hint)
+                }
+            }
+        }
     }
 
     private var moreMenu: some View {
