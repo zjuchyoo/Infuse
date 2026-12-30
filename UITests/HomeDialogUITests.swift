@@ -284,8 +284,8 @@ private extension AppDriver {
         Thread.sleep(forTimeInterval: 2)
         screenshot("分享")
         let screen = files.frame
-        // 图标在每一格的上半截，60×60。取左上角那一块，避开中间的白字
-        let spots = sheet.cells.allElementsBoundByIndex.map { CGPoint(x: $0.frame.midX - 18, y: $0.frame.minY + 34) }
+        // 图标在每一格的上半截，60×60。取右上角那一块：「月亮的暗面」只有这边从上到下都是深色，左边是亮的月牙
+        let spots = sheet.cells.allElementsBoundByIndex.map { CGPoint(x: $0.frame.midX + 18, y: $0.frame.minY + 34) }
         let shades = colors(at: spots.map { CGPoint(x: ($0.x - screen.minX) / screen.width, y: ($0.y - screen.minY) / screen.height) })
         guard let nyx = zip(spots, shades).first(where: { max($1.0, $1.1, $1.2) < 0.35 })?.0 else {
             print("界面结构（分享的页面）：\n\(files.debugDescription)")
