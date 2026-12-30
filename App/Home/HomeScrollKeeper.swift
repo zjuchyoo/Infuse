@@ -15,7 +15,7 @@ import UIKit
 struct HomeScrollKeeper: UIViewRepresentable {
     let size: HomeCardSize
     let count: Int
-    /// 顶上状态栏占多高。它藏了、露了，列表不一定会动，得靠这个数变了来叫醒下面的 HomeScrollKeeperView
+    /// 顶上状态栏占多高。它藏了、露了，列表自己不一定会动，靠这个数变了来叫醒 HomeScrollKeeperView
     let statusBar: CGFloat
 
     func makeUIView(context: Context) -> HomeScrollKeeperView { HomeScrollKeeperView() }
@@ -31,14 +31,14 @@ struct HomeScrollKeeper: UIViewRepresentable {
 final class HomeScrollKeeperView: UIView {
     var size = HomeCardSize.small
     var count = 0
-    var statusBar: CGFloat = 0 { didSet { if statusBar != oldValue { note("首页说状态栏 \(Int(oldValue)) → \(Int(statusBar))") } } }
+    var statusBar: CGFloat = 0
 
     private weak var scroll: UIScrollView?
     private var watching: AnyCancellable?
 
     /// 用户自己滚到的地方，和当时是怎么摆的
     private var chosen: HomeScroll?
-    /// 上次看的时候，卡片一共占多宽、列表有多宽、顶上状态栏占多高。
+    /// 上次看的时候，卡片一共占多宽、列表有多宽、顶上状态栏占多高（SwiftUI 说的和窗口说的都看：谁先变，都要赶在记位置之前）。
     /// 看视频时状态栏是藏着的，旧 iPad（iPadOS 16.1 上看到的）会把这一条还给首页，列表跟着挪 24：那是系统挪的，不是用户滚的
     private var shape: [CGFloat] = []
     /// 替用户滚到了哪。用户后来自己滚过，就是 nil
@@ -58,18 +58,8 @@ final class HomeScrollKeeperView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("不从文件里建") }
 
-    static let lab = UserDefaults.standard.string(forKey: "labKeeper") ?? "new"
-    private func note(_ text: String) {
-        #if DEBUG
-        ScrollRecorder.shared.note("扶手：" + text)
-        #endif
-    }
-
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        HomeScroll.labOld = Self.lab == "old"
-        note(window == nil ? "离开屏幕" : "回到屏幕，窗口顶上 \(Int(window!.safeAreaInsets.top))，记着 \(chosen.map { "\(Int($0.y))/\(Int($0.topInset))" } ?? "没有")")
-        if Self.lab == "off" { return }
         guard window != nil else { return }
         var parent = superview
         while let current = parent, !(current is UIScrollView) { parent = current.superview }
@@ -109,7 +99,6 @@ final class HomeScrollKeeperView: UIView {
         // 还在替用户滚到的地方：接着记原来的
         if let placed, abs(now.y - placed) < 1, chosen != nil { return }
         placed = nil
-        if chosen?.y != now.y || chosen?.topInset != now.topInset { note("记下 \(Int(now.y))/\(Int(now.topInset))") }
         chosen = now
     }
 
@@ -118,9 +107,8 @@ final class HomeScrollKeeperView: UIView {
     /// 该扶的时候，把列表放回该在的地方。返回是不是正扶着（那时列表在哪不是用户滚的，不能记）。
     private func putBack() -> Bool {
         guard let scroll, isReady else { return false }
-        let shape = [bounds.width, scroll.bounds.width] + (Self.lab == "old" ? [] : [statusBar, window?.safeAreaInsets.top ?? 0])
+        let shape = [bounds.width, scroll.bounds.width, statusBar, window?.safeAreaInsets.top ?? 0]
         if self.shape != shape {
-            note("摆法变了 \(self.shape.map { Int($0) }) → \(shape.map { Int($0) })")
             self.shape = shape
             if chosen != nil { hold() }
         }
@@ -130,7 +118,6 @@ final class HomeScrollKeeperView: UIView {
         placed = target
         if abs(target - now.y) >= 0.5, movesLeft > 0 {
             movesLeft -= 1
-            note("放回去 \(Int(now.y)) → \(Int(target))，留白 \(Int(now.topInset))，还扶 \(framesToHold) 帧")
             // 转屏时系统正在做动画：直接到，不跟着动画滑过去
             UIView.performWithoutAnimation {
                 scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: target), animated: false)
@@ -154,7 +141,7 @@ final class HomeScrollKeeperView: UIView {
 
     /// 数帧、不数秒：手机忙的时候一帧能拖很久，按秒数一醒来就过了。
     private func hold() {
-        framesToHold = Self.lab == "short" ? 3 : 60
+        framesToHold = 60
         guard link == nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(tick))
         link.add(to: .main, forMode: .common)
@@ -165,7 +152,6 @@ final class HomeScrollKeeperView: UIView {
         look()
         framesToHold -= 1
         guard framesToHold <= 0 else { return }
-        note("松手，列表在 \(Int(scroll?.contentOffset.y ?? -1))")
         framesToHold = 0
         link?.invalidate()
         link = nil
