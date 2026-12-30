@@ -1,0 +1,122 @@
+# 临时：用户 iPad 上装完 1.6，版本号是新的、界面却是 1.5 的。照着演一遍，看完就删。
+name: 临时-新版本号旧界面
+
+on:
+  push:
+    branches: ["claude/serene-clarke-5cqz9f"]
+    paths: [".github/workflows/tmp-stale.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  act:
+    name: 演一遍（iPadOS ${{ matrix.os || '最新' }}）
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["", "16.1"]
+    env:
+      XCODEGEN_VERSION: "2.49.0"
+      ID: dev.local.infuse
+    steps:
+      - name: 取 1.5 巨魔版（编译号 31）
+        uses: actions/checkout@v7
+        with:
+          ref: 390d76dd8436511e189784cc1aa94db85dc42b21
+          path: old
+      - name: 取 1.6 巨魔版（编译号 37）
+        uses: actions/checkout@v7
+        with:
+          ref: 594db0159ba82eef0c114de13c5b6edbbf2625d4
+          path: new
+      - name: 安装 XcodeGen
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+          echo "$RUNNER_TEMP/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
+
+      - name: 备模拟器，同时编两个版本
+        env:
+          OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          build() { # build <文件夹> <版本> <编译号>：和打包时一样用 Release
+            (cd "$1" && xcodegen generate && xcodebuild build \
+              -project Infuse.xcodeproj -scheme Infuse -configuration Release \
+              -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+              MARKETING_VERSION="$2" CURRENT_PROJECT_VERSION="$3" NYX_EDITION=TrollStore \
+              ARCHS="$(uname -m)") > "$1.log" 2>&1 || { grep -E "error:" "$1.log" | head; tail -5 "$1.log"; return 1; }
+            echo "$2（$3）编好了 $(date +%T)"
+          }
+          build old 1.5 31 & A=$!
+          build new 1.6 37 & B=$!
+          if [ -n "$OS" ]; then
+            UDID=$(python3 new/tools/old-simulator.py ipad "$OS")
+          else
+            UDID=$(xcrun simctl list devices available -j | python3 new/tools/pick-simulator.py ipad)
+          fi
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID" || true
+          wait $A
+          wait $B
+          swift new/tools/make-test-videos.swift "$RUNNER_TEMP/media"
+          xcrun simctl bootstatus "$UDID" -b | tail -1
+
+      - name: 演
+        run: |
+          set -euo pipefail
+          RESULTS="$RUNNER_TEMP/results"; mkdir -p "$RESULTS"
+          OLD="$PWD/old/build/Build/Products/Release-iphonesimulator/Infuse.app"
+          NEW="$PWD/new/build/Build/Products/Release-iphonesimulator/Infuse.app"
+          for app in "$OLD" "$NEW"; do
+            echo "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")（$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")）程序里有几处「实况和短片」：$(grep -aoc '实况和短片' "$app/Infuse" || true)，「隐藏短视频」：$(grep -aoc '隐藏短视频' "$app/Infuse" || true)"
+          done
+          xcrun simctl install "$UDID" "$OLD"
+          xcrun simctl privacy "$UDID" grant photos "$ID" || true
+          DATA=$(xcrun simctl get_app_container "$UDID" "$ID" data)
+          mkdir -p "$DATA/Documents"; cp "$RUNNER_TEMP/media/"*.mp4 "$DATA/Documents/"
+          APP=$(xcrun simctl get_app_container "$UDID" "$ID" app)
+          # 巨魔盖着装就是这么换的：删掉旧的整个文件夹，拷进新的
+          swap() { rm -rf "$APP"; cp -R "$1" "$APP"; }
+          shot() { xcrun simctl io "$UDID" screenshot "$RESULTS/$1.png" > /dev/null 2>&1; echo "    拍了 $1（$(date +%T)）"; }
+          start() { xcrun simctl launch "$@" | awk '{ print $NF }'; }
+          files() {
+            echo "    它手里的程序文件编号：$(lsof -p "$1" 2>/dev/null | awk '$NF ~ /Infuse$/ { print $(NF-1); exit }')，硬盘上那份：$(stat -f %i "$APP/Infuse")"
+          }
+
+          echo "==== 0. 1.5 平时的样子"
+          PID=$(start "$UDID" "$ID"); echo "    进程 $PID"; sleep 25; shot 0-old
+
+          echo "==== 1. 1.5 正常打开过、挂在后台时换成新包，再点图标"
+          xcrun simctl launch "$UDID" com.apple.Preferences > /dev/null; sleep 6
+          swap "$NEW"
+          AGAIN=$(start "$UDID" "$ID"); echo "    点图标后的进程 $AGAIN（一样 = 还是原来那个）"; sleep 10
+          files "$AGAIN"; shot 1-background
+
+          echo "==== 2. 1.5 刚被叫起来一半、冻在最开头时换成新包，再接着跑"
+          xcrun simctl terminate "$UDID" "$ID" || true; sleep 3
+          swap "$OLD"
+          PID=$(start --wait-for-debugger "$UDID" "$ID"); sleep 3
+          echo "    进程 $PID 状态：$(ps -o stat= -p "$PID")"; files "$PID"
+          swap "$NEW"; files "$PID"
+          kill -CONT "$PID"; sleep 3
+          echo "    放开后状态：$(ps -o stat=,time= -p "$PID" || echo 没了)"
+          sleep 22; echo "    现在状态：$(ps -o stat=,time= -p "$PID" || echo 没了)"; shot 2-frozen
+
+          echo "==== 3. 划掉（关掉这个进程），再点图标"
+          xcrun simctl terminate "$UDID" "$ID" || true; sleep 3
+          AGAIN=$(start "$UDID" "$ID"); echo "    进程 $AGAIN"; sleep 20; files "$AGAIN"; shot 3-reopened
+          ls -l "$RESULTS"
+
+      - name: 上传截图
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: stale-${{ matrix.os || 'latest' }}
+          path: ${{ runner.temp }}/results
+          retention-days: 7
