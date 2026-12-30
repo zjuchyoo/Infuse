@@ -20,10 +20,13 @@ final class HomeUITests: XCTestCase {
             }
         }
         ui.app.buttons["详细信息"].tap()
+        XCTAssertTrue(ui.app.buttons["detail.done"].waitForExistence(timeout: 15), "详细信息没有打开")
         let resolution = ui.app.descendants(matching: .any)["detail.resolution"]
+        // iPad 上这一页矮，「画面」那行在下面，不滚过去就不算在屏幕上
+        if !resolution.waitForExistence(timeout: 5) { ui.app.swipeUp() }
         if !resolution.waitForExistence(timeout: 15) {
             ui.screenshot("点了详细信息之后")
-            XCTFail("详细信息没有打开")
+            XCTFail("详细信息里应该有「画面」")
         }
         XCTAssertTrue(resolution.label.contains("640 × 360"), "画面尺寸不对：\(resolution.label)")
         ui.screenshot("详细信息")
